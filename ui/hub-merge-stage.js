@@ -124,7 +124,7 @@ export function buildMergeChecklistStage(
   const over = Boolean(ended ?? threadSays);
 
   const isDraft = !ended && Boolean(prHub?.isDraft ?? fallbackPr?.isDraft ?? prThread?.isDraft);
-  const conflicts = Boolean(prHub && isConflictingPr(prHub));
+  const conflicts = Boolean(!ended && prHub && isConflictingPr(prHub));
   const commits = stageCommitsState(item, prThread);
   const checks = checksLamp(prHub);
 

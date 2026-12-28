@@ -26,7 +26,7 @@ import { el, webUrl } from "./dom.js";
 import { prBriefs } from "./pr-brief.js";
 import { uiIcon } from "./ui-icons.js";
 import { written } from "./unseen.js";
-import { filesLabel, PRIORITY_META, issueHasOpenPr, openPrInfo } from "./hub.js";
+import { closedWords, filesLabel, PRIORITY_META, issueHasOpenPr, openPrInfo } from "./hub.js";
 import { runToShowOf } from "./hub-model-pipelines.js";
 import { autopilotAsksWhy, isPipelineActive, prNumberOf } from "./runs-overview.js";
 import { isItemLaneDiscarded } from "./pipeline-rules.js";
@@ -306,11 +306,14 @@ export function stagePages({
     const { selected, item, pipe, jump } = at;
     const prHub = selected.linkedPrItem;
     const pr = prHub ?? openPrInfo(item);
+    // Kept as it ended: it has no page of its own to open any more.
+    const isOver = Boolean(prHub?.endedAs);
+    const state = `is open${pr?.isDraft ? ", a draft" : ""}`;
     if (pr) {
       return buildStageFallbackCard({
         icon: pr.isDraft ? "prDraft" : "pr",
         title: pr.number
-          ? `PR #${pr.number} is open${pr.isDraft ? ", a draft" : ""}`
+          ? `PR #${pr.number} ${isOver ? `· ${closedWords(prHub)}` : state}`
           : "A pull request is open",
         hint: prHub
           ? `${written(`${prHub.headRef || "branch"} → ${prHub.baseRef || "main"}`)} · +${prHub.additions} −${prHub.deletions} (${filesLabel(prHub.changedFiles)})`
@@ -318,7 +321,7 @@ export function stagePages({
         primaryLabel: "Review and CI",
         primaryTone: "review",
         onPrimary: () => jump("review_ci"),
-        secondaryLabel: prHub ? `Open PR #${prHub.number}` : null,
+        secondaryLabel: prHub && !isOver ? `Open PR #${prHub.number}` : null,
         onSecondary: prHub ? () => revealItem(prHub) : null,
       });
     }

@@ -14689,7 +14689,7 @@ test("the page of an issue closed on GitHub goes home and says so, with a way to
 
   const closed = {
     id: "E1",
-    timestamp: 1,
+    timestamp: Math.floor(Date.now() / 1000),
     repoPath: repo.root,
     repoName: repo.name,
     kind: "issue",
@@ -17046,7 +17046,9 @@ test("a pull request's page shows an image it changes, before and after", async 
     "diff --git a/my new.png b/my new.png\nnew file mode 100644\nindex 0..3\n" +
     "Binary files /dev/null and b/my new.png differ\n" +
     "diff --git a/art.svg b/art.svg\n--- a/art.svg\n+++ b/art.svg\n" +
-    '@@ -1 +1 @@\n-<svg width="20"/>\n+<svg width="40"/>\n';
+    '@@ -1 +1 @@\n-<svg width="20"/>\n+<svg width="40"/>\n' +
+    "diff --git a/vast.png b/vast.png\nnew file mode 100644\nindex 0..4\n" +
+    "Binary files /dev/null and b/vast.png differ\n";
   await page.route(/\/api\/hub\/pull\/diff/, (route) =>
     route.fulfill({ json: { diff: logo + others, cut: 0, head } }),
   );
@@ -17069,6 +17071,10 @@ test("a pull request's page shows an image it changes, before and after", async 
     if (query.get("path") === "my new.png" && isOffline) {
       return route.fulfill({ status: 502, body: "gh is offline" });
     }
+    if (query.get("path") === "vast.png") {
+      return route.fulfill({ status: 422, body: "larger than the largest image shown" });
+    }
+
     const wide = query.get("before") || query.get("at") === first ? 20 : 40;
     const body = `<svg xmlns="http://www.w3.org/2000/svg" width="${wide}" height="10"><rect width="9" height="9"/></svg>`;
 
@@ -17117,6 +17123,10 @@ test("a pull request's page shows an image it changes, before and after", async 
   isOffline = false;
   await file("my new.png").getByRole("button", { name: "Try again" }).press("Enter");
   await file("my new.png").getByRole("img", { name: "New: my new.png" }).waitFor();
+  // One that asking again cannot show offers no such thing.
+  await see("vast.png");
+  await figure("vast.png", "New").getByText("Not shown: larger than the largest").waitFor();
+  assert.equal(await file("vast.png").getByRole("button", { name: "Try again" }).count(), 0);
 
   const focused = () => page.evaluate(() => document.activeElement.querySelector("img")?.alt);
   await until(page, () => Boolean(document.activeElement.querySelector(":scope > img")));
@@ -17207,6 +17217,7 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
     url: "https://github.com/o/r/issues/12",
     brief: null,
   };
+  let events = [];
   let items = [
     pull(55, "Bump the action", true, { linkedIssues: [12] }),
     pull(56, "Bump the lock file", false),
@@ -17222,7 +17233,7 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
         ghAvailable: true,
         repos: [{ path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 }],
         items,
-        events: [],
+        events,
         unreadEvents: 0,
       },
     });
@@ -17707,26 +17718,62 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   // Merged by a teammate while words are typed in it, its page stays until it is left.
   await step("triage").click();
   const words = own.locator("textarea").last();
+  const talk1 = hub.locator('[data-talk="e1"]');
+  said = [comment("e1", "Why now?", { thread: answerable("E1") }), ...said];
+  await hub.locator('[data-focus-key="brief-talk-again"]').click();
+  await talk1.locator("button", { hasText: "Reply" }).click();
+  await page.keyboard.type("Not yet");
   await words.focus();
   await page.keyboard.type("One ");
   const open55 = items;
   items = items.filter((each) => each.number !== 55);
+  const merged = {
+    id: "E1",
+    eventKind: "prClosedOrMerged",
+    summary: "PR closed or merged",
+    read: true,
+  };
+  events = [
+    { ...merged, repoPath: repo.root, number: 55, title: "Talk", timestamp: Date.now() / 1000 },
+  ];
   await page.evaluate(() => window.postil.hubChanged());
   const kept55 = hub.locator('[data-focus-key="kept-notice"]');
-  await kept55.getByText("This pull request is not listed any more").waitFor();
+  await kept55.getByText("This pull request is no longer open. The page stays").waitFor();
   await page.keyboard.type("last word");
   assert.equal(await words.inputValue(), "One last word");
+  // How it ended is told as it is known, also once the box is left.
+  await words.blur();
+  events[0].summary = "PR merged";
+  await page.evaluate(() => window.postil.hubChanged());
+  await kept55.getByText("This pull request was merged. The page stays").waitFor();
+  // Postil posts to open ones only: the words can be taken along.
+  assert.equal(await own.locator("button", { hasText: "Approve" }).count(), 0);
+  await own.locator("button", { hasText: "Copy your words" }).click();
+  await own.getByText("Copied", { exact: true }).waitFor();
+  assert.equal(await talk1.locator("textarea").inputValue(), "Not yet");
+  assert.deepEqual(await talk1.locator(".brief-answer button").allInnerTexts(), [
+    "Copy your words",
+  ]);
+  assert.equal(await hub.locator(".brief-talk button", { hasText: "Resolve" }).count(), 0);
+  await words.focus();
   assert.equal(await step("triage").getAttribute("aria-current"), "step");
   await step("merge").click();
   assert.equal(await step("merge").getAttribute("aria-current"), "step");
+  // Nothing is left to merge.
+  await hub.getByText("Merged", { exact: true }).first().waitFor();
+  assert.equal(await dock.locator("button", { hasText: /^Merge$/ }).count(), 0);
   await kept55.click();
   await hub.locator(".hub-home").waitFor({ state: "visible" });
   items = open55;
+  events = [];
   await page.evaluate(() => window.postil.hubChanged());
   await openLane(page, `pr:${repo.root}::55`);
   assert.equal(await words.inputValue(), "One last word");
   assert.equal(await kept55.count(), 0);
   await words.fill("");
+  await talk1.locator("button", { hasText: "Post reply" }).waitFor();
+  await talk1.locator("textarea").fill("");
+  await talk1.locator("button", { hasText: "Close" }).click();
 
   // The issue's own page shows the pull request with the issue's words, but no way to itself.
   await asks.locator("summary").click();
@@ -17742,9 +17789,17 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   await page.evaluate(() => window.postil.hubChanged());
   await kept55.getByText("This pull request is not listed any more").waitFor();
   await page.keyboard.type("said");
+  // How it ended may be read later.
+  events = [
+    { ...merged, repoPath: repo.root, number: 55, title: "Talk", timestamp: Date.now() / 1000 },
+  ];
+  events[0].summary = "PR closed without merging";
+  await page.evaluate(() => window.postil.hubChanged());
+  await kept55.getByText("This pull request was closed without merging").waitFor();
   assert.equal(await words.inputValue(), "Half said");
   await words.fill("");
   items = open55;
+  events = [];
   await page.evaluate(() => window.postil.hubChanged());
   await kept55.waitFor({ state: "detached" });
 

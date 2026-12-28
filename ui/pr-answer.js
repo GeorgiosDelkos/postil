@@ -2,7 +2,7 @@
 // (pr-comments.js): reply, and resolve it or open it again, as far as GitHub lets them.
 
 import { pill } from "./cockpit-parts.js";
-import { el, errorText, isComposing } from "./dom.js";
+import { copyText, el, errorText, isComposing } from "./dom.js";
 import { postText } from "./hub-load.js";
 import {
   changeKept,
@@ -18,6 +18,26 @@ const STORE = "replies";
 
 const keepDraft = (id, text) =>
   changeKept(STORE, id, (kept) => (text.trim() || kept?.posting ? { ...kept, text } : null));
+
+// What stands under words written for a pull request that ended before they were posted: Postil
+// posts to open ones only, so they are the engineer's to take along. `wordsOf()` gives them, and
+// `key` is the button's. `{ acts, copy }`, the row and its button.
+export function takeAlong(wordsOf, key) {
+  const acts = el("div", "brief-own-acts");
+  const says = el("span", "brief-quiet", "It is no longer open: post it on GitHub yourself");
+  const copy = pill(
+    "Copy your words",
+    async () => {
+      const how = await copyText(wordsOf());
+      says.textContent = how ? "Copied" : "Your words could not be copied";
+      copy.focus({ preventScroll: true });
+    },
+    { icon: "copy", key },
+  );
+  acts.append(says, copy);
+
+  return { acts, copy };
+}
 
 // `readAgain(item, onRead)` reads the conversations of `item` from GitHub and draws them, whatever
 // they say by then, once `onRead(comments)` ran on what was read. `foldOf(item, id)` is the key of
@@ -62,6 +82,13 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
     if (!thread?.canReply && !thread?.canSettle) return null;
 
     const state = stateOf(thread.id);
+    if (item.endedAs) {
+      if (!state.isOpen && !state.text.trim() && !state.doing) return null;
+
+      // Emptied to be written anew, the box stays.
+      state.isOpen ||= Boolean(state.text.trim());
+    }
+
     const row = el("div", "brief-answer");
     const keys = {
       reply: `brief-reply:${thread.id}`,
@@ -123,7 +150,7 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
 
     function send() {
       const { text } = state;
-      if (!text.trim()) return;
+      if (!text.trim() || item.endedAs) return;
 
       const known = new Set(talk.map(({ id }) => id));
       const isPosted = (each) =>
@@ -177,7 +204,7 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
       area.addEventListener("keydown", (event) => {
         if (isComposing(event)) return;
 
-        if (event.key === "Escape") {
+        if (event.key === "Escape" && !item.endedAs) {
           event.preventDefault();
           event.stopPropagation();
           setOpen(false);
@@ -194,6 +221,16 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
       const { doing, isOpen, text, error } = state;
       const isElsewhere = isPostedElsewhere(STORE, thread.id);
       const isBusy = Boolean(doing) || isElsewhere;
+      const failure = error ? [el("div", "brief-own-error", `Not done: ${error}`)] : [];
+      // One being posted as the pull request ended may be on GitHub yet.
+      if (item.endedAs && !isBusy) {
+        const { acts, copy } = takeAlong(() => state.text.trim(), `brief-reply-copy:${thread.id}`);
+        copy.disabled = !text.trim();
+        row.replaceChildren(writingBox(copy), ...failure, acts);
+
+        return;
+      }
+
       const acts = el("div", "brief-answer-acts");
       const nodes = [];
       if (thread.canReply && isOpen) {
@@ -223,8 +260,7 @@ export function prAnswers({ readAgain, foldOf, redraw }) {
         acts.append(pill(label, settle, { ...options, disabled: isBusy }));
       }
 
-      if (error) nodes.push(el("div", "brief-own-error", `Not done: ${error}`));
-      row.replaceChildren(...nodes, acts);
+      row.replaceChildren(...nodes, ...failure, acts);
     }
     show();
 

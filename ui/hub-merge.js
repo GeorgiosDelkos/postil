@@ -45,8 +45,12 @@ export function elsewhereStandOf(selected) {
 }
 
 // The pull request the Merge stage of item `selected` is about, as the Hub lists it, or null.
-const pullItemOf = (selected) =>
+export const pullItemOf = (selected) =>
   (selected.kind === "pr" ? selected.hubItem : selected.linkedPrItem) ?? null;
+
+// The numbers of the pull requests whose merge ends Hub item `item`.
+const pullsOf = (item) =>
+  item.kind === "pullRequest" ? [item.number] : issueLinkedPrNumbers(item);
 
 // What the merge of pull request item `pull` by its number is kept under, where a thread's is
 // kept under its id.
@@ -151,32 +155,40 @@ export function stageMerges({
     }
   }
 
-  // Says how `item`, the Hub item of the page open, ended as it left GitHub's list, by a merge or
-  // a close elsewhere. A merge Postil only found on GitHub is in `mergedHere` too, and has no
-  // event. One the Hub names no end of (past the end of a long list, or closed here, which says
-  // so itself) is not told of, nor what a merge asked for here ended, an issue of it included.
-  function tellGone(item) {
+  // How `item`, a Hub item, ended as it left GitHub's list, in words, or "" for one listed still or
+  // that the Hub names no end of (past the end of a long list, or closed here). A merge Postil only
+  // found on GitHub is in `mergedHere` too, and has no event. One closed, opened again and changed
+  // since has an event of before.
+  function endOf(item) {
     const hub = ui.data;
-    if (!hub || toldNow || !hasLeft(hub, item)) return;
+    if (!hub || !hasLeft(hub, item)) return "";
 
     const isPull = item.kind === "pullRequest";
-    const pulls = isPull ? [item.number] : issueLinkedPrNumbers(item);
-    if (pulls.some((number) => told.has(`${item.repoPath}\n${number}`))) return;
-
     const mergedHere = repoOf(hub, item).mergedHere ?? [];
     const eventKind = isPull ? "prClosedOrMerged" : "issueClosed";
     const events = (hub.events ?? []).filter(
       (event) =>
         event.eventKind === eventKind &&
         event.number === item.number &&
+        !(event.timestamp * 1000 < Date.parse(item.updatedAt)) &&
         event.repoPath === item.repoPath,
     );
     const [last] = events.toSorted((one, other) => other.timestamp - one.timestamp);
-    const ended = pulls.some((number) => mergedHere.includes(number))
-      ? isPull
-        ? "PR merged"
-        : "Issue closed"
-      : last?.summary;
+    if (pullsOf(item).some((number) => mergedHere.includes(number))) {
+      return isPull ? "PR merged" : "Issue closed";
+    }
+
+    return last?.summary ?? "";
+  }
+
+  // Says how `item`, the Hub item of the page open, ended by a merge or a close elsewhere
+  // (`endOf`). One closed here says so itself, and what a merge asked for here ended is told of
+  // already, an issue of it included.
+  function tellGone(item) {
+    if (toldNow) return;
+    if (pullsOf(item).some((number) => told.has(`${item.repoPath}\n${number}`))) return;
+
+    const ended = endOf(item);
     if (!ended) return;
 
     const url = webUrl(item.url);
@@ -371,5 +383,5 @@ export function stageMerges({
     ];
   }
 
-  return { stageMerge, mergeSays, tellEnded, tellGone, awaitMerge };
+  return { stageMerge, mergeSays, tellEnded, tellGone, endOf, awaitMerge };
 }

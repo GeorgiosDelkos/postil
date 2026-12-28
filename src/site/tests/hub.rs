@@ -4215,11 +4215,18 @@ fn an_image_a_pull_request_changes_is_sent_as_it_is_and_as_it_was() {
     assert_eq!(fs::read_to_string(bin.join("calls")).unwrap(), calls);
 
     assert!(refused(&format!("&path=gone.png&at={head}")).contains("404"));
-    assert!(refused(&format!("&path=a.gif&at={head}")).contains("not an image of the kind"));
+    // What the picture itself is makes a status of its own, as asking again is no help.
+    let unfit = |name: &str| {
+        let (status, body) = get(&site, &format!("{uri}&path={name}&at={head}"));
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{name}");
+
+        body
+    };
+    assert!(unfit("a.gif").contains("not an image of the kind"));
     let pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:1\n";
     fs::write(bin.join("is"), pointer).unwrap();
-    assert!(refused(&format!("&path=a.png&at={head}")).contains("Git LFS"));
-    assert!(refused(&format!("&path=vast.png&at={head}")).contains("larger than"));
+    assert!(unfit("a.png").contains("Git LFS"));
+    assert!(unfit("vast.png").contains("larger than"));
 }
 
 /// What came to a pull request after a commit of it, or why that cannot be told.

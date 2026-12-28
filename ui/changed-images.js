@@ -51,7 +51,10 @@ function readNext() {
 
 async function fetchImage(route) {
   const response = await fetch(route);
-  if (!response.ok) throw new Error(await response.text());
+  if (!response.ok) {
+    // A 422 is of the picture itself, as it is at its commit: asked again it says the same.
+    throw Object.assign(new Error(await response.text()), { isFinal: response.status === 422 });
+  }
 
   const blob = await response.blob();
   // The page's policy lets an image come from the app or from such an address, and no other.
@@ -141,10 +144,14 @@ function figureOf({ name, path }, route, box) {
       place.append(wholeButton(image, box));
     } catch (error) {
       says.textContent = "";
-      const why = error instanceof DOMException ? "it is damaged" : errorText(error);
+      const isDamaged = error instanceof DOMException;
+      const why = isDamaged ? "it is damaged" : errorText(error);
+      place.append(el("span", "brief-quiet", `Not shown: ${why}`));
+      if (isDamaged || error.isFinal) return;
+
       const again = plainButton("button", "Try again");
       again.addEventListener("click", () => void read());
-      place.append(el("span", "brief-quiet", `Not shown: ${why}`), again);
+      place.append(again);
     }
 
     const button = place.querySelector("button");
