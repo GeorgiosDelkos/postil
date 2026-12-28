@@ -8,7 +8,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::files::{Stored, load_versioned_migrating, lock as lock_file, save_json_relaxed};
-use crate::hub::talk::PullTalk;
+use crate::hub::talk::{PullTalk, TalkNews};
 use crate::hub::{HubItem, Priority};
 use crate::lane::WorkKind;
 
@@ -404,29 +404,51 @@ fn diff_pr_transition(
     }
 
     let (before, after) = (&prev.review_decision, &next.review_decision);
-    if became(before, after, "CHANGES_REQUESTED") {
-        out.push(make_event(next, HubEventKind::PrChangesRequested, now, seq));
-    } else if became(before, after, "APPROVED") {
-        out.push(make_event(next, HubEventKind::PrApproved, now, seq));
+    let decided = [
+        ("CHANGES_REQUESTED", HubEventKind::PrChangesRequested),
+        ("APPROVED", HubEventKind::PrApproved),
+    ]
+    .into_iter()
+    .find(|(state, _)| became(before, after, state));
+    let verdict = decided.and_then(|(state, _)| {
+        let talk = next.talk.as_ref()?;
+
+        talk.verdict_since(prev.talk.as_ref(), state)
+    });
+    if let Some((_, kind)) = decided {
+        let mut event = make_event(next, kind, now, seq);
+        if let Some(verdict) = verdict {
+            event.summary.clone_from(&verdict.says);
+        }
+        out.push(event);
     }
 
     if prev.head_oid != next.head_oid && next.head_oid.is_some() {
         out.push(make_event(next, HubEventKind::PrUpdated, now, seq));
     }
 
-    push_commented(prev.talk.as_ref(), next, now, seq, out);
+    // What the reviewer wrote is told with their decision.
+    let news = match verdict {
+        Some(verdict) => verdict.others_since(prev.talk.as_ref()),
+        None => news_since(prev.talk.as_ref(), next),
+    };
+    push_commented(news, next, now, seq, out);
 }
 
-/// Adds the event of what others wrote on `item` since `before` was read, if they did.
+/// What others wrote on `item` since `before` was read, if they did.
+fn news_since<'a>(before: Option<&PullTalk>, item: &'a HubItem) -> Option<&'a TalkNews> {
+    item.talk.as_ref()?.news_since(before)
+}
+
+/// Adds the event of the comments on `item` that `news` tells of, if any.
 fn push_commented(
-    before: Option<&PullTalk>,
+    news: Option<&TalkNews>,
     item: &HubItem,
     now: u64,
     seq: &mut u64,
     out: &mut Vec<HubEvent>,
 ) {
-    let talk = item.talk.as_ref();
-    if let Some(news) = talk.and_then(|talk| talk.news_since(before)) {
+    if let Some(news) = news {
         let mut event = make_event(item, HubEventKind::PrCommented, now, seq);
         event.summary.clone_from(&news.says);
         out.push(event);
@@ -522,7 +544,7 @@ pub(crate) fn diff_items(
                 if matches!(settled(item), Some(("failing", _))) {
                     out.push(make_event(item, HubEventKind::PrCiFailed, now, seq));
                 }
-                push_commented(None, item, now, seq, &mut out);
+                push_commented(news_since(None, item), item, now, seq, &mut out);
             }
             Some(old) => match item.kind {
                 WorkKind::PullRequest => diff_pr_transition(old, item, now, seq, &mut out),

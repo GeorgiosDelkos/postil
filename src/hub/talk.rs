@@ -35,6 +35,25 @@ pub(crate) struct PullTalk {
     /// What the last read that found something new found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) news: Option<TalkNews>,
+    /// The last review by someone else that GitHub's decision on it was read with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verdict: Option<Verdict>,
+}
+
+/// A review that approved or asked for changes, as GitHub's decision says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Verdict {
+    /// When it was given.
+    at: String,
+    /// GitHub's word for it, that of [`HubItem::review_decision`].
+    state: String,
+    /// What the feed says of it: who gave it, and why.
+    pub(crate) says: String,
+    /// What else is new, from others or since: for another window that takes both up at once, what
+    /// was new before it too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    others: Option<TalkNews>,
 }
 
 /// Comments written since the read before.
@@ -47,6 +66,7 @@ pub(crate) struct TalkNews {
 }
 
 /// One comment by someone else, not a bot.
+#[derive(Clone, Copy)]
 struct Comment<'a> {
     /// Their login, unless their account is gone.
     author: Option<&'a str>,
@@ -87,6 +107,7 @@ pub(super) fn mark_talk(
                         item.updated_at.clone()
                     },
                     news: None,
+                    verdict: None,
                 }
             });
 
@@ -117,7 +138,8 @@ pub(super) fn mark_talk(
         query.push_str(&format!(
             " p{number}: pullRequest(number: {number}) {{ viewerDidAuthor \
              comments(last: {MAX_COMMENTS}) {{ nodes {{ createdAt {said} }} }} \
-             reviews(last: {MAX_REVIEWS}) {{ nodes {{ submittedAt {said} }} }} \
+             reviews(last: {MAX_REVIEWS}) {{ nodes {{ submittedAt state \
+             authorCanPushToRepository {said} }} }} \
              reviewThreads(last: {MAX_THREADS}) {{ nodes {{ \
              comments(last: {MAX_COMMENTS}) {{ nodes {{ createdAt \
              pullRequestReview {{ submittedAt }} {said} }} }} }} }} }}"
@@ -131,7 +153,7 @@ pub(super) fn mark_talk(
     for item in changed {
         let pull = &reply["data"]["repository"][format!("p{}", item.number)];
         if let Some(talk) = item.talk.as_mut().filter(|_| is_whole(pull)) {
-            talk.read(pull, &item.updated_at);
+            talk.read(pull, &item.updated_at, item.review_decision.as_deref());
         }
     }
 }
@@ -160,26 +182,49 @@ impl PullTalk {
             .filter(|news| held.is_none_or(|held| news.at > held.read_to))
     }
 
+    /// The review in `self` that made GitHub's decision `state`, for those who were told all that
+    /// `held` was read to.
+    pub(super) fn verdict_since(&self, held: Option<&Self>, state: &str) -> Option<&Verdict> {
+        self.verdict
+            .as_ref()
+            .filter(|verdict| verdict.state == state)
+            .filter(|verdict| held.is_none_or(|held| verdict.at > held.read_to))
+    }
+
     /// Takes up what `pull`, as GitHub gave it, holds since the last read. `updated_at` is when it
-    /// last changed.
-    fn read(&mut self, pull: &Value, updated_at: &str) {
+    /// last changed, and `decision` what its reviews come to.
+    fn read(&mut self, pull: &Value, updated_at: &str, decision: Option<&str>) {
         let mut new = comments_of(pull);
         new.retain(|comment| *comment.at > *self.read_to);
         new.sort_by_key(|comment| comment.at);
 
+        let verdict = decision.and_then(|state| verdict_of(pull, &self.read_to, state, &new));
+        if let Some(mut verdict) = verdict {
+            verdict.others = verdict.others.or_else(|| self.news.clone());
+            self.verdict = Some(verdict);
+        } else if let Some(held) = self.verdict.as_mut().filter(|_| !new.is_empty()) {
+            held.others = news_of(&new);
+        }
+
         // One written while GitHub was read is newer than the change it was asked about for.
         let newest = new.last().map(|comment| comment.at.to_owned());
-        if let Some(at) = &newest {
-            self.news = Some(TalkNews {
-                at: at.clone(),
-                says: says_of(&new),
-            });
-        }
+        self.news = news_of(&new).or_else(|| self.news.take());
+        let given = self.verdict.as_ref().map(|verdict| verdict.at.clone());
         self.read_to = newest
             .into_iter()
+            .chain(given)
             .chain([updated_at.to_owned()])
             .max()
             .unwrap_or_default();
+    }
+}
+
+impl Verdict {
+    /// What is news besides, to those who were told all that `held` was read to.
+    pub(super) fn others_since(&self, held: Option<&PullTalk>) -> Option<&TalkNews> {
+        self.others
+            .as_ref()
+            .filter(|news| held.is_none_or(|held| news.at > held.read_to))
     }
 }
 
@@ -204,6 +249,57 @@ fn comments_of(pull: &Value) -> Vec<Comment<'_>> {
     }
 
     out
+}
+
+/// The review given last on `pull` after `read_to` that `state`, GitHub's decision, is of, with
+/// what is `new` told as its reviewer's or as the others'. One by the engineer is no news to
+/// them, and one by who cannot write to the repository decides nothing.
+fn verdict_of(pull: &Value, read_to: &str, state: &str, new: &[Comment<'_>]) -> Option<Verdict> {
+    let is_decisive = |review: &&Value| {
+        matches!(
+            review["state"].as_str(),
+            Some("APPROVED" | "CHANGES_REQUESTED")
+        )
+    };
+    let is_taken_back = |review: &Value| {
+        nodes(&pull["reviews"]).filter(is_decisive).any(|later| {
+            later["author"] == review["author"]
+                && later["submittedAt"].as_str() > review["submittedAt"].as_str()
+        })
+    };
+    let (at, review) = nodes(&pull["reviews"])
+        .filter(|review| review["state"] == state && !is_viewers(review))
+        .filter(|review| !is_taken_back(review))
+        .filter(|review| review["authorCanPushToRepository"].as_bool() == Some(true))
+        .filter_map(|review| Some((review["submittedAt"].as_str()?, review)))
+        .filter(|(at, _)| *at > read_to)
+        .max_by_key(|(at, _)| *at)?;
+
+    let author = review["author"]["login"].as_str();
+    let did = if state == "APPROVED" {
+        "approved"
+    } else {
+        "asked for changes"
+    };
+    let (theirs, others): (Vec<_>, Vec<_>) =
+        new.iter().copied().partition(|each| each.author == author);
+    let why = match theirs[..] {
+        [] => String::new(),
+        [only] => words_of(only.body).map_or_default(|words| format!(": \u{201c}{words}\u{201d}")),
+        _ => format!(", with {} comments", theirs.len()),
+    };
+
+    Some(Verdict {
+        at: at.to_owned(),
+        state: state.to_owned(),
+        says: format!("{} {did}{why}", name_of(author)),
+        others: news_of(&others),
+    })
+}
+
+/// How the feed names `author`: an account that is gone has none.
+fn name_of(author: Option<&str>) -> String {
+    author.map_or_else(|| "someone".to_owned(), |login| format!("@{login}"))
 }
 
 /// The nodes of the connection `of`.
@@ -247,14 +343,21 @@ fn comment(said: &Value, is_reply: bool) -> Option<Comment<'_>> {
     })
 }
 
+/// `new`, the oldest first, as news, if there is any.
+fn news_of(new: &[Comment<'_>]) -> Option<TalkNews> {
+    let last = new.last()?;
+
+    Some(TalkNews {
+        at: last.at.to_owned(),
+        says: says_of(new),
+    })
+}
+
 /// What the feed says of `new`, the oldest first: the words of a single one, else how many there
 /// are and from whom.
 fn says_of(new: &[Comment<'_>]) -> String {
-    let name = |author: Option<&str>| {
-        author.map_or_else(|| "someone".to_owned(), |login| format!("@{login}"))
-    };
     if let [only] = new {
-        let who = name(only.author);
+        let who = name_of(only.author);
         let did = if only.is_reply {
             "replied to you"
         } else {
@@ -268,7 +371,7 @@ fn says_of(new: &[Comment<'_>]) -> String {
     }
 
     let mut authors: Vec<String> = Vec::new();
-    for author in new.iter().map(|comment| name(comment.author)) {
+    for author in new.iter().map(|comment| name_of(comment.author)) {
         if !authors.contains(&author) {
             authors.push(author);
         }
@@ -288,24 +391,51 @@ fn says_of(new: &[Comment<'_>]) -> String {
 /// heading, a list or bold: not one it quotes, nor one of a block of code or of HTML.
 fn words_of(body: &str) -> Option<String> {
     let mut is_code = false;
-    let shown = without_html_comments(body);
-    let line = shown.lines().map(str::trim).find(|line| {
+    let words = without_html_comments(body).lines().find_map(|line| {
+        let line = line.trim();
         let is_fence = line
             .strip_prefix("```")
             .is_some_and(|info| !info.contains('`'));
         is_code ^= is_fence;
         let is_rule = line.chars().all(|mark| "-*_#".contains(mark));
+        if is_fence || is_code || is_rule || line.starts_with(['>', '<']) {
+            return None;
+        }
 
-        !(is_fence || is_code || is_rule || line.starts_with(['>', '<']))
+        let unmarked = line.trim_start_matches(['#', '-', '*']);
+        let words = unmarked.strip_prefix(' ').unwrap_or(line);
+        let words = without_links(&words.replace("**", ""));
+
+        // An image may have none.
+        (!words.trim().is_empty()).then_some(words)
     })?;
 
-    let unmarked = line.trim_start_matches(['#', '-', '*']);
-    let words = unmarked.strip_prefix(' ').unwrap_or(line);
+    Some(shortened(&crate::redact::tokens(&words), MAX_WORDS))
+}
 
-    Some(shortened(
-        &crate::redact::tokens(&words.replace("**", "")),
-        MAX_WORDS,
-    ))
+/// `line` with the words of each link to the web, `[words](https://…)`, in its place: code may read
+/// as another.
+fn without_links(line: &str) -> String {
+    let mut shown = String::new();
+    let mut rest = line;
+    while let Some((before, link)) = rest.split_once("](") {
+        let words = before
+            .rfind('[')
+            .filter(|_| link.starts_with("https://") || link.starts_with("http://"));
+        let Some((start, (_, after))) = words.zip(link.split_once(')')) else {
+            shown.push_str(before);
+            shown.push_str("](");
+            rest = link;
+            continue;
+        };
+
+        shown.push_str(before[..start].trim_end_matches('!'));
+        shown.push_str(&before[start + 1..]);
+        rest = after;
+    }
+    shown.push_str(rest);
+
+    shown
 }
 
 /// `body` without its HTML comments, which GitHub does not show.
@@ -458,6 +588,112 @@ mod tests {
         );
     }
 
+    /// The review that GitHub's decision is of is told with its reviewer's words, and what others
+    /// wrote apart from it.
+    #[test]
+    fn a_verdict_says_who_gave_it_and_why() {
+        let new = "2026-12-01T10:30:00Z";
+        let review = |who: &str, state: &str, body: &str| {
+            let mut review = said(who, "", body);
+            review["submittedAt"] = json!(new);
+            review["state"] = json!(state);
+            review["authorCanPushToRepository"] = json!(who != "eve");
+
+            review
+        };
+        let told = |decision: &str, reviews: Vec<Value>, comments: Vec<Value>| {
+            let mut talk = PullTalk {
+                read_to: SEEN.to_owned(),
+                news: None,
+                verdict: None,
+            };
+            let pull = json!({
+                "viewerDidAuthor": true,
+                "reviews": { "nodes": reviews },
+                "comments": { "nodes": comments },
+            });
+            talk.read(&pull, LATER, Some(decision));
+
+            talk.verdict
+                .map(|verdict| (verdict.says, verdict.others.map(|news| news.says)))
+        };
+        let of =
+            |says: &str, others: Option<&str>| Some((says.to_owned(), others.map(str::to_owned)));
+        let asks = "CHANGES_REQUESTED";
+        let round = || review("ann", asks, "Round it");
+
+        // Whatever others say of it, later or without a say in it.
+        let all = vec![
+            round(),
+            review("bob", "APPROVED", ""),
+            review("cy", asks, ""),
+            {
+                let mut after = review("cy", "APPROVED", "");
+                after["submittedAt"] = json!(LATER);
+                after
+            },
+            review("me", asks, ""),
+            review("eve", asks, ""),
+        ];
+        assert_eq!(
+            told(asks, all, vec![said("bob", new, "Hm")]),
+            of(
+                "@ann asked for changes: \u{201c}Round it\u{201d}",
+                Some("@bob commented: \u{201c}Hm\u{201d}")
+            )
+        );
+        let two = vec![said("ann", new, "One"), said("ann", new, "Two")];
+        assert_eq!(
+            told(asks, vec![round()], two),
+            of("@ann asked for changes, with 3 comments", None)
+        );
+        assert_eq!(
+            told("APPROVED", vec![review("ann", "APPROVED", "")], vec![]),
+            of("@ann approved", None)
+        );
+        for none in ["me", "eve"] {
+            let theirs = vec![review(none, "APPROVED", "")];
+            assert_eq!(told("APPROVED", theirs, vec![]), None);
+        }
+    }
+
+    /// Another window may take up a decision and what was written before or after it at once: it is
+    /// told what it was not told yet, and nothing again.
+    #[test]
+    fn what_is_written_around_a_verdict_is_told_beside_it() {
+        let (first, second) = ("2026-12-01T10:20:00Z", "2026-12-01T10:40:00Z");
+        let comment = json!({ "viewerDidAuthor": true, "comments": { "nodes": [
+            said("bob", "2026-12-01T10:10:00Z", "Hm"),
+        ] } });
+        let mut approval = said("ann", "", "");
+        approval["submittedAt"] = json!("2026-12-01T10:30:00Z");
+        approval["state"] = json!("APPROVED");
+        approval["authorCanPushToRepository"] = json!(true);
+        let approved = json!({ "viewerDidAuthor": true, "reviews": { "nodes": [approval] } });
+        let before = PullTalk {
+            read_to: SEEN.to_owned(),
+            news: None,
+            verdict: None,
+        };
+
+        let mut talk = before.clone();
+        talk.read(&comment, first, None);
+        let told = talk.clone();
+        talk.read(&approved, second, Some("APPROVED"));
+        let verdict = talk.verdict_since(Some(&before), "APPROVED").unwrap();
+        let others = verdict.others_since(Some(&before)).unwrap();
+        assert_eq!(others.says, "@bob commented: \u{201c}Hm\u{201d}");
+        assert_eq!(verdict.others_since(Some(&told)), None);
+
+        let after = json!({ "viewerDidAuthor": true, "comments": { "nodes": [
+            said("cy", LATER, "Late"),
+        ] } });
+        talk.read(&after, LATER, Some("APPROVED"));
+        let verdict = talk.verdict_since(Some(&told), "APPROVED").unwrap();
+        let others = verdict.others_since(Some(&told)).unwrap();
+        assert_eq!(others.says, "@cy commented: \u{201c}Late\u{201d}");
+    }
+
     /// Written before the last read, and sent with its review after it.
     #[test]
     fn a_comment_of_a_review_is_as_new_as_the_review() {
@@ -573,6 +809,7 @@ mod tests {
                 at: at.to_owned(),
                 says: format!("to {at}"),
             }),
+            verdict: None,
         };
         let held = read("3", "3");
 
@@ -596,5 +833,12 @@ mod tests {
         assert_eq!(told("- Rename it"), "Rename it");
         assert_eq!(told("#123 is the cause"), "#123 is the cause");
         assert_eq!(told("-1 from me"), "-1 from me");
+        assert_eq!(
+            told("See [the log](https://x.y) of [a]"),
+            "See the log of [a]"
+        );
+        assert_eq!(told("![shot](https://x.y/a.png) a](b"), "shot a](b");
+        assert_eq!(told("`on[i](httpGet)` is not"), "`on[i](httpGet)` is not");
+        assert_eq!(told("![](https://x.y/a.png)\nSo"), "So");
     }
 }
