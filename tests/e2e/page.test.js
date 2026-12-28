@@ -7189,6 +7189,67 @@ test("an agent whose quota check failed keeps its ring, and the page asks again 
   assert.equal(await ring.evaluate((node) => node.classList.contains("is-unknown")), false);
 });
 
+test("an agent that is signed out shows in the top bar, asks for the engineer, and is clear once it is read", async (t) => {
+  const { page } = await openProject(t);
+  await page.route(/api\/settings$/, async (route) => {
+    const response = await route.fetch();
+    const view = await response.json();
+    const settings = { ...view.settings, enabledAgents: ["Claude", "Codex"] };
+    await route.fulfill({ response, json: { ...view, settings } });
+  });
+  const read = { status: "ok", windows: [{ label: "5-hour", shortLabel: "5h", usedPercent: 40 }] };
+  const out = {
+    status: "unavailable",
+    windows: [],
+    message: "Not signed in — run `claude /login` in a terminal to sign in",
+    needsAction: true,
+  };
+  let isSignedOut = true;
+  await page.route(/api\/usage\?/, async (route) => {
+    const view = await (await route.fetch()).json();
+    const claude = isSignedOut ? { ...out, retryAt: Math.floor(Date.now() / 1000) } : read;
+    const agents = [
+      ["Claude", claude],
+      ["Codex", read],
+      // Installed but not enabled: they may never have signed in to it.
+      ["Grok", { ...out, message: "Not signed in" }],
+    ].map(([name, quota]) => ({
+      name,
+      builtIn: true,
+      found: `/bin/${name}`,
+      enabled: name !== "Grok",
+      quota,
+      activity: { runs: 0 },
+    }));
+    await route.fulfill({ json: { ...view, agents, scanning: false, polling: false } });
+  });
+  await page.reload();
+  const strip = page.locator("#quota-strip");
+  const waiting = strip.locator(".quota-ring.is-waiting.tone-you");
+  await waiting.waitFor();
+  assert.equal(await strip.locator(".quota-ring").count(), 2);
+  assert.match(await waiting.getAttribute("title"), /^Claude · action needed: Not signed in/);
+  assert.match(await strip.getAttribute("aria-label"), /Claude, action needed/);
+
+  // Its ring opens Usage at what to do.
+  await waiting.click();
+  const usage = page.locator("#usage");
+  await usage.locator(".usage-note code", { hasText: "claude /login" }).waitFor();
+  const marked = usage.locator(".usage-card.tone-you");
+  assert.match(await marked.textContent(), /Action needed/);
+
+  // Signed in again, the next check clears it in the open sheet and in the bar, with nothing asked
+  // of the engineer.
+  isSignedOut = false;
+  await marked.waitFor({ state: "detached" });
+  await page.waitForFunction(
+    () => document.querySelector("#quota-strip .quota-ring")?.title === "Claude · 5h 40%",
+    null,
+    { timeout: 15_000 },
+  );
+  assert.equal(await waiting.count(), 0);
+});
+
 test("the Autopilot sheet says whose quota holds its launches back", async (t) => {
   const { page } = await openProject(t, "plain");
   const now = Math.floor(Date.now() / 1000);

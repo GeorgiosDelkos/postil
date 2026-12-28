@@ -22,6 +22,8 @@ import {
   hasQuotaData,
   lastReadText,
   mergeUsageView,
+  needsAction,
+  quotaRetryWait,
   quotaTone,
   summaryItems,
   tightestQuotaText,
@@ -60,6 +62,7 @@ function noteParagraph(text, isError = false) {
 
 // What stands in for a quota with nothing to show: that it is being read, or why it is not.
 function noQuotaNote(quota) {
+  if (needsAction(quota) && quota.message) return noteParagraph(quota.message, true);
   if (!quota || quota.status === "loading") return el("p", "usage-note", "Checking live quota…");
 
   return noteParagraph(quota.message ?? "Live quota unavailable", quota.status === "error");
@@ -93,6 +96,22 @@ export function usageDialog(dialogEl, { openSettings, onView }) {
     lastView: () => ui.view,
   });
 
+  let retryTimer = null;
+
+  const isWaiting = (agent) => agent.enabled === true && needsAction(agent.quota);
+
+  // Asks again when a check is due that failed or waits for the engineer, who may have signed in
+  // with the sheet open: it would say what to do until it is opened again.
+  function askAgainAtRetry() {
+    clearTimeout(retryTimer);
+    if (!dialogEl.open) return;
+
+    const agents = ui.view.agents ?? [];
+    const enabled = agents.filter((agent) => agent.enabled).map(({ name }) => name);
+    const wait = quotaRetryWait(agents, enabled);
+    if (wait !== null) retryTimer = setTimeout(() => void read(), wait);
+  }
+
   function show(view) {
     const merged = mergeUsageView(ui.view, view);
     const unchanged = !ui.refreshing && ui.error === null && sameJson(merged, ui.view);
@@ -103,6 +122,7 @@ export function usageDialog(dialogEl, { openSettings, onView }) {
     ui.refreshing = false;
     onView(merged);
     poll.follow(merged, dialogEl.open);
+    askAgainAtRetry();
     if (!unchanged) render();
   }
 
@@ -238,7 +258,8 @@ export function usageDialog(dialogEl, { openSettings, onView }) {
 
   // An agent as a tile: its logo in the ring of its fullest window, and what is left of it.
   function agentCard(agent) {
-    const win = tightestQuotaWindow(agent.quota);
+    const waits = isWaiting(agent);
+    const win = waits ? null : tightestQuotaWindow(agent.quota);
     const card = controlButton(
       "",
       `usage-agent-${agent.name}`,
@@ -250,16 +271,18 @@ export function usageDialog(dialogEl, { openSettings, onView }) {
           block: "nearest",
         });
       },
-      `tile usage-card tone-${win ? ringTone(win.tone) : "rest"}`,
+      `tile usage-card tone-${waits ? "you" : win ? ringTone(win.tone) : "rest"}`,
     );
     card.setAttribute("aria-expanded", String(ui.open === agent.name));
     const gauge = el("span", "gauge");
-    if (win) gauge.append(ringSvg(100 - win.usedPercent));
+    if (win || waits) gauge.append(ringSvg(waits ? 100 : 100 - win.usedPercent));
     gauge.append(agentLogoIcon(agent.name) ?? el("span", "gauge-letter", agent.name[0]));
     const text = el("span", "gauge-text");
     const left = win
       ? `${formatPercent(100 - win.usedPercent)} left`
-      : tightestQuotaText(agent.quota);
+      : waits
+        ? "Action needed"
+        : tightestQuotaText(agent.quota);
     const asOf = win ? lastReadText(agent.quota) : "";
     const name = [agent.name, asOf].filter(Boolean).join(" · ");
     text.append(el("strong", "", left || "—"), el("span", "tile-name", name));
@@ -294,7 +317,7 @@ export function usageDialog(dialogEl, { openSettings, onView }) {
 
     const shown = document.createDocumentFragment();
     shown.append(rowCard(...rows));
-    if (quota.status === "error" && quota.message) {
+    if ((quota.status === "error" || needsAction(quota)) && quota.message) {
       const note = noteParagraph(quota.message, true);
       note.classList.add("sheet-note");
       shown.append(note);
@@ -352,17 +375,21 @@ export function usageDialog(dialogEl, { openSettings, onView }) {
     return `Updated ${hh}:${mm}`;
   }
 
-  dialogEl.addEventListener("close", poll.stop);
+  dialogEl.addEventListener("close", () => {
+    poll.stop();
+    clearTimeout(retryTimer);
+  });
   dialogEl.addEventListener("mousedown", (event) => {
     if (event.target === dialogEl) dialogEl.close();
   });
 
   return {
-    async open() {
+    // Opens the sheet, at `agent` when one is named.
+    async open(agent = null) {
       if (dialogEl.open) return;
 
       ui.error = null;
-      ui.open = null;
+      ui.open = agent;
 
       // Each opening polls afresh: a probe that ran past the cap before does not keep this
       // one from following it.

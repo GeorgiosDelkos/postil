@@ -299,6 +299,27 @@
   stroke-dasharray: 4 4;
 }
 
+/* An agent that waits for the engineer, to sign in again say: its ring whole and amber, with a mark
+   that says so without the colour. */
+.quota-ring.is-waiting::after {
+  content: "!";
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  background: var(--c);
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+  box-sizing: content-box;
+  color: var(--surface);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  line-height: 1;
+}
+
 /* The team's memory (memory-bar.js): the same ring, whole and in Hippius's blue while it works,
    which turns while Postil connects to it and while memories load. */
 .top-bar .memory-strip:not([hidden]) {

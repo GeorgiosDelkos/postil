@@ -205,7 +205,7 @@ impl Site {
     }
 
     /// The hold of agent `name`, whose quota is not known: why, as its last check left it,
-    /// and when it is checked again after a failed one.
+    /// and when it is checked again when that is known.
     pub(in crate::site) fn unknown_quota_hold(&self, name: &str) -> autopilot::QuotaHold {
         use crate::usage::quota::QuotaStatus;
 
@@ -228,9 +228,7 @@ impl Site {
             agent: name.to_owned(),
             unknown: true,
             detail,
-            retry_at: report
-                .filter(|report| report.status == QuotaStatus::Error)
-                .and_then(|report| report.retry_at),
+            retry_at: report.and_then(|report| report.retry_at),
             seen_at: 0,
         }
     }
