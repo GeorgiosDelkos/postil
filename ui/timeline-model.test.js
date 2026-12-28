@@ -1116,6 +1116,29 @@ test("commits of the pull request's own thread that are not pushed lead over fai
   assert.equal(ahead.unpushedFix, null);
 });
 
+test("a fix discarded with its pull request open leaves the pull request as before it", () => {
+  const fixStages = (status, state, lastPushed = "aaa") => {
+    const url = "https://github.com/o/r/pull/7";
+    const pullRequest = { url, state: "open", lastPushed };
+    const thread = { id: "R5", state, tip: "bbb", fork: "aaa", pullRequest };
+    const pipeline = readerOf(status, { writablePr: true });
+    const { defaultStageId, stages } = buildItemTimeline(openPr("FAILURE", { pipeline, thread }));
+    const [fix, review] = ["fix", "review_ci"].map((id) => stages.find((s) => s.id === id));
+
+    return [defaultStageId, fix.state, review.next];
+  };
+
+  assert.deepEqual(fixStages("failed", "open").slice(0, 2), ["fix", "failed"]);
+  for (const status of ["failed", "stopped", "completed"]) {
+    assert.deepEqual(fixStages(status, "discarded"), ["review_ci", "skipped", "fix-ci"], status);
+  }
+  assert.deepEqual(
+    fixStages("completed", "discarded", "bbb"),
+    ["review_ci", "done", "fix-ci"],
+    "pushed before",
+  );
+});
+
 test("a fix of another pipeline that is not pushed is what the pull request waits for", () => {
   const unpushedFix = { pipelineId: "R3", threadId: "R3", agent: "Claude" };
   const waits = reviewOfPr(openPr("FAILURE", { pipeline: readerOf("completed"), unpushedFix }));

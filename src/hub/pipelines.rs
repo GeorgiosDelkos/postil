@@ -246,7 +246,12 @@ impl ThreadBrief {
         head_as_of: Option<u64>,
     ) -> Option<HubPipelinePrSummary> {
         let pr = self.pull_request.as_ref()?;
-        let unpushed = crate::thread::unpushed(pr, &self.tip, head, head_as_of);
+        // Discarded, its commits are gone: none is left to push.
+        let unpushed = if self.state == crate::thread::State::Discarded {
+            crate::thread::Unpushed::Nothing
+        } else {
+            crate::thread::unpushed(pr, &self.tip, head, head_as_of)
+        };
         Some(HubPipelinePrSummary {
             url: pr.url.clone(),
             state: pr.state,
@@ -830,6 +835,11 @@ mod tests {
             (false, false),
             "pushed from elsewhere"
         );
+
+        let mut dropped = threads["R45"].clone();
+        dropped.state = crate::thread::State::Discarded;
+        let pr = dropped.pr_summary(Some("87d217a"), Some(2_000)).unwrap();
+        assert!(!pr.has_unpushed_commits && !pr.out_of_date, "discarded");
     }
 
     #[test]

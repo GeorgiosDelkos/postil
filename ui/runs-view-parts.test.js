@@ -9,6 +9,8 @@ test("work dropped with its pull request still open is said to be discarded", ()
 
   assert.equal(says(at("discarded", open), "outdated"), "Discarded");
   assert.equal(says(at("discarded", open), "push"), "Discarded");
+  // Its commits are GitHub's already: none was dropped.
+  assert.equal(says(at("discarded", { ...open, lastPushed: "b" }), "none"), "Checks are failing");
   assert.equal(
     says(at("open", open), "outdated"),
     "Out of date: the pull request moved on after this fix",

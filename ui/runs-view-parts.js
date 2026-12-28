@@ -72,9 +72,9 @@ export function readyState(
   const at = (title, tone, icon) => ({ title, tone, icon });
   if (pr?.state === "merged") return at("Merged", "done", "gitMerge");
   if (pr?.state === "closed") return at("Pull request closed", "rest", "close");
-  // Dropped with its pull request still open, whose own page says how that stands. The thread of
-  // a review that only reads ends so by itself.
-  if (record.state === "discarded" && record.mode !== "read") {
+  // Commits dropped with the pull request still open, whose own page says how that stands: not
+  // those it has. The thread of a review that only reads ends so by itself.
+  if (record.state === "discarded" && record.mode !== "read" && (!pr || isAhead(record))) {
     return at("Discarded", "rest", "close");
   }
 
