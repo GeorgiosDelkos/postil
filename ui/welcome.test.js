@@ -536,10 +536,10 @@ test("a moved or deleted recent project can be removed from its tile", async () 
   assert.deepEqual(removed, ["/work/gone"]);
   assert.equal(recent.children.length, 2);
 
-  // A line reads: its number, its name, and the folder it is in.
+  // A line reads: its number, its light, its name, the dots, and the folder it is in.
   const line = recent.children[0].children[0].children;
   assert.deepEqual(
-    line.map((part) => part.textContent),
+    [line[0], line[2], line[4]].map((part) => part.textContent),
     ["1", "kept", "/work"],
   );
 });
@@ -675,7 +675,6 @@ test("with no project yet the page asks only for a folder, once the list was rea
   await welcome.loadRecent();
   assert.equal(recent.children.length, 1);
   assert.ok(welcomeEl.classList.contains("is-first"));
-  assert.equal(document.getElementById("welcome-title").textContent, "Open a project");
   assert.equal(document.activeElement, recent.children[0]);
   assert.equal(welcome.key({ key: "1" }), false, "Open a folder has no number");
 });

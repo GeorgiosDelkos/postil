@@ -125,7 +125,7 @@ export function reviewFindings({ filesOf, showFile, redraw }) {
       findings || error ? "" : "reading…",
     ];
 
-    return says.filter(Boolean).join(", ");
+    return says.filter(Boolean).join(" · ");
   }
 
   function sectionHead(says, isOld) {

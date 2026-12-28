@@ -262,7 +262,7 @@ function drawFiles(section, files, { pr, drafts, onRedraw }) {
     );
     fileBox.append(head);
     const says = [movedSays(file), file.hunks.length === 0 && noLinesSays(file)].filter(Boolean);
-    if (says.length > 0) fileBox.append(el("div", "changes-file-says", says.join(", ")));
+    if (says.length > 0) fileBox.append(el("div", "changes-file-says", says.join(" · ")));
     const isWritten = pull.composer?.pipeline === pr.id && pull.composer.path === file.path;
     if (view.expandedFiles.has(file.path) || isWritten) {
       drawLines(fileBox, file, 0, Number.POSITIVE_INFINITY);

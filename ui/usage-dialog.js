@@ -37,7 +37,11 @@ const RANGES = [
   ["all", "All"],
 ];
 
-const SUMMARY_NAMES = { tokens: "Tokens", reported: "Cost", active: "Time" };
+const SUMMARY_ICONS = {
+  tokens: ["layers", "Tokens"],
+  reported: ["scale", "Cost"],
+  active: ["clock", "Time"],
+};
 
 // A quota's message as a paragraph, its `code` spans drawn as code.
 function noteParagraph(text, isError = false) {
@@ -222,9 +226,10 @@ export function usageDialog(dialogEl, { openSettings, onView }) {
   }
 
   function summaryRows(summary) {
-    const rows = summaryItems(summary).map(({ label, value }) =>
-      settingRow(SUMMARY_NAMES[label] ?? "Runs", null, el("span", "row-value num", value)),
-    );
+    const rows = summaryItems(summary).map(({ label, value }) => {
+      const [icon, name] = SUMMARY_ICONS[label] ?? ["play", "Runs"];
+      return settingRow(name, null, el("span", "row-value num", value), { icon });
+    });
     const card = rowCard(...rows);
     card.classList.add("usage-summary");
 
@@ -256,7 +261,7 @@ export function usageDialog(dialogEl, { openSettings, onView }) {
       ? `${formatPercent(100 - win.usedPercent)} left`
       : tightestQuotaText(agent.quota);
     const asOf = win ? lastReadText(agent.quota) : "";
-    const name = [agent.name, asOf].filter(Boolean).join(", ");
+    const name = [agent.name, asOf].filter(Boolean).join(" · ");
     text.append(el("strong", "", left || "—"), el("span", "tile-name", name));
     card.title = [agent.quota?.plan, win?.fullLabel, asOf, agent.found ? null : "Not installed"]
       .filter(Boolean)
@@ -278,11 +283,13 @@ export function usageDialog(dialogEl, { openSettings, onView }) {
     const rows = (quota.windows ?? []).map((win) => {
       const end = el("span", "quota-end");
       end.append(quotaTrack(win.usedPercent), el("span", "num", formatPercent(win.usedPercent)));
-      return settingRow(win.label, formatReset(win.resetsAt, nowSecs) || win.detail, end);
+      return settingRow(win.label, formatReset(win.resetsAt, nowSecs) || win.detail, end, {
+        icon: "clock",
+      });
     });
     if (quota.credits) {
       const value = el("span", "row-value num", formatCredits(quota.credits));
-      rows.push(settingRow(quota.credits.label, null, value));
+      rows.push(settingRow(quota.credits.label, null, value, { icon: "scale" }));
     }
 
     const shown = document.createDocumentFragment();
@@ -304,11 +311,11 @@ export function usageDialog(dialogEl, { openSettings, onView }) {
         countText(model.runs, "run"),
         formatTokens(model.totalTokens),
         formatCost(model.cost?.amount, model.cost?.currency),
-      ].join(", ");
+      ].join(" · ");
       const detail = [formatDuration(model.durationSecs), tokenBreakdownTitle(model)];
       const end = el("span", "row-value num", value);
 
-      return settingRow(model.model, detail.filter(Boolean).join("\n"), end);
+      return settingRow(model.model, detail.filter(Boolean).join("\n"), end, { icon: "layers" });
     });
 
     return rowCard(...rows);

@@ -44,7 +44,7 @@ test("the brief's head says what is known, why it is not, and ends with a review
   assert.deepEqual(titles({ brief: trivial }, false, true), ["Trivial", "One word"]);
   assert.deepEqual(titles({ brief: trivial, reviewAsked: true }), [
     "Trivial",
-    "Your review is asked for, One word",
+    "Your review is asked for · One word",
   ]);
   assert.equal(titles({ brief: { ...brief, headOid: "old" } })[0], "Not evaluated yet");
 });

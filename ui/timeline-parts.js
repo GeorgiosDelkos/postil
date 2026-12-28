@@ -46,7 +46,7 @@ export function runAgentSubline(run, stage, nowMs) {
   const activity = run ? liveRunActivity(run) : null;
   if (activity) parts.push(activity);
 
-  return parts.join(", ");
+  return parts.join(" · ");
 }
 
 export function runAttentionReason(run) {

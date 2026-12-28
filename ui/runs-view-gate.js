@@ -4,6 +4,7 @@ import { ACT_THERE, buildArchitectPlanCard, firstLine, leads } from "./runs-view
 import { hero, holdButton, peekRow, pill } from "./cockpit-parts.js";
 import { el, errorText } from "./dom.js";
 import { showToast } from "./toast.js";
+import { uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
 import { fillInlineMarkdown, markdownView } from "./markdown-view.js";
 import { toggleSwitch } from "./settings-controls.js";
@@ -198,6 +199,7 @@ export function planGate({
           markdownView(prop.detail ?? "", "md-small md-soft"),
         );
         row.append(
+          uiIcon("sparkles"),
           text,
           toggleSwitch(`proposal:${pipeline.id}:${prop.id}`, on, flip, {
             label: `Include proposal ${prop.id}: ${prop.title}`,

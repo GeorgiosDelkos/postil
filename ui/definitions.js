@@ -110,5 +110,5 @@ export function jumpHistory(max = MAX_PLACES) {
 // name only (docs/review-assist.md, "Jump to definition").
 export function countLine(shown, total) {
   const count = shown === total ? `${total}` : `${shown} of ${total}`;
-  return `${count} definitions, by name`;
+  return `${count} definitions · by name`;
 }

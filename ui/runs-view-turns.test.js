@@ -7,15 +7,15 @@ test("Clear says what it cleared, and what it kept", () => {
   assert.equal(formatClearDoneToast({}), "No done items to clear.");
   assert.equal(
     formatClearDoneToast({ removedThreads: 2, freedBytes: 0, keptUnapplied: 1 }),
-    "Cleared 2 done items, 1 with unapplied changes kept.",
+    "Cleared 2 done items · 1 with unapplied changes kept.",
   );
   assert.equal(
     formatClearDoneToast({ keptOnlyHere: 2 }),
-    "No safe done items to clear, 2 with files that are nowhere else kept.",
+    "No safe done items to clear · 2 with files that are nowhere else kept.",
   );
   assert.equal(
     formatClearDoneToast({ keptUnapplied: 1 }),
-    "No safe done items to clear, 1 with unapplied changes kept.",
+    "No safe done items to clear · 1 with unapplied changes kept.",
   );
 });
 
@@ -31,6 +31,6 @@ test("Clear that kept only finished asks says why nothing was removed", () => {
   );
   assert.equal(
     formatClearDoneToast({ removedPipelines: 1, keptAsks: 1 }),
-    "Cleared 1 done item, 1 finished ask stays until you delete it.",
+    "Cleared 1 done item · 1 finished ask stays until you delete it.",
   );
 });

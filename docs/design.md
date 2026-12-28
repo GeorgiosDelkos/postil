@@ -92,18 +92,9 @@ steel accent `#a7b4c6`). We take the principles, not the pixels.
 
 Rules for this app:
 
-- **Less on the page** (asked for by the owner on 2026-12-28, from a published UI checklist; it
-  replaces the glow and the icons of the settings). A text the engineer can act without is
-  deleted, or is hover text; each fact is said once on a page; a button names its exact action.
-  Words are never joined by a separator character: a comma, a colon or space does it. Nothing
-  glows or pulses, there are no gradients for looks, no coloured bar down a card's left edge and
-  no icon that only decorates. A box stands around plain metadata only when it is an exception,
-  borders are not nested, and a selection never changes the weight of its text. Monospace is for
-  literal machine text (code, paths, branches, commands, IDs).
 - **One accent, used rarely.** Sage (`#9cc4b2` in Dusk, `#3d7a62` in its light twin) for focus,
   selection, work under way and the active tab. The primary button is not the accent: it is
-  filled with its own colour (`--info`, or the state it acts on), the one filled button of a view
-  or a sheet. Amber
+  off-white with dark text in Dusk (`--primary`), ink with white text in the light theme. Amber
   is reserved for notes and for a thread that needs the engineer; a leaf green (`--added`) marks
   added lines and work done, a soft red removed lines and destructive actions. No two roles
   share a color: the accent, `--added` and the type color (`--syntax-type`, cyan) differ, so a
@@ -133,8 +124,8 @@ Rules for this app:
   at the right. Settings, Usage and the setup wizard keep one height, so that going from page to
   page moves no edge. Writing an issue or a plan is one sheet with its fields alone
   (`ui/new-sheet.js`); the project, the labels and drafting at once are icons at its foot.
-- **Few words; the rest on request.** A setting is a name and its control, a tile a logo and
-  a name. What a thing does, its path, its shortcut and its details are its hover text,
+- **Few words; the rest on request.** A setting is an icon, a name and its control, a tile a
+  logo and a name. What a thing does, its path, its shortcut and its details are its hover text,
   drawn by the page 350 ms after the pointer rests on it (`ui/hints.js`).
 - **A choice of a few is a radio group.** Tiles and segmented rows (Settings, the wizard, Usage,
   Changes, Code) follow the ARIA radio group pattern (`radioArrowKeys`, `ui/dom.js`): the group
@@ -162,8 +153,8 @@ Rules for this app:
   and the others by name, so a repository keeps its place while its lanes change state; inside
   one, the lanes keep their order, and a lane that came from another stays under it. A
   repository has a colour (`--repo-1` to `--repo-5`): a muted, cool hue on its head's stripe
-  and name and on its lanes' tags, never amber, sage, green or red, which are
-  states'. Each takes the colour its name hashes to unless a repository before it by
+  and name and on its lanes' tags, never amber, sage, green or red, and it does not glow, for
+  glow is state's. Each takes the colour its name hashes to unless a repository before it by
   name took it, then the next free one, so up to five shown never share one; the price is
   that a repository added or dropped can move the colour of one after it by name. Under its
   repository's head a lane's tag is its number alone (the lane's label still names the
@@ -188,7 +179,7 @@ Rules for this app:
   run is written each second as text alone (`tickTimeline`); the Hub is drawn again as the minute
   turns, for its ages, and when something changed. An issue whose lane pipeline was just
   started, or is opened from it, shows the stage that pipeline is at: Plan while it plans or
-  waits at its Plan Gate, else Build (`issueStageOfPipeline`). A lane's button says what
+  waits at its Plan Gate, else Implement (`issueStageOfPipeline`). A lane's button says what
   its state line asks for: at the Review stage, the step the stage gives as next (Push, Mark
   ready, Fix, Submit, Answer, Look, Review), not the stage's name (#297). A plan is named
   "Plan P2" wherever it stands by issues (`planTag`): its id alone reads as a priority tier,
@@ -203,15 +194,14 @@ Rules for this app:
   still listed, with its own steps under the plan's invariants. None starts while a lane is at
   the parent issue, which builds the whole plan, and the parent starts only from its own page:
   the same work would be done twice.
-- **An item is one column of 880 px, and says its state first.** A card on top has a mark in
+- **An item is one column of 880 px, and says its state first.** A card on top has a light in
   the state's colour and the state in a few words; under it stand the run's steps as beads, the
-  pull request's checks as one row of marks with their state in a word (a kind of test its CI does
-  not have is left out), or the lanes as cards. Everything longer (the plan's text, the
+  pull request's checks as lamps, or the lanes as cards. Everything longer (the plan's text, the
   judge, the talk, the risks) waits behind one icon each, and one of them is open at a time.
   Runs, gates, reviews, notes, plans and the Hub's own stages share the parts in
   `ui/cockpit-parts.js` and the frame in `ui/item-frame.js`, so their edges and sizes agree.
-- **A strong colour means state, and only state.** Amber waits for the engineer, sage is work
-  under way, green is done, red has failed, and what rests is grey. The tones are classes that set
+- **Glow means state, and only state.** Amber waits for the engineer, sage is work under way,
+  green is done, red has failed, and what rests does not glow. The tones are classes that set
   `--c` (`ui/styles/cockpit.css`), so a lane, its button, the Now line and the dock agree.
 - **Failing checks are red on the timeline, and a fix that waits is said.** A pull request
   whose settled checks fail has a red lane with the alert mark and "Checks failing" for as long
@@ -268,8 +258,8 @@ Rules for this app:
   issue that ended elsewhere goes home too, and the signal says how it ended, with View on GitHub
   (`tellGone`), but for one the engineer is writing in: it stays until they leave it, under a row
   that says so (`keptWhileWriting`, ui/hub-view.js), as the keys they go on typing would press
-  what comes in its place. With words of the engineer's own review not posted, a Merge asks "Merge without posting your review" in place of "Confirm merge",
-  and a hold asks it too (`asks`, ui/second-click.js). The Merge stage's line follows the same rule: "Regular merge commit, deletes the local
+  what comes in its place. With words of the engineer's own review not posted, a Merge asks "Your review is not posted · merge" in place of "Confirm merge",
+  and a hold asks it too (`asks`, ui/second-click.js). The Merge stage's line follows the same rule: "Regular merge commit · deletes the local
   branch & retires item" where that work merges it, in the open project or in place in another
   (#341), "Regular merge commit" where it is merged by its number.
 - **A pull request no such work opened is merged from Postil too** (owner, 2026-12-25), from the
@@ -526,7 +516,8 @@ carry a strict CSP and `X-Content-Type-Options: nosniff`, and webview navigation
 handlers pin the webview to `postil://localhost`). Outbound network traffic is limited to `gh`
 for GitHub Hub/PR operations, agent subprocesses speaking to their own providers, and read-only
 provider account quota probes via `/usr/bin/curl` when the Usage dialog or the quota rings
-asks (never mutating external OAuth credential files or Keychain entries). Rust pushes streaming events (agent updates) into the page. The page holds no
+asks (never mutating external OAuth credential files or Keychain entries; welcome quotes stay
+strictly local). Rust pushes streaming events (agent updates) into the page. The page holds no
 state that matters: reloading it loses nothing.
 
 Text that came from a repository, an agent or GitHub reaches the page as text (`el` and
@@ -609,7 +600,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/highlight.rs`, `src/highlight/yaml.rs` | tree-sitter highlighting: single-file and batched (`POST /api/highlight/batch`) coloring with a shared lazy watchdog thread (1.5 s budget) and `HighlightCache`. |
 | `src/definitions.rs` | Jump to definition: an index from a name to where it is defined, built from the grammars' tags queries on a thread per open project (`index-definitions`), using the shared watchdog budget. |
 | `ui/index.html`, `ui/app.css`, `ui/styles/*.css`, `ui/app.js`, `ui/app-mru.js` | The page. `app.css` holds the two palettes and base chrome; `ui/styles/` holds feature partials with `reduced-motion.css` loaded last; `app.js` wires the views and `app-mru.js` drives the `⌘E` recent-files switcher. |
-| `ui/code-view.js`, `ui/file-list.js`, `ui/file-tree.js`, `ui/file-rows.js`, `ui/repo-search.js`, `ui/open-folders.js`, `ui/notes-tray.js`, `ui/note-cards.js`, `ui/send-step.js`, `ui/send-prompt.js`, `ui/tray-tabs.js`, `ui/notes-margin.js`, `ui/file-history.js`, `ui/code-dock.js`, `ui/context-menu.js`, `ui/welcome.js`, `ui/welcome-message.js`, `ui/welcome-projects.js`, `ui/dividers.js` | One view each: the code pane with its lines and their selection, the file list with its filter, its tree, its rows, its search of the files' text and the folders it keeps open, the tray's notes, their cards, the send step with its prompt and the tray's tabs, the notes level with their lines and the file's commits (both tested with `node --test`), the dock of Code and Map, the right-click menu, the welcome screen with its message, its projects, the pane dividers. |
+| `ui/code-view.js`, `ui/file-list.js`, `ui/file-tree.js`, `ui/file-rows.js`, `ui/repo-search.js`, `ui/open-folders.js`, `ui/notes-tray.js`, `ui/note-cards.js`, `ui/send-step.js`, `ui/send-prompt.js`, `ui/tray-tabs.js`, `ui/notes-margin.js`, `ui/file-history.js`, `ui/code-dock.js`, `ui/context-menu.js`, `ui/welcome.js`, `ui/welcome-message.js`, `ui/welcome-projects.js`, `ui/welcome-quotes.js`, `ui/dividers.js` | One view each: the code pane with its lines and their selection, the file list with its filter, its tree, its rows, its search of the files' text and the folders it keeps open, the tray's notes, their cards, the send step with its prompt and the tray's tabs, the notes level with their lines and the file's commits (both tested with `node --test`), the dock of Code and Map, the right-click menu, the welcome screen with its message, its projects and daily quotes, the pane dividers. |
 | `ui/code-find.js`, `ui/code-jump.js`, `ui/code-composer.js`, `ui/code-copy.js`, `ui/code-menu.js`, `ui/code-marks.js` | Parts of the code pane, each its own file: find in file, go to definition with its way back, the composer that writes a note, copying, the right-click menu, and the marks beside a line. |
 | `ui/dom.js`, `ui/ui-icons.js`, `ui/toast.js`, `ui/second-click.js`, `ui/dialog-parts.js`, `ui/question-form.js` | Helpers the views share: `el()`, icons, the signal pill and two-click delete; the parts both dialogs draw; the question form. |
 | `ui/settings.js`, `ui/settings-requests.js`, `ui/settings-controls.js`, `ui/settings-dialog.js`, `ui/settings-autopilot.js`, `ui/settings-memory.js` | The settings dialog: its rules (tested with `node --test`), its requests to the process, the controls it shares with the startup wizard, and drawing, with the Autopilot and team memory pages in files of their own. |
@@ -2478,9 +2469,9 @@ act on it.
    `reviewers`). Under the bar a line says in words where the work is and what Apply and the
    pull request do with it.
 4. Tabs: Conversation (each turn, the latest first: what was asked and the reply; in a thread
-   of several turns each is headed, a follow-up "You, R2" and the turn the thread started
-   from by its notes, "Notes N1 N3, R1", each with its place and first line, or its prompt
-   (`turnLabel`), and each reply names its run, "Claude's reply, R1"), Review (its
+   of several turns each is headed, a follow-up "You · R2" and the turn the thread started
+   from by its notes, "Notes N1 N3 · R1", each with its place and first line, or its prompt
+   (`turnLabel`), and each reply names its run, "Claude's reply · R1"), Review (its
    findings, then its reviewers), Steps, Checks, and Context (the plan, the notes, team
    memory). A failed turn with no reply says so there, not "No reply yet.", which reads as if
    one may still come. A tab with nothing in it is left out.
@@ -2956,8 +2947,9 @@ engineer turns on one by one.
     issue stands after the ready ones, and its Triage stage says the same with a Blocked chip.
     A lane tried on it before and discarded, with nothing of it left, did not start it: the
     issue is held as blocked all the same, on its lane as on its page (issue #336).
-  - **Build is not recommended.** The item's dock has the blocker's link and "Start
-    anyway" in place of the main Build button: it starts the lane as Build does.
+  - **Implement is not recommended.** The item's dock has the blocker's link and "Start
+    anyway · <lane>" in place of the main Implement button: it starts the lane as Implement
+    does.
   - **Autopilot leaves it.** A rule that would plan or build it records "Skipped: blocked"
     (`skippedBlocked`, once, with what blocks it), and a plan queued before it was found
     blocked is dropped.
@@ -3426,7 +3418,7 @@ engineer turns on one by one.
   "They start once there is room" only while a plan is queued. As a catch-up queues and
   records nothing, the sheet also lists what it would launch first in each repository the
   disk holds (`catchUpHeld`, `autopilotCatchUpHeldSays`): "Catching up on what was open when
-  Autopilot was turned on waits for disk space, from api #21 Fix the typo (Build labelled
+  Autopilot was turned on waits for disk space, from api #21 · Fix the typo (Build labelled
   issues). Nothing is queued for it: it is tried again every 30 seconds while Autopilot
   runs." It is listed until a pass of the catch-up over that repository holds it no more,
   or the catch-up ends (issue #381). It lists the first plan held behind another at its gate
@@ -3565,7 +3557,7 @@ engineer turns on one by one.
   spaced out (`ui/autopilot-says.js`, `autopilotOutcome`). The launches that wait in the queue
   (`api/autopilot`'s `pending`, each with its item as it was queued, the rule, the plan's
   reason and when it was queued) are counted at the button's corner and in its label, paused
-  or off too ("Autopilot: paused, 1 waiting", `autopilotDockLabel`), and listed over the
+  or off too ("Autopilot: paused · 1 waiting", `autopilotDockLabel`), and listed over the
   history, each a row that opens its item and says what it waits for ("Waiting: paused"),
   under a line that says what becomes of them (`autopilotQueueSays`, issue #275): resumed,
   or once Autopilot is turned on again, they start within the limits, each checked first

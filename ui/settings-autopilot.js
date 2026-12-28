@@ -52,6 +52,7 @@ export function autopilotSettings({ ui, save, locked }) {
       switchRow(
         "Ask me before building",
         "A Hard lane stops after its plans are judged, until you approve one",
+        "shieldCheck",
         "hard-human-gate",
         lanes.hardHumanGate,
         () => save(setHardHumanGate(ui.view.settings, !lanes.hardHumanGate)),
@@ -60,6 +61,7 @@ export function autopilotSettings({ ui, save, locked }) {
       switchRow(
         "Sort open issues",
         "A read-only agent rates the open issues in the background, also with Autopilot off",
+        "layers",
         "auto-triage",
         lanes.autoTriage,
         () => save(setAutoTriage(ui.view.settings, !lanes.autoTriage)),
@@ -69,6 +71,7 @@ export function autopilotSettings({ ui, save, locked }) {
         "Sort again",
         "Rates an issue again after this long, or sooner when new commits land",
         evalInterval,
+        { icon: "refresh" },
       ),
     ];
   }
@@ -124,23 +127,10 @@ export function autopilotSettings({ ui, save, locked }) {
 
       input.classList.add("check-command");
 
-      return settingRow(name, `Run in the work's own folder, for ${path}`, input);
+      return settingRow(name, `Run in the work's own folder, for ${path}`, input, {
+        icon: "shieldCheck",
+      });
     });
-  }
-
-  // The commands Autopilot waits for; the rest of what they do is the heading's hover text.
-  function yourCheck(rows) {
-    const says = "Autopilot opens a pull request or pushes a fix only once this command passes.";
-    const node = settingSection(
-      "Your check",
-      ...(rows.length > 0 ? [rowCard(...rows)] : [el("p", "settings-hint", says)]),
-    );
-    node.children[0].title =
-      `${says} It has 15 minutes. With none, both are left to you. It runs in a sandbox, and can ` +
-      "write only to the work's own folder and temporary ones. Once a pipeline whose work is " +
-      "yours to go on from is done, it also runs on a copy, only to tell you the result.";
-
-    return node;
   }
 
   function autopilotSection() {
@@ -148,10 +138,18 @@ export function autopilotSettings({ ui, save, locked }) {
     const patch = (next) => save(updateAutopilot(ui.view.settings, next));
 
     // A rule, or Autopilot itself, that `field` of the settings turns on and off.
-    const rule = (label, hint, key, field) =>
-      switchRow(label, hint, `autopilot-${key}`, ap[field], () => patch({ [field]: !ap[field] }), {
-        disabled: locked(),
-      });
+    const rule = (label, hint, icon, key, field) =>
+      switchRow(
+        label,
+        hint,
+        icon,
+        `autopilot-${key}`,
+        ap[field],
+        () => patch({ [field]: !ap[field] }),
+        {
+          disabled: locked(),
+        },
+      );
 
     const syncSelect = selectBox(
       "autopilot-sync-interval",
@@ -235,6 +233,7 @@ export function autopilotSettings({ ui, save, locked }) {
             ap.enabled
               ? "Starts work on its own when something happens on GitHub. It never merges."
               : "Off: the rules below start nothing. Turned on, it first takes up what is open under them.",
+            "pilot",
             "enabled",
             "enabled",
           ),
@@ -243,18 +242,21 @@ export function autopilotSettings({ ui, save, locked }) {
           rule(
             "Review pull requests",
             "Read-only: ready ones, and drafts Postil opened, before you mark them ready",
+            "eye",
             "review-prs",
             "autoReviewPrs",
           ),
           rule(
             "Plan urgent issues",
             "Plans P0 and P1 issues assigned to you, or yours and unassigned, then waits for approval",
+            "note",
             "plan-issues",
             "autoPlanHighPriorityIssues",
           ),
           rule(
             "Fix my failing checks",
             "Writes code: a fix in its own worktree when CI fails on your pull request",
+            "bolt",
             "fix-ci",
             "autoFixMyFailingCi",
           ),
@@ -262,6 +264,7 @@ export function autopilotSettings({ ui, save, locked }) {
             "Build issues labelled",
             "Writes code: builds Easy issues with this label, assigned to you, or yours and unassigned. Empty is off.",
             implLabelInput,
+            { icon: "tag" },
           ),
         ),
       ),
@@ -272,26 +275,49 @@ export function autopilotSettings({ ui, save, locked }) {
             "Runs at once",
             "Across every project, and one for each project at most",
             concSelect,
+            { icon: "play" },
           ),
           settingRow(
             "Pause when used",
             "Starts nothing more once an agent has used this much of its quota",
             quotaSelect,
+            { icon: "activity" },
           ),
           settingRow(
             "Launches a day",
             "The most Autopilot starts in any 24 hours, over every project. The rest wait.",
             dailySelect,
+            { icon: "clock" },
           ),
         ),
       ),
-      yourCheck(rows),
+      settingSection(
+        "Your check",
+        ...(rows.length > 0 ? [rowCard(...rows)] : []),
+        el(
+          "p",
+          "settings-hint",
+          "Autopilot opens a pull request or pushes a fix only once this command passes on the " +
+            "work, within 15 minutes. With none, it leaves both to you. There it runs in a sandbox, " +
+            "and can write only to the work's own folder and temporary ones. It also runs once a " +
+            "pipeline whose work is yours to go on from is done, on a copy, only to tell you the result.",
+        ),
+      ),
       settingSection(
         "Always on",
         rowCard(
           ...laneRows(),
-          settingRow("Check GitHub", "How often Postil reads the projects from GitHub", syncSelect),
-          settingRow("Notify me", "Notifications of macOS when a project changes", notifSelect),
+          settingRow(
+            "Check GitHub",
+            "How often Postil reads the projects from GitHub",
+            syncSelect,
+            {
+              icon: "clock",
+            },
+          ),
+          settingRow("Notify me", "Notifications of macOS when a project changes", notifSelect, {
+            icon: "bell",
+          }),
         ),
       ),
     ];

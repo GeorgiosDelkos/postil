@@ -854,8 +854,8 @@ test("a run's summary says how it stands, how far it got, and what came of it", 
   assert.equal(finished.tone, "done");
   assert.equal(finished.progress, 1);
   assert.deepEqual(finished.facts, [
-    { label: "2 steps, 1 failed", tone: "idle" },
-    { label: "Checks: 1 failed, 1 passed", tone: "failed" },
+    { label: "2 steps · 1 failed", tone: "idle" },
+    { label: "Checks · 1 failed, 1 passed", tone: "failed" },
   ]);
 
   // A check claimed but not in the log is unbacked, not failed.
@@ -866,7 +866,7 @@ test("a run's summary says how it stands, how far it got, and what came of it", 
     ]),
   );
   assert.deepEqual(unbacked.facts.at(-1), {
-    label: "Checks: 1 not found in the log",
+    label: "Checks · 1 not found in the log",
     tone: "attention",
   });
 
@@ -877,7 +877,7 @@ test("a run's summary says how it stands, how far it got, and what came of it", 
 
   // With no claimed check, the commands it ran are counted instead.
   const ran = runSummary(run("R1", "ended", [execute("c1", "ls", 0), ended("end_turn")]));
-  assert.deepEqual(ran.facts.at(-1), { label: "Commands: 1 passed", tone: "done" });
+  assert.deepEqual(ran.facts.at(-1), { label: "Commands · 1 passed", tone: "done" });
 
   // The thread's review: its findings and verdicts, or that it is under way.
   const finding = (word) => ({ verdict: { word } });
@@ -886,7 +886,7 @@ test("a run's summary says how it stands, how far it got, and what came of it", 
     findings: [finding("accepted"), finding("rejected"), finding("no word")],
   });
   assert.deepEqual(reviewed.facts, [
-    { label: "Review: 3 findings, 1 accepted, 1 rejected", tone: "attention" },
+    { label: "Review · 3 findings, 1 accepted, 1 rejected", tone: "attention" },
   ]);
   const reviewing = runSummary(run("R1", "ended", [ended("end_turn")]), {
     stages: [run("R2", "running")],
@@ -897,11 +897,11 @@ test("a run's summary says how it stands, how far it got, and what came of it", 
   const asking = { stages: [run("R2", "ended"), run("R3", "waiting")], findings: [] };
   assert.equal(reviewOutcome(asking).label, "Waiting for your answer…");
   assert.deepEqual(runSummary(run("R1", "ended", [ended("end_turn")]), asking).facts, [
-    { label: "Review: waits for you", tone: "attention" },
+    { label: "Review · waits for you", tone: "attention" },
   ]);
   const judged = { ...asking, findings: [finding("judging")] };
   assert.deepEqual(runSummary(run("R1", "ended", [ended("end_turn")]), judged).facts, [
-    { label: "Review: 1 finding, waits for you", tone: "attention" },
+    { label: "Review · 1 finding, waits for you", tone: "attention" },
   ]);
 });
 
@@ -938,10 +938,10 @@ test("a thread's summary counts the steps of every turn, as Steps does, and says
 });
 
 test("each turn of a thread of several says who asked it, and in which run", () => {
-  assert.equal(turnLabel({ id: "R2", followUp: { of: "R1", text: "More." } }), "You, R2");
-  assert.equal(turnLabel({ id: "R1", notes: ["N1", "N3"] }), "Notes N1 N3, R1");
-  assert.equal(turnLabel({ id: "R1", notes: ["N1"] }), "Note N1, R1");
-  assert.equal(turnLabel({ id: "R1", notes: [], prompt: "Do it." }), "Prompt, R1");
+  assert.equal(turnLabel({ id: "R2", followUp: { of: "R1", text: "More." } }), "You · R2");
+  assert.equal(turnLabel({ id: "R1", notes: ["N1", "N3"] }), "Notes N1 N3 · R1");
+  assert.equal(turnLabel({ id: "R1", notes: ["N1"] }), "Note N1 · R1");
+  assert.equal(turnLabel({ id: "R1", notes: [], prompt: "Do it." }), "Prompt · R1");
   assert.equal(turnLabel({ id: "R1", notes: [] }), null);
 });
 
@@ -972,7 +972,7 @@ test("stageReason and reviewOutcome explain stopped and failed reviews instead o
   assert.equal(reviewOutcome(stoppedReview).label, "Stopped");
   assert.equal(reviewOutcome(stoppedReview).tone, "attention");
   assert.deepEqual(runSummary(run("R2", "ended", [ended("end_turn")]), stoppedReview).facts, [
-    { label: "Review: stopped", tone: "attention" },
+    { label: "Review · stopped", tone: "attention" },
   ]);
 
   const byUser = {
@@ -1045,7 +1045,7 @@ test("liveRunActivity extracts active tool title, step counts, reasoning, and st
         { kind: "tool", id: "t2", tool: "execute", title: "cargo check", status: "completed" },
       ],
     }),
-    "2 steps, 1 edit, 1 command",
+    "2 steps · 1 edit · 1 command",
   );
   assert.equal(
     liveRunActivity({

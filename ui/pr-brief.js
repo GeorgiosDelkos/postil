@@ -46,7 +46,7 @@ const STATUS = {
 // `isContested` whether one found something, or asks for changes, that is still open.
 export function verdictOf(item, reviewed = false, isContested = false) {
   const asked = isReviewAsked(item) ? "Your review is asked for" : "";
-  const why = [asked, briefOf(item)?.reason].filter(Boolean).join(", ");
+  const why = [asked, briefOf(item)?.reason].filter(Boolean).join(" · ");
   if (reviewed) return { tone: "done", icon: "shieldCheck", title: "Reviewed", why: "" };
 
   const failed = item.aiEvalError ?? "";
@@ -260,7 +260,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     }
 
     const by = [`Evaluated by ${brief.agent}`, formatAge(brief.writtenAt)];
-    body.append(el("p", "brief-by", by.filter(Boolean).join(", ")));
+    body.append(el("p", "brief-by", by.filter(Boolean).join(" · ")));
     card.append(body);
 
     return card;
@@ -421,7 +421,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     const showCount = () => {
       const all = read.shown ?? [];
       const done = all.filter((file) => isViewed(read.pull, file)).length;
-      const says = done > 0 ? `, ${done === all.length + cut ? "all" : done} viewed` : "";
+      const says = done > 0 ? ` · ${done === all.length + cut ? "all" : done} viewed` : "";
       const files = isSince ? all.length + cut : (item.changedFiles ?? 0);
       count.textContent = `${filesLabel(files)}${says}`;
     };

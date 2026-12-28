@@ -43,9 +43,9 @@ function itemRow({ sheet, entry, openItem }, { key, reason, plain = false, words
   name.title = title;
 
   const why = el("span", "hub-ap-why");
-  why.title = [rule, reason].filter(Boolean).join(": ");
+  why.title = [rule, reason].filter(Boolean).join(" · ");
   if (rule) why.append(el("span", "hub-ap-rule", rule));
-  if (rule && reason) why.append(": ");
+  if (rule && reason) why.append(" · ");
   if (reason) {
     const detail = el("span", "hub-ap-detail", plain ? reason : undefined);
     if (!plain) fillInlineMarkdown(detail, reason, { files: false, links: false });

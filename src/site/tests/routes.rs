@@ -10,6 +10,7 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
         &[Method::GET, Method::DELETE],
         "GET the recent projects or DELETE ?path=<path>",
     ),
+    ("/api/welcome/quote", &[Method::GET], "GET"),
     ("/api/open", &[Method::POST], "POST {\"path\": ...}"),
     ("/api/init", &[Method::POST], "POST {\"path\": ...}"),
     (

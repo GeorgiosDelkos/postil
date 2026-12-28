@@ -400,6 +400,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         fontStepper(size, ui.view.fontSizes, (step) => set({ codeFontSize: size + step }), {
           disabled: locked(),
         }),
+        { icon: "code" },
       ),
       settingRow(
         "Tab width",
@@ -408,10 +409,12 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
           disabled: locked(),
           label: "Tab width",
         }),
+        { icon: "arrowRight" },
       ),
       switchRow(
         "Reopen last project",
         "Instead of the projects, when Postil starts without a folder",
+        "folder",
         "reopen",
         on,
         () => set({ reopenLastProject: !on }),
@@ -421,6 +424,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         "Check for updates",
         "Once a day, ask GitHub whether a newer Postil exists. Postil › Check for Updates… " +
           "asks either way",
+        "arrowDown",
         "updates",
         updates,
         () => set({ checkForUpdates: !updates }),
@@ -432,7 +436,11 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         if (closeUnlessWriting()) openWizard();
       });
       launch.disabled = locked();
-      rows.push(settingRow("Setup", "Walk through agents, look and checks again", launch));
+      rows.push(
+        settingRow("Setup", "Walk through agents, look and checks again", launch, {
+          icon: "rocket",
+        }),
+      );
     }
 
     return settingSection(
@@ -636,8 +644,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         );
         list.append(slotRow(index, slot.name, model, [remove]));
       });
-      const addRow = slotAddRow(`tier-${tierKey}-add`, "Add a model", settings.enabledAgents, {
-        name: `Add a model to ${label}`,
+      const addRow = slotAddRow(`tier-${tierKey}-add`, `Add to ${label}`, settings.enabledAgents, {
         disabled: locked(),
         menu: agentMenu,
         quotaBadge,
@@ -662,12 +669,18 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         (word) => save(setEffortWord(ui.view.settings, job, word)),
         { disabled: locked(), label: `Effort: ${label}` },
       );
-      return settingRow(label, covers, words);
+      const row = settingRow(label, null, words);
+      row.classList.add("effort-row");
+      row.querySelector(".settings-label").append(el("small", "", covers));
+
+      return row;
     });
-    const section = settingSection("Effort", rowCard(...jobs));
-    section.firstChild.title =
-      "Normal is the model's own default. Light is one level below it, Deep one above.";
-    node.append(section);
+    const hint = el(
+      "p",
+      "settings-hint effort-hint",
+      "Normal is the model's own default. Light is one level below it, Deep one above.",
+    );
+    node.append(settingSection("Effort", rowCard(...jobs), hint));
 
     const used = modelsInUse(settings);
     if (used.length > 0) node.append(settingSection("On your models", effortTable(used)));

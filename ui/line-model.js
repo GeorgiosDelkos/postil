@@ -277,10 +277,10 @@ export function laneOf(item, { nowMs = Date.now(), runById = new Map() } = {}) {
     ? said
     : said.startsWith("CI failing")
       ? said.replace(/^CI failing/, "Checks failing")
-      : `Checks failing, ${said}`;
+      : `Checks failing · ${said}`;
   const why =
     item.hubItem?.closedOnGitHub || item.hubItem?.endedAs
-      ? `${closedWords(item.hubItem)}, ${stands}`
+      ? `${closedWords(item.hubItem)} · ${stands}`
       : stands;
   const past = pastOf(item, runById);
   const live = past.findLast((span) => span.live) ?? null;
@@ -351,15 +351,8 @@ export function doneLaneOf(node, runById = new Map()) {
   const runs = [run, ...(node.children ?? []).map((child) => runById.get(child.meta?.runId))];
   const ended = Math.max(0, ...runs.map((each) => each?.endedAt ?? each?.startedAt ?? 0));
 
-  // "Issue #12, Discarded": the kind shows as the lane's icon, so the outcome alone is said.
-  // A thread's begins with its agent, whose name may hold a comma of its own.
-  const sub = node.sub ?? "";
-  const byAgent = run?.agent ? `${run.agent}, ` : null;
-  const outcome =
-    byAgent && sub.startsWith(byAgent)
-      ? sub.slice(byAgent.length)
-      : sub.split(", ").slice(1).join(", ");
-  const why = outcome || sub || "Done";
+  // "Issue #12 · Discarded": the kind shows as the lane's icon, so the outcome alone is said.
+  const why = (node.sub ?? "").split(" · ").slice(1).join(" · ") || node.sub || "Done";
   const tone =
     node.tone === "failed" ? "fail" : /discarded|closed|stopped/i.test(why) ? "rest" : "done";
 
@@ -489,7 +482,7 @@ function notesBehind(lane, runById) {
     id: run.id,
     kind: "note",
     tag: run.id,
-    title: plainTitle(run.title?.trim() || run.notes?.join(", ") || run.id),
+    title: plainTitle(run.title?.trim() || run.notes?.join(" · ") || run.id),
     past: from
       ? [
           {

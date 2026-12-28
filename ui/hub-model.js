@@ -81,7 +81,7 @@ function repoBaseName(path) {
 
 function standaloneThreadTitle(run) {
   if (run.title?.trim()) return run.title.trim();
-  if (run.notes?.length) return run.notes.join(", ");
+  if (run.notes?.length) return run.notes.join(" · ");
   return run.id;
 }
 

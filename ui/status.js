@@ -343,16 +343,16 @@ export function noteDialogKey(note, run, review, shown) {
 
 // What a turn of a thread of several says above itself in its dialog's Conversation, so each
 // reply can be told from the others (issue #263): who asked it and in which run. A follow-up is
-// the engineer's words ("You, R2"); the turn the thread started from names its notes
-// ("Notes N1 N3, R1") or the prompt it was given. Null for a turn started from neither.
+// the engineer's words ("You · R2"); the turn the thread started from names its notes
+// ("Notes N1 N3 · R1") or the prompt it was given. Null for a turn started from neither.
 export function turnLabel(turn) {
-  if (turn.followUp) return `You, ${turn.id}`;
+  if (turn.followUp) return `You · ${turn.id}`;
 
   const notes = turn.notes ?? [];
   if (notes.length)
-    return `${notes.length === 1 ? "Note" : "Notes"} ${notes.join(" ")}, ${turn.id}`;
+    return `${notes.length === 1 ? "Note" : "Notes"} ${notes.join(" ")} · ${turn.id}`;
 
-  return turn.prompt ? `Prompt, ${turn.id}` : null;
+  return turn.prompt ? `Prompt · ${turn.id}` : null;
 }
 
 // Whether `item`, one of a run's `foldRun` items, is a step its dialog's Steps tab lists: all
@@ -410,7 +410,7 @@ export function runSummary(run, review = null, thread = null) {
     if (thread && thread.length > 1) steps += ` in ${thread.length} turns`;
     // A step that failed is how an agent works (a test run before its fix): only the run's
     // own status says whether it failed, so the count is plain.
-    facts.push({ label: failed ? `${steps}, ${failed} failed` : steps, tone: "idle" });
+    facts.push({ label: failed ? `${steps} · ${failed} failed` : steps, tone: "idle" });
   }
 
   const rows = evidence(reportOf(run)?.report ?? null, items);
@@ -448,7 +448,7 @@ function checksFact(name, rows, live) {
   else if (unfinished && live) tone = "busy";
   else if (missing || stale || unfinished) tone = "attention";
 
-  return { label: `${name}: ${parts.join(", ")}`, tone };
+  return { label: `${name} · ${parts.join(", ")}`, tone };
 }
 
 // The fact that sums up a thread's review: its findings and their verdicts, or that it is
@@ -459,13 +459,13 @@ function reviewFact(review) {
   const waits = outcome === WAITS_FOR_YOU;
   const found = review.findings.length;
   if (found === 0) {
-    if (waits) return { label: "Review: waits for you", tone: "attention" };
+    if (waits) return { label: "Review · waits for you", tone: "attention" };
     if (live) return { label: "Review under way", tone: "busy" };
-    if (outcome.tone === "failed") return { label: "Review: failed", tone: "failed" };
-    if (outcome.label === "Stopped") return { label: "Review: stopped", tone: "attention" };
-    if (outcome.label === "Unreadable") return { label: "Review: unreadable", tone: "attention" };
+    if (outcome.tone === "failed") return { label: "Review · failed", tone: "failed" };
+    if (outcome.label === "Stopped") return { label: "Review · stopped", tone: "attention" };
+    if (outcome.label === "Unreadable") return { label: "Review · unreadable", tone: "attention" };
 
-    return { label: "Review: nothing found", tone: "done" };
+    return { label: "Review · nothing found", tone: "done" };
   }
 
   const words = (word) => review.findings.filter((finding) => finding.verdict.word === word).length;
@@ -480,7 +480,7 @@ function reviewFact(review) {
   const { tone } = outcome;
 
   return {
-    label: `Review: ${parts.join(", ")}`,
+    label: `Review · ${parts.join(", ")}`,
     tone: ["busy", "done"].includes(tone) ? tone : "attention",
   };
 }
@@ -511,7 +511,7 @@ export function liveRunActivity(run) {
     if (edits > 0) parts.push(countText(edits, "edit"));
     if (cmds > 0) parts.push(countText(cmds, "command"));
 
-    return parts.join(", ");
+    return parts.join(" · ");
   }
 
   if (items.some((i) => i.type === "message")) return "Writing response…";

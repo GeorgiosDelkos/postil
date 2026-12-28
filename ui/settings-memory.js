@@ -34,7 +34,7 @@ export function memorySettings({ ui, save, locked, render, show, fail, rescanAge
     const backend = memoryBackendSummary(memory);
     const statusText =
       state?.kind === "ready" && backend.storage !== "unknown"
-        ? `${shown.label}, ${backend.detail}`
+        ? `${shown.label} · ${backend.detail}`
         : shown.label;
     const said = el("span", "memory-state");
     said.append(el("span", "agent-usage", statusText), stateMark(shown));
@@ -42,6 +42,7 @@ export function memorySettings({ ui, save, locked, render, show, fail, rescanAge
       "hippius-mem",
       [shown.label, state?.path].filter(Boolean).join(": "),
       said,
+      { icon: "database" },
     );
     row.classList.add("agent-row", shown.kind);
     const rows = [row];
@@ -51,6 +52,7 @@ export function memorySettings({ ui, save, locked, render, show, fail, rescanAge
         switchRow(
           "Give agents team memory",
           "Agents recall the team's decisions and gotchas before they change code",
+          "users",
           "agent-memory",
           on,
           flip,

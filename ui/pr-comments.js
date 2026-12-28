@@ -280,7 +280,7 @@ export function prConversations({ filesOf, showFile, redraw }) {
       open.length > 0 && !isIssue(item) ? `${open.length} open` : "",
       resolved.length > 0 ? `${resolved.length} resolved` : "",
     ];
-    const known = counts.filter(Boolean).join(", ") || "No comments yet";
+    const known = counts.filter(Boolean).join(" · ") || "No comments yet";
     const unknown = read.error ? "" : "Reading what was said…";
     const head = el("header", "brief-section-head");
     head.append(

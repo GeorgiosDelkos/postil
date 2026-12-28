@@ -538,9 +538,9 @@ export function runDialog({
     const status = () => {
       const now = store.byId(latest.id) ?? latest;
       const when = isLive(now) ? elapsed(Date.now() / 1000 - now.startedAt) : `started ${started}`;
-      return `${statusWord(now)}, ${when}`;
+      return `${statusWord(now)} · ${when}`;
     };
-    const title = `${runSpan(view, latest)}, ${view.agent}`;
+    const title = `${runSpan(view, latest)} · ${view.agent}`;
     const live = liveIn(view);
     const actions = live ? [stopButton(live)] : [];
     const head = detailHeader(statusIcon(iconKind(latest)), title, status(), actions);
@@ -664,7 +664,7 @@ export function runDialog({
       const part = el("article", "run-turn");
       if (turn.followUp) {
         const asked = section(
-          `You, ${turn.id}`,
+          `You · ${turn.id}`,
           markdownView(turn.followUp.text, "work-prose-card hub-prose follow-up-text"),
         );
         // The prompt holds more than the words when a fresh agent was told the thread first.
@@ -695,11 +695,11 @@ export function runDialog({
         // `failed` entry (its problem says why) is a failure all the same.
         const why =
           turn === latest || !failure ? "No reply: the run failed." : `No reply: ${failure}`;
-        part.append(section(`${turn.agent}, ${turn.id}`, notice(why)));
+        part.append(section(`${turn.agent} · ${turn.id}`, notice(why)));
       } else if (isLive(turn)) {
         part.append(
           section(
-            `${turn.agent}, ${turn.id}`,
+            `${turn.agent} · ${turn.id}`,
             el("div", "muted", "Working: Steps shows what it does."),
           ),
         );
@@ -739,7 +739,7 @@ export function runDialog({
         rows.append(row);
       }
 
-      parts.push(section(`Plan, ${progress.done} of ${progress.total}`, rows));
+      parts.push(section(`Plan · ${progress.done} of ${progress.total}`, rows));
     }
 
     // An analysis carries no notes: its diagrams name it (src/run.rs, `Runner::analyze`).
@@ -757,7 +757,7 @@ export function runDialog({
         button.addEventListener("click", () => leaveFor(() => openNote(card.id)));
         noteCards.append(button);
       }
-      parts.push(section(notes.length === 1 ? "Note" : "Notes", noteCards));
+      parts.push(section(notes.length === 1 ? "Note" : `Notes · ${notes.length}`, noteCards));
     }
 
     // What the team recorded about the thread's prompt and changed paths; left out when
@@ -789,7 +789,7 @@ export function runDialog({
     streamed.push(markdownStream(view, text, () => replyShown(store.byId(turn.id) ?? turn)));
     const who = isLive(turn) ? `${turn.agent} is writing` : `${turn.agent}'s reply`;
 
-    return section(labelled ? `${who}, ${turn.id}` : who, view);
+    return section(labelled ? `${who} · ${turn.id}` : who, view);
   }
 
   // What the turn a thread started from was asked (`turnLabel`): each note sent, with its place
@@ -806,8 +806,8 @@ export function runDialog({
     for (const id of notes) {
       const note = noteOf(id);
       const first = note?.body?.trim().split("\n")[0] ?? "";
-      const said = note ? [shortPlace(note), first].filter(Boolean).join(", ") : "deleted";
-      const line = el("div", "muted", `${id}: ${said}`);
+      const said = note ? [shortPlace(note), first].filter(Boolean).join(" · ") : "deleted";
+      const line = el("div", "muted", `${id} · ${said}`);
       // A long line is cut to one at the dialog's width; all of it shows on hover.
       line.title = line.textContent;
       lines.append(line);

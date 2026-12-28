@@ -236,7 +236,7 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
     const parts = [];
     permission = open ? { run, request: open } : null;
     if (open) {
-      const label = `Permission, ${run.id}, ${run.agent ?? ""}`.trim();
+      const label = `Permission · ${run.id} · ${run.agent ?? ""}`.trim();
       const card = permissionCard(run, open, answerPermission, label);
       card.classList.add("hub-answer-card");
       parts.push(card);

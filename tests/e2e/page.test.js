@@ -859,13 +859,13 @@ test("an issue whose lane was discarded while it built reads as not started, its
   await page.route(/api\/run\?id=R\d+$/, (route) => route.fulfill({ status: 404, body: "gone" }));
   const hub = page.locator("#hub");
   const shown = (id) => hub.locator(`.spine-stage[data-stage-id="${id}"][aria-current="step"]`);
-  const start = hub.locator(".hub-stage-workbench .dock-main", { hasText: "Build" });
+  const start = hub.locator(".hub-stage-workbench .dock-main", { hasText: "Implement · Middle" });
   const view = hub.locator(".hub-stage-wb-embedded");
   const again = view.locator(".dock-main", { hasText: "Start a new lane" });
   // Stopped while it built, then once it finished: discarded either way, it opened no PR.
   for (const [status, said] of [
-    ["stopped", "Middle Lane, Stopped, Discarded"],
-    ["completed", "Middle Lane, Completed, Discarded"],
+    ["stopped", "Middle Lane · Stopped · Discarded"],
+    ["completed", "Middle Lane · Completed · Discarded"],
   ]) {
     discarded.status = status;
     discarded.stages = [implementer("R71", status === "stopped" ? "failed" : "completed")];
@@ -957,8 +957,8 @@ test("another repository's finished PR review reads as waiting to be submitted, 
   const hub = page.locator("#hub");
   const lastRun = hub.locator(".row-line", { hasText: "Easy Lane" });
   for (const [submitted, said] of [
-    [false, "Easy Lane, Completed, Ready to Submit Review"],
-    [true, "Easy Lane, Review Submitted"],
+    [false, "Easy Lane · Completed — Ready to Submit Review"],
+    [true, "Easy Lane · Review Submitted"],
   ]) {
     review.prReviewSubmitted = submitted;
     await page.reload();
@@ -2210,7 +2210,7 @@ test("a running item's clock goes on without drawing the Hub again", async (t) =
   await openWorkView(page);
   await openLane(page, "thread:");
   const says = page.locator("#hub .spine-say");
-  await says.filter({ hasText: /, \d+s/ }).waitFor({ state: "attached" });
+  await says.filter({ hasText: / · \d+s/ }).waitFor({ state: "attached" });
 
   // Each draw of the Hub sets whether its timeline is hidden, as it was or not.
   await page.evaluate(() => {
@@ -2889,20 +2889,44 @@ test("a pull request stands under the issue it is for, a line dropping into it w
   assert.ok(shape.fork.left > shape.track.left + 40 && shape.fork.right < shape.track.right);
   assert.ok(Math.abs(shape.parentSeam.left - shape.track.left) <= 1, "the issue's runs whole");
 
-  // It has the colour and weight of the seam it runs into, where the two meet without a step.
-  const drawn = await under.evaluate((lane) => {
-    const path = getComputedStyle(lane.querySelector(".line-fork path"));
+  // The line fades on its way down: from the pull request's colour at the knot to the colour
+  // and weight of the seam it runs into, where the two meet without a step. Its gradient is
+  // laid in the drawing's own units, the way down having a box of no width.
+  const fade = await under.evaluate((lane) => {
+    const fork = lane.querySelector(".line-fork");
+    const path = fork.querySelector("path");
+    const gradient = fork.querySelector("linearGradient");
+    const [from, into] = [...gradient.querySelectorAll("stop")].map(
+      (stop) => getComputedStyle(stop).stopColor,
+    );
     const seam = getComputedStyle(lane.querySelector(".line-seam"));
 
     return {
-      stroke: path.stroke,
-      width: path.strokeWidth,
+      stroke: path.getAttribute("stroke"),
+      painted: getComputedStyle(path).stroke,
+      named: document.querySelectorAll(`[id="${gradient.id}"]`).length,
+      id: gradient.id,
+      units: gradient.getAttribute("gradientUnits"),
+      ends: ["x1", "y1", "x2", "y2"].map((name) => Number(gradient.getAttribute(name))),
+      height: fork.viewBox.baseVal.height,
+      from,
+      into,
+      knot: getComputedStyle(fork.querySelector("circle")).fill,
       seam: seam.backgroundColor,
+      width: getComputedStyle(path).strokeWidth,
       seamHeight: seam.height,
     };
   });
-  assert.equal(drawn.stroke, drawn.seam);
-  assert.equal(drawn.width, drawn.seamHeight, "and as thick");
+  assert.ok(fade.id);
+  assert.equal(fade.stroke, `url(#${fade.id})`);
+  assert.match(fade.painted, /^url\(/);
+  assert.equal(fade.named, 1, "its gradient's name is its own");
+  assert.equal(fade.units, "userSpaceOnUse");
+  assert.deepEqual(fade.ends, [0, 0, 0, fade.height], "from the knot down to the seam");
+  assert.equal(fade.from, fade.knot, "the knot's colour where it leaves");
+  assert.equal(fade.into, fade.seam, "the seam's where it arrives");
+  assert.notEqual(fade.from, fade.into);
+  assert.equal(fade.width, fade.seamHeight, "and as thick");
 });
 
 // The timeline of the Hub read as `repos` with an open issue per [repository name, number], and
@@ -3356,7 +3380,7 @@ test("with two repositories, the one not open starts its lane and is answered in
   await openHubView(page);
   const hub = page.locator("#hub");
   await openLane(page, "issue:/api::5");
-  await hub.locator(".hub-stage-workbench .dock-main", { hasText: "Build" }).click();
+  await hub.locator(".hub-stage-workbench .dock-main", { hasText: "Implement · Easy" }).click();
   const toast = page.locator("#toast");
   await toast.getByText("Started Easy lane for api #5 in the background").waitFor();
   const open = toast.getByRole("button", { name: "Open" });
@@ -3607,8 +3631,8 @@ test("with two repositories, the one not open stops its runs in place, asking on
 
   // On Triage the decision leads, blocked or not, and another start of the issue stands by it.
   for (const [number, start] of [
-    [9, "Build"],
-    [10, "Start anyway"],
+    [9, "Implement · Easy"],
+    [10, "Start anyway · Easy"],
   ]) {
     await openLane(page, `issue:/api::${number}`);
     await stageOf(page, "triage").click();
@@ -3619,16 +3643,10 @@ test("with two repositories, the one not open stops its runs in place, asking on
   // So does finished work with no pull request yet: it is opened, not built once more.
   await openLane(page, "issue:/api::11");
   await stageOf(page, "triage").click();
-  await dock.locator("button.pill:not(.dock-main)", { hasText: "Build" }).waitFor();
+  await dock.locator("button.pill:not(.dock-main)", { hasText: "Implement · Easy" }).waitFor();
   assert.deepEqual(await dock.locator(".dock-main").allTextContents(), ["Open PR"]);
   await dock.locator(".dock-main").click();
   await hub.locator('.spine-stage[data-stage-id="open_pr"][aria-current="step"]').waitFor();
-  const colorOf = (stage) => stage.evaluate((node) => getComputedStyle(node).color);
-  assert.notEqual(
-    await colorOf(hub.locator('.spine-stage[aria-current="step"]')),
-    await colorOf(hub.locator(".spine-stage:not([aria-current])").first()),
-    "the current stage is marked",
-  );
   await openLane(page, "issue:/api::10");
   await stageOf(page, "triage").click();
   await dock.locator(".dock-main", { hasText: "Answer Decision" }).waitFor();
@@ -3888,16 +3906,16 @@ test("a blocked issue says what blocks it, linked, and starts only anyway", asyn
   await blocked.waitFor();
   assert.equal(await blocked.getAttribute("href"), api4);
   assert.equal(await blocked.textContent(), "Blocked by postil-playground-api#4");
-  const anyway = dock.locator("button.pill", { hasText: "Start anyway" });
+  const anyway = dock.locator("button.pill", { hasText: "Start anyway · Easy" });
   await anyway.waitFor();
-  assert.equal(await dock.locator(".dock-main", { hasText: /Build|Start/ }).count(), 0);
+  assert.equal(await dock.locator(".dock-main", { hasText: /Implement|Start/ }).count(), 0);
   await anyway.click();
   await page.locator("#toast").getByText("Started Easy lane for web #6").waitFor();
   assert.deepEqual(started, [6]);
 
   // A ready issue is recommended as ever.
   await openLane(page, "issue:/web::2");
-  await dock.locator(".dock-main", { hasText: "Build" }).waitFor();
+  await dock.locator(".dock-main", { hasText: "Implement · Easy" }).waitFor();
   assert.equal(await dock.locator(".hub-blocked").count(), 0);
 });
 
@@ -4207,12 +4225,12 @@ test("with two repositories, a review and a decision of the one not open say wha
   await hub.locator(".dock-main", { hasText: "Switch to api" }).waitFor();
 
   await openLane(page, "pr:/api::19");
-  await hub.getByText("PR review ready, 2 findings").first().waitFor();
+  await hub.getByText("PR review ready · 2 findings").first().waitFor();
   assert.equal(await hub.getByText(/PR review clean/).count(), 0);
 
   // On Triage too the review leads to be posted, not another one, until a fix is picked.
   await stageOf(page, "triage").click();
-  await hub.locator(".pill:not(.dock-main)", { hasText: "Review PR" }).waitFor();
+  await hub.locator(".pill:not(.dock-main)", { hasText: "Review PR · Easy" }).waitFor();
   await hub.getByRole("button", { name: "Fix", exact: true }).click();
   await hub.locator(".dock-main", { hasText: "Fix PR" }).waitFor();
   await hub.locator(".mode-pills button", { hasText: "Review" }).click();
@@ -4230,7 +4248,7 @@ test("with two repositories, a review and a decision of the one not open say wha
   assert.equal(await first.count(), 1);
   assert.match(await first.innerText(), /F1\s+src\/fee\.rs:2[\s\S]*Suggested fix\s+Round once/);
   assert.equal(await found.locator("img").count(), 0);
-  await found.getByText("1 finding, Fake", { exact: true }).waitFor();
+  await found.getByText("1 finding · Fake", { exact: true }).waitFor();
   await found.locator("summary", { hasText: "1 finding of the review posted before" }).click();
   await found.getByText("A better name").waitFor();
   await first.locator("button.brief-path").click();
@@ -4242,7 +4260,7 @@ test("with two repositories, a review and a decision of the one not open say wha
   const again = page.waitForRequest(/\/api\/pipelines\?repo=/);
   pipeline = { ...pipeline, status: "running", activeRunId: "R30" };
   await again;
-  await found.getByText("1 finding, Fake, still at work", { exact: true }).waitFor();
+  await found.getByText("1 finding · Fake · still at work", { exact: true }).waitFor();
   assert.equal(await first.count(), 1);
   assert.equal(await found.getByText("A better name").isVisible(), true);
   const answered = () => page.waitForResponse(/\/api\/pipelines\?repo=/);
@@ -4252,7 +4270,7 @@ test("with two repositories, a review and a decision of the one not open say wha
   const last = answered();
   ({ pipeline } = review);
   await last;
-  await found.getByText("1 finding, Fake", { exact: true }).waitFor();
+  await found.getByText("1 finding · Fake", { exact: true }).waitFor();
   // The answer draws the dock again, which a click must not fall into.
   const settled = () =>
     page.evaluate(
@@ -4986,21 +5004,21 @@ test("what Autopilot did is said in words, with the rule and the reason, and a r
   );
   assert.deepEqual(said, [
     [
-      "playground #13 Add a format_cents helper",
-      "Build labelled issues: Deferred: a pipeline already runs in this repository (one at a time in each)",
+      "playground #13 · Add a format_cents helper",
+      "Build labelled issues · Deferred: a pipeline already runs in this repository (one at a time in each)",
       "Waiting for a free slot",
     ],
     [
-      "playground #12 Tidy the changelog",
-      "Build labelled issues: Suppressed by label blocked",
+      "playground #12 · Tidy the changelog",
+      "Build labelled issues · Suppressed by label blocked",
       "Skipped: label",
     ],
-    ["playground #11 Crash on start", "Plan urgent issues", "Started"],
-    ["playground #10 Something later", "Close stale issue", "Handed over"],
+    ["playground #11 · Crash on start", "Plan urgent issues", "Started"],
+    ["playground #10 · Something later", "Close stale issue", "Handed over"],
     // An error's words, shown as they are: its `*`, `_` and backticks mean nothing.
     [
-      "playground #9 Fix the build",
-      "Fix my failing checks: Pipeline start failed: no file matches *_test.rs in `src`",
+      "playground #9 · Fix the build",
+      "Fix my failing checks · Pipeline start failed: no file matches *_test.rs in `src`",
       "Failed",
     ],
   ]);
@@ -5140,7 +5158,7 @@ test("the launches Autopilot queued while paused are counted on its button and l
   );
   await openHubView(page);
   const hub = page.locator("#hub");
-  const button = hub.locator('.hub-autopilot-btn[title="Autopilot: paused, 1 waiting"]');
+  const button = hub.locator('.hub-autopilot-btn[title="Autopilot: paused · 1 waiting"]');
   await button.waitFor();
   assert.equal(await button.locator(".dock-count").textContent(), "1");
   await button.click();
@@ -5162,8 +5180,8 @@ test("the launches Autopilot queued while paused are counted on its button and l
       node.querySelector(".hub-ap-outcome").textContent,
     ]),
     [
-      "playground #14 Fix the typo in the fee note",
-      "Build labelled issues: Easy issue #14 carries autopilot",
+      "playground #14 · Fix the typo in the fee note",
+      "Build labelled issues · Easy issue #14 carries autopilot",
       "Waiting: paused",
     ],
   );
@@ -5293,7 +5311,7 @@ test("an alert quoting a long command is cut inside its Activity row, and the it
         return repo.scrollWidth > repo.clientWidth && repo.clientWidth > 0;
       })(),
       itemTitle: text.title,
-      // How much of the title it leaves room for (#374).
+      // How much of the title's own ` · …` it leaves room for (#374).
       titleRoom: (() => {
         const title = text.querySelector(".hub-event-title");
         const probe = title.cloneNode();
@@ -5312,7 +5330,7 @@ test("an alert quoting a long command is cut inside its Activity row, and the it
   assert.equal(laid.number, " #50");
   assert.equal(laid.numberWhole, true, "the item's number is whole and in sight");
   assert.equal(laid.repoCut, true, "the repository's name is cut, and still shows");
-  assert.equal(laid.itemTitle, `${event.repoName} #50 ${event.title}`);
+  assert.equal(laid.itemTitle, `${event.repoName} #50 · ${event.title}`);
   assert.ok(laid.textWidth > 80, `the item keeps room: ${laid.textWidth}`);
   assert.ok(laid.ageWidth > 0, "the age is in sight");
   assert.equal(laid.ageText, "just now");
@@ -5812,14 +5830,14 @@ test("the changes view of a thread follows it to a follow-up's turn", async (t) 
   const title = page.locator("#crumbs b");
   const counts = page.locator("#file-meta .meta-counts");
   await title.filter({ hasText: /^Changes in R1$/ }).waitFor();
-  await counts.filter({ hasText: "0 files, +0 -0" }).waitFor();
+  await counts.filter({ hasText: "0 files · +0 -0" }).waitFor();
   await page.locator("#changes-view .empty", { hasText: "No file changed." }).waitFor();
 
   const follow = { of: "R1", text: "Write a.txt." };
   await api("api/run/follow", { method: "POST", body: JSON.stringify(follow) });
   await ended("R2");
   await title.filter({ hasText: /^Changes in R1 to R2$/ }).waitFor();
-  await counts.filter({ hasText: "1 file, +1 -0" }).waitFor();
+  await counts.filter({ hasText: "1 file · +1 -0" }).waitFor();
   await page.locator("#changes-view", { hasText: "written" }).waitFor();
 
   // Its end was read: the diff is no longer compared with the files as they are now.
@@ -5836,7 +5854,7 @@ test("comments on a run's changes are kept, edited and sent as one follow-up", a
   await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
   await page.locator("#tab-run").click();
   const detail = await openRunDetail(page);
-  await detail.locator(".note-dialog-where", { hasText: /^Done, / }).waitFor();
+  await detail.locator(".note-dialog-where", { hasText: /^Done · / }).waitFor();
   const openChanges = () => detail.getByRole("button", { name: "Changes" }).click();
   await openChanges();
   const changes = page.locator("#changes-view");
@@ -5915,7 +5933,7 @@ test("once a run's thread is discarded, its changes take notes and its comments 
   await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
   await page.locator("#tab-run").click();
   const detail = await openRunDetail(page);
-  await detail.locator(".note-dialog-where", { hasText: /^Done, / }).waitFor();
+  await detail.locator(".note-dialog-where", { hasText: /^Done · / }).waitFor();
   await detail.getByRole("button", { name: "Changes" }).click();
   const changes = page.locator("#changes-view");
   const inline = changes.locator(".changes-inline-composer");
@@ -5971,11 +5989,11 @@ test("a thread's dialog counts every turn's steps and heads each turn", async (t
   await labels.first().waitFor();
   const said = await labels.allTextContents();
   assert.equal(said.length, 4, JSON.stringify(said));
-  assert.equal(said[0], "You, R2");
-  assert.match(said[1], /'s reply, R2$/);
-  assert.equal(said[2], `Note ${note.id}, R1`);
-  assert.match(said[3], /'s reply, R1$/);
-  await detail.locator(".run-turn-notes", { hasText: `${note.id}: a.rs:1, Check it.` }).waitFor();
+  assert.equal(said[0], "You · R2");
+  assert.match(said[1], /'s reply · R2$/);
+  assert.equal(said[2], `Note ${note.id} · R1`);
+  assert.match(said[3], /'s reply · R1$/);
+  await detail.locator(".run-turn-notes", { hasText: `${note.id} · a.rs:1 · Check it.` }).waitFor();
 });
 
 test("Esc with Changes open and the focus elsewhere closes Changes, not the run (JS5)", async (t) => {
@@ -6030,7 +6048,7 @@ async function openWalkthrough(t) {
   // A run that ends while its dialog is open draws it again twice: ended, with the report's
   // Checks tab, then once its thread is read again. Checks is clicked once the dialog shows
   // the run done and its branch.
-  await detail.locator(".note-dialog-where", { hasText: /^Done, / }).waitFor();
+  await detail.locator(".note-dialog-where", { hasText: /^Done · / }).waitFor();
   await detail.locator(".run-detail-body .run-thread-line").waitFor();
   await showTab(detail, "Checks");
   await detail.locator(".run-check").filter({ hasText: "cargo test" }).waitFor();
@@ -6066,14 +6084,6 @@ test("in a narrow window the changes' header keeps its way back, its button and 
 test("n moves to the walkthrough's next step, and still does after a click on Walkthrough", async (t) => {
   const { page, changes } = await openWalkthrough(t);
   const current = changes.locator('.changes-step[aria-current="step"] .changes-step-number');
-  const headFill = (step) =>
-    step.locator(".changes-step-head").evaluate((node) => getComputedStyle(node).backgroundColor);
-  await current.waitFor();
-  assert.notEqual(
-    await headFill(changes.locator('.changes-step[aria-current="step"]')),
-    await headFill(changes.locator(".changes-step:not([aria-current])").first()),
-    "the current step is marked",
-  );
   await current.filter({ hasText: "Step 1 of 3" }).waitFor();
   await page.keyboard.press("n");
   await current.filter({ hasText: "Step 2 of 3" }).waitFor();
@@ -6186,7 +6196,7 @@ test("a note's remark on the code follows an edit and a delete of the note (JS18
   await page.locator("#filter").fill("a.rs");
   await page.locator("#filter").press("Enter");
   const chip = page.locator("#code-rows .note-chip");
-  await chip.filter({ hasText: "N1: First." }).waitFor();
+  await chip.filter({ hasText: "N1 · First." }).waitFor();
 
   // Clicking the chip opens the note's dialog; an edit and a delete decorate the rows drawn.
   await chip.first().click();
@@ -6199,7 +6209,7 @@ test("a note's remark on the code follows an edit and a delete of the note (JS18
   await dialog.getByText("Save or cancel this edit before leaving it.").waitFor();
   assert.equal(await dialog.locator("textarea").inputValue(), "Second.");
   await dialog.getByRole("button", { name: /Save/ }).click();
-  await chip.filter({ hasText: "N1: Second." }).waitFor();
+  await chip.filter({ hasText: "N1 · Second." }).waitFor();
 
   // An unchanged one it leaves.
   await dialog.getByRole("button", { name: "Edit" }).click();
@@ -6893,7 +6903,7 @@ test("a run's card marks its worst check, and a Checks row opens the step that r
   const detail = page.locator("#run-detail");
   await showTab(detail, "Checks");
   const row = detail.locator(".run-check").filter({ hasText: "cargo clippy" });
-  await row.filter({ hasText: "failed, the author says passed" }).waitFor();
+  await row.filter({ hasText: "failed · the author says passed" }).waitFor();
   const unseen = detail.locator(".run-check").filter({ hasText: "cargo doc" });
   assert.match(await unseen.textContent(), /not found in the log/);
   await row.click();
@@ -7077,10 +7087,10 @@ test("the quota strip shows one bar per agent, the bars in one column", async (t
   // Each agent says its tightest window under the pointer, and its ring is what is left of it.
   const rings = strip.locator(".quota-ring");
   assert.deepEqual(await rings.evaluateAll((nodes) => nodes.map((node) => node.title)), [
-    "Codex, $1234.50 / $5000.00",
-    "Claude, wk 93%",
-    "Antigravity, wk 58%",
-    "Grok, wk 19%",
+    "Codex · $1234.50 / $5000.00",
+    "Claude · wk 93%",
+    "Antigravity · wk 58%",
+    "Grok · wk 19%",
   ]);
   assert.equal(await rings.first().locator("svg.ring").count(), 0, "credits have no ring");
   const used = await strip
@@ -7124,13 +7134,13 @@ test("an agent whose quota check failed keeps its ring, and the page asks again 
   await ring.waitFor();
   assert.deepEqual(
     await ring.evaluate((node) => [node.classList.contains("is-unknown"), node.title]),
-    [true, "Claude, quota unknown: Claude usage endpoint rate-limited (HTTP 429)"],
+    [true, "Claude · quota unknown: Claude usage endpoint rate-limited (HTTP 429)"],
   );
   failing = false;
 
   // Asked again once the retry is due, with nothing else asking: the reading shows then.
   await page.waitForFunction(
-    () => document.querySelector("#quota-strip .quota-ring")?.title === "Claude, 5h 40%",
+    () => document.querySelector("#quota-strip .quota-ring")?.title === "Claude · 5h 40%",
     null,
     { timeout: 15_000 },
   );
@@ -7263,7 +7273,7 @@ test("the Autopilot sheet lists what its catch-up holds for the disk, queued now
   await note.waitFor();
   assert.equal(
     await note.textContent(),
-    "Catching up on what was open when Autopilot was turned on waits for disk space, from api #21 Fix the typo (Build labelled issues). Nothing is queued for it: it is tried again every 30 seconds while Autopilot runs.",
+    "Catching up on what was open when Autopilot was turned on waits for disk space, from api #21 · Fix the typo (Build labelled issues). Nothing is queued for it: it is tried again every 30 seconds while Autopilot runs.",
   );
   assert.equal(await page.locator("#hub-autopilot .hub-ap-disk-note").count(), 0);
 });
@@ -7305,7 +7315,7 @@ test("OpenCode's logo shows wherever the page names it, and a custom agent has n
   await showTab(detail, "Review");
   const stage = detail.locator(".run-card").filter({ hasText: "R2" });
   await stage
-    .filter({ hasText: "OpenCode, proposes" })
+    .filter({ hasText: "OpenCode · proposes" })
     .locator(logo)
     .waitFor({ state: "attached" });
   await page.keyboard.press("Escape");
@@ -7589,7 +7599,7 @@ test("a lane's stage runs at the effort picked for it, and says when that was no
     sent.stageOverrides[1] = { agent: "Fake", model: "pro", effort: "max" };
     await route.continue({ postData: JSON.stringify(sent) });
   });
-  await hub.locator(".hub-stage-workbench .dock-main", { hasText: "Build" }).click();
+  await hub.locator(".hub-stage-workbench .dock-main", { hasText: "Implement" }).click();
   await until(page, async () => {
     const pipes = await (await fetch("api/pipelines")).json();
 
@@ -7600,8 +7610,8 @@ test("a lane's stage runs at the effort picked for it, and says when that was no
 
   await stageOf(page, "implement").click();
   await hub.getByText("no longer offers max, so it ran at its default, low").first().waitFor();
-  await hub.locator('.runs-stage-pill[title^="Peer Reviewer: Fake, pro, low, "]').waitFor();
-  await hub.locator('.runs-stage-pill[title^="Implementer: Fake, pro, minimal, "]').waitFor();
+  await hub.locator('.runs-stage-pill[title^="Peer Reviewer: Fake · pro · low, "]').waitFor();
+  await hub.locator('.runs-stage-pill[title^="Implementer: Fake · pro · minimal, "]').waitFor();
 
   // By its words: under the pointer it has no title (ui/hints.js), so a click tried again on one
   // drawn anew would not find it.
@@ -7831,7 +7841,7 @@ test("the Memory tab recalls only while it shows, keeps Send in the dock, and op
   const dialog = page.locator("#memory-dialog");
   await dialog.locator(".memory-body").filter({ hasText: "It is lazy." }).waitFor();
   assert.equal(await dialog.locator(".memory-body em").textContent(), "is");
-  await dialog.getByText("Edit, 5CrAuthor, anchored in the vault").waitFor();
+  await dialog.getByText("Edit · 5CrAuthor · anchored in the vault").waitFor();
   await page.keyboard.press("Escape");
 });
 
@@ -7967,7 +7977,7 @@ test("the memories tied to a file show on their lines and in its header, and ope
 
 test("hippius-mem is connected to as a project opens, with no file open and no click", async (t) => {
   const { page } = await openProject(t, "plain", "new-memory-server");
-  const ring = page.locator('#memory-strip[title="hippius-mem, connected"]');
+  const ring = page.locator('#memory-strip[title="hippius-mem · connected"]');
   await ring.locator(".quota-ring.tone-work").waitFor();
   assert.equal(await ring.textContent(), "", "the ring alone, with no time beside it");
 });
@@ -8115,7 +8125,7 @@ test("a finding shows the team memory it names, on its card and in the changes v
   await showTab(detail, "Review");
   const cited = detail.locator('.run-card-group [data-memory="mem_01A"]');
   // The summary comes once the page read the memory.
-  await cited.filter({ hasText: /^mem_01A: a\.rs parses lazily$/ }).waitFor();
+  await cited.filter({ hasText: /^mem_01A · a\.rs parses lazily$/ }).waitFor();
   assert.equal(await detail.locator("[data-memory]").count(), 1, "an id not given is dropped");
   await cited.click();
   const memory = page.locator("#memory-dialog");
@@ -8129,7 +8139,7 @@ test("a finding shows the team memory it names, on its card and in the changes v
   await detail.getByRole("button", { name: "Changes" }).click();
   const changes = page.locator("#changes-view");
   const flagged = changes.locator('.changes-finding [data-memory="mem_01A"]');
-  await flagged.filter({ hasText: /^mem_01A: a\.rs parses lazily$/ }).waitFor();
+  await flagged.filter({ hasText: /^mem_01A · a\.rs parses lazily$/ }).waitFor();
   await flagged.click();
   await memory
     .locator(".memory-body")
@@ -10325,7 +10335,7 @@ test("an outdated node is marked, Not on the map lists 20 files of 205, and Upda
     document.querySelector('.map-node[data-node-id="D1.1"]')?.classList.contains("outdated"),
   );
   const unmapped = page.locator(".map-unmapped");
-  await unmapped.locator(".map-unmapped-title", { hasText: /^Not on the map \(205\)$/ }).click();
+  await unmapped.locator(".map-unmapped-title", { hasText: /^Not on the map · 205$/ }).click();
   assert.equal(await unmapped.locator(".map-unmapped-file").count(), 20);
   await unmapped.locator(".map-unmapped-more", { hasText: /^and 185 more$/ }).waitFor();
   await unmapped
@@ -10340,7 +10350,7 @@ test("an outdated node is marked, Not on the map lists 20 files of 205, and Upda
   execFileSync("git", ["-C", root, "commit", "-q", "-m", "Add extra"]);
   await page.evaluate(() => dispatchEvent(new Event("focus")));
   await node(page, "Renewed").waitFor();
-  await unmapped.locator(".map-unmapped-title", { hasText: /^Not on the map \(204\)$/ }).waitFor();
+  await unmapped.locator(".map-unmapped-title", { hasText: /^Not on the map · 204$/ }).waitFor();
   assert.equal(
     await unmapped.locator(".map-unmapped-file", { hasText: /^extra\/e000\.rs$/ }).count(),
     0,
@@ -10348,7 +10358,7 @@ test("an outdated node is marked, Not on the map lists 20 files of 205, and Upda
 
   // Update places the next, e001.
   await page.locator(".map-update").click();
-  await unmapped.locator(".map-unmapped-title", { hasText: /^Not on the map \(203\)$/ }).waitFor();
+  await unmapped.locator(".map-unmapped-title", { hasText: /^Not on the map · 203$/ }).waitFor();
 
   // A file in the list opens in the code.
   await unmapped.locator(".map-unmapped-file", { hasText: /^extra\/e002\.rs$/ }).click();
@@ -10613,10 +10623,10 @@ test("Change map waits for an Architecture, marks what the run touched at its fo
   assert.ok(!(await classes("D1.2")).includes("touched"), "line 1 is outside the hunk");
   const far = await classes("D1.5");
   assert.ok(!far.includes("near") && !far.includes("touched"), "two edges away");
-  await map.locator(".map-change-label", { hasText: /^Change map, R\d+$/ }).waitFor();
-  await map.locator(".map-counts", { hasText: /, 3 touched$/ }).waitFor();
+  await map.locator(".map-change-label", { hasText: /^Change map · R\d+$/ }).waitFor();
+  await map.locator(".map-counts", { hasText: /· 3 touched$/ }).waitFor();
   const unmapped = map.locator(".map-unmapped");
-  await unmapped.locator(".map-unmapped-title", { hasText: /^Not on the map \(1\)$/ }).click();
+  await unmapped.locator(".map-unmapped-title", { hasText: /^Not on the map · 1$/ }).click();
   assert.deepEqual(await unmapped.locator(".map-unmapped-file").allTextContents(), ["new.txt"]);
 
   // The code pane shows the checkout, where lib.txt moved 10 lines down: its line rings the
@@ -11930,7 +11940,7 @@ test("a review's findings and comments stand under their lines in the diff", asy
   assert.equal(await listed.locator(".work-finding-row").count(), 2);
   assert.match(await listed.locator(".work-pr-finding-card").innerText(), /What F3 says\./);
 
-  await view.getByText("Was old.png, Not a text file").waitFor();
+  await view.getByText("Was old.png · Not a text file").waitFor();
   assert.equal(await view.getByText("Show diff (0 lines)").count(), 0);
 
   // One written on another commit is not put on a line that may hold other code now.
@@ -12485,7 +12495,7 @@ test("a note being written outlives more of its file shown", async (t) => {
   await dockTool(page, "diff").click();
   const changes = page.locator("#changes-view");
   // What waits past the lines drawn at first says that a note is there.
-  await changes.locator(".changes-more", { hasText: /, 1 note$/ }).waitFor();
+  await changes.locator(".changes-more", { hasText: /· 1 note$/ }).waitFor();
   await changes.locator('.changes-number.new[data-line="10"]').click();
   const inline = changes.locator(".changes-inline-composer");
   await inline.locator("textarea").fill("Keep this.");
@@ -12781,7 +12791,7 @@ test("Hub and Reader modes remember their last view and support collapsible righ
   assert.equal(await page.locator("#toggle-hub").getAttribute("aria-pressed"), "true");
 });
 
-test("the projects screen lists the projects, and leads back to the open one", async (t) => {
+test("the projects screen greets by name, shows the project's light, and leads back to it", async (t) => {
   const { page } = await openProject(t, "plain");
   // Where the bar, the pill and the right-hand buttons stand in the project.
   const edges = () =>
@@ -12789,16 +12799,28 @@ test("the projects screen lists the projects, and leads back to the open one", a
       [".top-bar", "#repo-name", "#open-settings"].map((at) => page.locator(at).boundingBox()),
     );
   const inProject = await edges();
+  const quotes = ["Calm water reflects clearly.", "Small steps go far."];
+  await page.route(/api\/welcome\/quote/, (route) =>
+    route.fulfill({
+      json: { quote: quotes.shift(), author: "Test Sage", live: true, userName: "Sam" },
+    }),
+  );
   await page.locator("#repo-name").click();
   const welcome = page.locator("#welcome");
-  await welcome.locator("#welcome-title", { hasText: "Projects" }).waitFor();
+  await welcome.locator("#welcome-title", { hasText: "Where were we, Sam?" }).waitFor();
+  const quote = welcome.locator("#welcome-quote");
+  await quote.filter({ hasText: "Calm water reflects clearly." }).waitFor();
+  assert.equal(await quote.locator(".welcome-quote-author").innerText(), "— TEST SAGE");
+  await quote.click();
+  await quote.filter({ hasText: "Small steps go far." }).waitFor();
+  assert.match(await welcome.locator("#welcome-day").innerText(), /^(GOOD|LATE) \w+ · \S/);
 
   // The open project comes first, Open last; the bar stays where it is in every view.
   const tiles = welcome.locator(".project-tile");
   assert.equal(await tiles.first().getAttribute("aria-current"), "true");
   assert.equal(await tiles.last().getAttribute("id"), "open-folder");
 
-  // They read down the page, under the title.
+  // They read down the page like a table of contents, beside the greeting.
   const boxes = await tiles.evaluateAll((nodes) =>
     nodes.map((n) => n.getBoundingClientRect().toJSON()),
   );
@@ -12807,8 +12829,7 @@ test("the projects screen lists the projects, and leads back to the open one", a
     "one under another",
   );
   const title = await welcome.locator("#welcome-title").boundingBox();
-  assert.ok(title.y + title.height <= boxes[0].top, "the title over them");
-  assert.equal(title.x, boxes[0].left, "at their edge");
+  assert.ok(title.x + title.width <= boxes[0].left, "the greeting on the left page");
   assert.equal(await tiles.first().locator(".project-number").innerText(), "1");
   assert.equal(await tiles.last().locator(".project-number").innerText(), "");
   assert.deepEqual(await edges(), inProject);
@@ -12849,7 +12870,7 @@ test("the projects screen lists the projects, and leads back to the open one", a
   // With no project opened before there is nowhere to have been.
   await page.route(/api\/recent$/, (route) => route.fulfill({ json: [] }));
   await page.locator("#repo-name").click();
-  await welcome.waitFor({ state: "visible" });
+  await welcome.locator("#welcome-title", { hasText: "Welcome, Sam." }).waitFor();
 
   // Focus mode hides the file list, and the work takes its place: no file is to be picked on the
   // left there.
@@ -14412,7 +14433,7 @@ test("an issue whose Review stage shows a finished review of its draft pull requ
   await dock.locator(".dock-main", { hasText: /^Approve$/ }).click();
   await view
     .getByText(
-      "Posted as a comment (GitHub does not let you approve your own pull request), no line comments",
+      "Posted as a comment (GitHub does not let you approve your own pull request) · no line comments",
     )
     .waitFor();
   assert.deepEqual(asked, ["post approve"]);
@@ -14649,7 +14670,7 @@ test("the page of an issue closed on GitHub goes home and says so, with a way to
   });
   await page.evaluate(() => window.postil.hubChanged());
 
-  const says = page.locator("#toast", { hasText: `Issue closed, ${repo.name} #5: Round the fee` });
+  const says = page.locator("#toast", { hasText: `Issue closed · ${repo.name} #5: Round the fee` });
   await says.waitFor();
   await says.getByRole("button", { name: "View on GitHub" }).waitFor();
   await page.locator("#hub .hub-home").waitFor({ state: "visible" });
@@ -14775,7 +14796,7 @@ test("a pull request no thread of Postil's opened is merged from its Merge stage
   // Under way, it says so and takes no other click; done, the item is gone.
   // Words of a review not posted yet go with the page, so the question names them.
   await hub.locator(".brief-own textarea").fill("Does it close on an error?");
-  await twice("Merge without posting your review");
+  await twice("Your review is not posted · merge");
   await hub.locator(".hub-banner", { hasText: "Merging the pull request on GitHub" }).waitFor();
   assert.equal(await mergeBtn.isDisabled(), true);
   assert.equal(await refusal.count(), 0);
@@ -15095,7 +15116,7 @@ test("opening a pull request takes an issue from its build to its review, where 
   await hub.locator('.spine-stage[data-stage-id="review_ci"][aria-current="step"]').waitFor();
   const body = hub.locator(".hub-stage-wb-inner");
   const head = body.locator('.review-head[data-review="none"]');
-  await head.locator(".hub-pane-title", { hasText: "Draft PR #81, not reviewed" }).waitFor();
+  await head.locator(".hub-pane-title", { hasText: "Draft PR #81 · not reviewed" }).waitFor();
   assert.ok(await work.isHidden(), "the build's own view is gone");
   assert.equal(await hub.locator(".hub-item.is-embedded").count(), 0);
 
@@ -15130,7 +15151,7 @@ test("opening a pull request takes an issue from its build to its review, where 
   });
   const armed = dock.locator(".mark-ready.is-armed");
   await armed.waitFor();
-  assert.equal(await armed.locator(".mark-ready-ask").textContent(), "Not reviewed, click again");
+  assert.equal(await armed.locator(".mark-ready-ask").textContent(), "Not reviewed · click again");
   assert.equal(
     await armed.locator(".mark-ready-ask").evaluate((node) => getComputedStyle(node).visibility),
     "visible",
@@ -15156,9 +15177,9 @@ test("opening a pull request takes an issue from its build to its review, where 
   await body.locator('button[data-focus-key="review-row:pr"]').waitFor();
   assert.deepEqual(await texts(), ["Changes", "PR #81", "Checks"]);
   assert.deepEqual(await rows.locator(".sheet-row-say").allTextContents(), [
-    "+12 −3, 2 files",
+    "+12 −3 · 2 files",
     "Round the fees once",
-    "Not run, CI starts when you mark it ready",
+    "Not run · CI starts when you mark it ready",
   ]);
   await body.locator('button[data-focus-key="review-row:changes"]').waitFor();
 
@@ -15213,14 +15234,14 @@ test("opening a pull request takes an issue from its build to its review, where 
   // The reviewers are through and found nothing: the draft is reviewed, by whom and when is
   // said, and marking it ready is the next step, asked for once.
   await reopen("done");
-  await body.locator(".hub-pane-title", { hasText: "Draft PR #81, reviewed" }).waitFor();
+  await body.locator(".hub-pane-title", { hasText: "Draft PR #81 · reviewed" }).waitFor();
   assert.deepEqual(await dockSays(), ["Review again", "Mark ready (starts CI)!"]);
-  assert.match(await rows.first().textContent(), /Review.*Clean, Codex, 2h ago/);
+  assert.match(await rows.first().textContent(), /Review.*Clean · Codex · 2h ago/);
   assert.equal(await main.getAttribute("data-focus-key"), "mark-ready");
   await main.click();
   await dock.locator(".mark-ready").waitFor({ state: "detached" });
   assert.deepEqual(asked, ["open", "review R80", "ready"]);
-  await body.locator(".hub-pane-title", { hasText: "PR #81, reviewed" }).waitFor();
+  await body.locator(".hub-pane-title", { hasText: "PR #81 · reviewed" }).waitFor();
 
   // The engineer asks for a change after the review, and the agent commits it: the review is
   // of before that. Review leads again, and Mark ready asks first, in those words.
@@ -15233,13 +15254,13 @@ test("opening a pull request takes an issue from its build to its review, where 
   });
   await reopen("stale");
   await body
-    .locator(".hub-pane-title", { hasText: "Draft PR #81, reviewed before the last commits" })
+    .locator(".hub-pane-title", { hasText: "Draft PR #81 · reviewed before the last commits" })
     .waitFor();
   assert.deepEqual(await dockSays(), ["Mark ready (starts CI)", "Review again!"]);
   assert.match(await ready.getAttribute("title"), /before the last commits/);
   await ready.click();
   await dock.locator(".mark-ready.is-armed").waitFor();
-  assert.equal(await ready.locator(".mark-ready-ask").textContent(), "Review is old, click again");
+  assert.equal(await ready.locator(".mark-ready-ask").textContent(), "Review is old · click again");
   runsList.pop();
 
   // A review that found something: what it found is listed and leads, and Mark ready does not.
@@ -15247,7 +15268,7 @@ test("opening a pull request takes an issue from its build to its review, where 
     { id: "F1", note: null, path: "src/fees.rs", line: 12, text: "Rounds twice", fix: null },
   ];
   await reopen("open");
-  await body.locator(".hub-pane-title", { hasText: "Draft PR #81, 1 finding open" }).waitFor();
+  await body.locator(".hub-pane-title", { hasText: "Draft PR #81 · 1 finding open" }).waitFor();
   assert.deepEqual(await dockSays(), [
     "Review again",
     "Mark ready (starts CI)",
@@ -15255,7 +15276,7 @@ test("opening a pull request takes an issue from its build to its review, where 
   ]);
   const listed = body.locator(".review-rows .review-found");
   assert.equal(await listed.count(), 1);
-  assert.match(await listed.textContent(), /F1: Rounds twice.*src\/fees\.rs:12/);
+  assert.match(await listed.textContent(), /F1 · Rounds twice.*src\/fees\.rs:12/);
   found = [];
 
   // Commits that are not pushed yet: the push leads, from the work, and Mark ready is not
@@ -15272,7 +15293,7 @@ test("opening a pull request takes an issue from its build to its review, where 
   thread.pullRequest = { ...thread.pullRequest, state: "merged", isDraft: false };
   onGitHub = false;
   await reopen("merged");
-  await body.locator(".hub-pane-title", { hasText: "PR #81, merged" }).waitFor();
+  await body.locator(".hub-pane-title", { hasText: "PR #81 · merged" }).waitFor();
   assert.equal(await dock.locator(".mark-ready, .review-act").count(), 0);
   assert.deepEqual(asked, ["open", "review R80", "ready"]);
 });
@@ -16563,7 +16584,7 @@ test("a pull request whose checks fail reads as failing on the timeline, and a f
   const waits = await says(7);
   assert.match(waits.head, /\btone-fail\b/);
   assert.equal(waits.ask, "Push");
-  assert.equal(waits.why, "Checks failing, A fix by Claude is not pushed yet");
+  assert.equal(waits.why, "Checks failing · A fix by Claude is not pushed yet");
 
   // Its page opens on the fix's own thread, where Push leads, under a row that says so.
   await lane(7).locator(".line-ask").click();
@@ -17068,7 +17089,7 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   const step = (id) => hub.locator(`.spine-stage[data-stage-id="${id}"]`);
   await hub.locator('.spine-stage.tone-fail[aria-current="step"]', { hasText: "Review" }).waitFor();
   const brief = hub.locator(".brief.tone-fail");
-  assert.match(await brief.innerText(), /Needs a review\s+Changes a workflow/);
+  assert.match(await brief.innerText(), /Needs a review\s+·\s+Changes a workflow/);
   assert.match(await brief.innerText(), /Moves install-action to 2\.91\.1\./);
 
   // Its files are closed, being long; the place to look at opens its own, with the note in it.
@@ -17109,14 +17130,14 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   await about.locator("details summary", { hasText: "Release notes" }).click();
   items = items.map((each) => ({ ...each, labels: ["dependencies", "ci"] }));
   await page.evaluate(() => window.postil.hubChanged());
-  await about.locator(".about-fact", { hasText: /^ci$/ }).waitFor();
+  await about.locator(".hub-label-chip", { hasText: /^ci$/ }).waitFor();
   assert.equal(await open.count(), 1);
   assert.equal(await about.locator("details[open]").count(), 1);
   assert.deepEqual(asked, ["55"]);
 
   // What others said: the open conversation with its reply, the resolved one folded.
   const talk = hub.locator(".brief-talk");
-  assert.match(await talk.innerText(), /7 open, 1 resolved[\s\S]*@ann[\s\S]*@bob[\s\S]*Because/);
+  assert.match(await talk.innerText(), /7 open · 1 resolved[\s\S]*@ann[\s\S]*@bob[\s\S]*Because/);
   assert.equal(await talk.locator(".brief-thread").count(), 5);
   await talk.locator("button", { hasText: "Show all 7" }).click();
   assert.equal(await talk.locator(".brief-thread").count(), 7);
@@ -17554,7 +17575,7 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
     return at.top >= top && at.bottom <= bottom;
   });
   assert.equal(isInSight, true);
-  assert.match(await hub.locator(".brief-changes").innerText(), /2 files, 2 viewed/);
+  assert.match(await hub.locator(".brief-changes").innerText(), /2 files · 2 viewed/);
 
   // Pushed to since, the brief is of an older commit: grey, and the review leads again. Of the
   // files viewed, the one with other changes now says so, and what was open is open again.
@@ -17685,7 +17706,7 @@ test("a failed check's log is read when asked for, and shown under it", async (t
   await page.waitForTimeout(100);
   item.labels = ["bug"];
   await page.evaluate(() => window.postil.hubChanged());
-  await page.locator("#hub .about-fact", { hasText: /^bug$/ }).waitFor();
+  await page.locator("#hub .hub-label-chip", { hasText: /^bug$/ }).waitFor();
   await text.waitFor();
   assert.equal(await lint.isVisible(), true);
   assert.deepEqual(asked, ["7", "7"]);

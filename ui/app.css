@@ -68,8 +68,9 @@
   --code: #9b8cf0;
   --map: #d9a0c9;
   --map-wash: rgb(217 160 201 / 10%);
+  --map-border: rgb(217 160 201 / 34%);
   /* A repository's colour on the timeline (line-groups.js): muted, cool hues that name it and
-     never a state, so none is amber, sage, green or red. */
+     never a state, so none is amber, sage, green or red, and none glows. */
   --repo-1: #7fb3c8;
   --repo-2: #8ea6d4;
   --repo-3: #a99fdb;
@@ -78,8 +79,8 @@
   --attention: #e59956;
   --attention-border: rgb(229 153 86 / 36%);
 
-  /* How strongly a button that asks once more is tinted, at rest and under the pointer. */
-  --tint: 16%;
+  --glow-fill: 16%;
+  --glow-fill-hover: 24%;
 
   --syntax-keyword: #c5a3d9;
   --syntax-function: #a9bfe0;
@@ -197,6 +198,7 @@
     --code: #5b3fc4;
     --map: #8f3770;
     --map-wash: rgb(143 55 112 / 8%);
+    --map-border: rgb(143 55 112 / 28%);
     --repo-1: #2d6880;
     --repo-2: #3b5a96;
     --repo-3: #5a4fa0;
@@ -205,7 +207,8 @@
     --attention: #a64611;
     --attention-border: rgb(166 70 17 / 28%);
 
-    --tint: 7%;
+    --glow-fill: 7%;
+    --glow-fill-hover: 12%;
 
     --syntax-keyword: #7d4e9e;
     --syntax-function: #3c5f9c;
@@ -408,13 +411,20 @@ body > * {
   display: none;
 }
 
+.repo-pill:has(#repo-branch:empty) .repo-sep,
 #repo-branch:empty {
   display: none;
 }
 
+.repo-sep {
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  flex: none;
+}
+
 /* The project name keeps its room in the pill: it does not shrink, so a long branch is cut
    before the name is (a shrink factor, however small, still takes a pixel from it). Only a
-   name too long for the pill's column is cut, leaving the gap and the branch's least
+   name too long for the pill's column is cut, leaving the separator and the branch's least
    width. The cap reads the top-start container, not the pill: the pill takes its width from
    the name, so a percentage of the pill would be cyclic, and a short name stays whole beside
    a short branch and still fits inside a narrow window. */
@@ -707,7 +717,9 @@ body.files-collapsed .inbox {
 
 :is(.tone-attention, .tone-live) > .inbox-mark {
   background: color-mix(in srgb, var(--c) 14%, var(--canvas));
-  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--c) 60%, transparent);
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--c) 60%, transparent),
+    0 0 12px color-mix(in srgb, var(--c) 34%, transparent);
 }
 
 .inbox-mark .ui-icon {
@@ -1008,9 +1020,8 @@ body.tray-collapsed > #divider-tray {
 
 .meta {
   flex: none;
+  font: var(--fs-xs) var(--font-mono);
   color: var(--text-muted);
-  font-size: var(--fs-xs);
-  font-variant-numeric: tabular-nums;
 }
 
 /* Code */
@@ -1568,15 +1579,26 @@ body.map-alone > .composer-host {
 
 .button.primary {
   --c: var(--info);
-  background: var(--c);
-  border-color: transparent;
-  color: var(--canvas);
+  background: color-mix(in srgb, var(--c) var(--glow-fill), var(--surface));
+  border-color: var(--c);
+  box-shadow:
+    inset 0 0 0 0.5px var(--c),
+    0 0 16px color-mix(in srgb, var(--c) 30%, transparent);
+  color: var(--c);
+  font-weight: 600;
 }
 
 .button.primary:hover {
-  background: color-mix(in srgb, var(--c) 86%, var(--text-strong));
-  border-color: transparent;
-  color: var(--canvas);
+  background: color-mix(in srgb, var(--c) var(--glow-fill-hover), var(--surface));
+  border-color: var(--c);
+  box-shadow:
+    inset 0 0 0 0.5px var(--c),
+    0 0 22px color-mix(in srgb, var(--c) 42%, transparent);
+  color: var(--c);
+}
+
+.button.primary:disabled {
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--c) 70%, transparent);
 }
 
 .button kbd {
@@ -1793,9 +1815,9 @@ body.map-alone > .composer-host {
 }
 
 .menu-quota-text {
+  font: 500 var(--fs-xs) var(--font-mono);
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
-  font-size: var(--fs-xs);
 }
 
 /* Right-aligned, as the shortcuts are, so the menu's right column lines up. */
@@ -1806,8 +1828,8 @@ body.map-alone > .composer-host {
   padding-left: 16px;
   overflow: hidden;
   text-overflow: ellipsis;
+  font: var(--fs-xs) var(--font-mono);
   color: var(--text-muted);
-  font-size: var(--fs-xs);
 }
 
 .menu-item kbd {

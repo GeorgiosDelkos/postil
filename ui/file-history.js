@@ -100,7 +100,7 @@ export function fileHistory({ hostEl, openCommit, openUncommitted, isChanged, on
     const beads = kept.map((commit, index) =>
       bead(
         "done",
-        `${commit.subject}\n${commit.author}, ${formatAge(commit.at, now)}`,
+        `${commit.subject}\n${commit.author} · ${formatAge(commit.at, now)}`,
         places[index],
         () => openCommit(shown, commit),
       ),

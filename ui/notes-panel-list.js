@@ -60,7 +60,7 @@ function noteRow(note, card, { selectNote, sendAlone }) {
   button.dataset.focusKey = `open-note:${note.id}`;
   const top = el("div", "runs-card-top");
   const left = el("span", "runs-card-id-group");
-  const said = card.outdated ? `${card.status.label}, outdated` : card.status.label;
+  const said = card.outdated ? `${card.status.label} · outdated` : card.status.label;
   const status = el("span", `note-status tone-${card.status.tone}`);
   status.append(statusIcon(card.status.kind), said);
   left.append(status);
@@ -74,7 +74,7 @@ function noteRow(note, card, { selectNote, sendAlone }) {
 
   if (card.sendable) {
     const send = plainButton("note-send reviews-quick-send", "↗");
-    send.title = `Send ${note.id} alone, Shift-click to preview prompt`;
+    send.title = `Send ${note.id} alone · Shift-click to preview prompt`;
     send.setAttribute("aria-label", `Send note ${note.id} alone`);
     send.addEventListener("click", (event) => {
       event.stopPropagation();

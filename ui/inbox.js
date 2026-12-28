@@ -206,7 +206,7 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
     btn.dataset.treeKey = node.key;
     btn.dataset.kind = node.kind;
     btn.dataset.focusKey = `inbox:${node.key}`;
-    btn.title = node.sub ? `${node.label}, ${node.sub}` : node.label;
+    btn.title = node.sub ? `${node.label} · ${node.sub}` : node.label;
 
     btn.append(statusIcon(node.icon), el("span", "inbox-sub-label", node.label));
     if (node.badge) {

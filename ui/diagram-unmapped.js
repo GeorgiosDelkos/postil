@@ -37,7 +37,7 @@ export function diagramUnmapped({ view, unmapped, showAnchor, showChangesAt }) {
     if (!off || key === unmappedShown) return;
 
     unmappedShown = key;
-    const summary = el("summary", "map-unmapped-title", `Not on the map (${off.total})`);
+    const summary = el("summary", "map-unmapped-title", `Not on the map · ${off.total}`);
     summary.title = off.change
       ? "Files the run changed that no node covers"
       : "Files added since this diagram's analysis that no node covers";

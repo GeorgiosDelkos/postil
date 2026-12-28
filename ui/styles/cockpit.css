@@ -1,7 +1,7 @@
 /* The cockpit: the top bar, the timeline, one item's stages, the dock, the sheets and the
    palette. One grid of 8: rows are 48 px, controls 32, both bars 56. Four colours say the
    state, the same in every part: amber waits for you, sage is at work, green is done, red is
-   broken. Nothing glows, and only one button of a view is filled. */
+   broken. Primary actions match the timeline heads in light blue, cyan and magenta. */
 
 .tone-you {
   --c: var(--attention);
@@ -185,6 +185,7 @@
   height: 8px;
   border-radius: 999px;
   background: var(--c);
+  box-shadow: 0 0 8px var(--c);
 }
 
 .top-dot.live {
@@ -312,7 +313,7 @@
 
 .pill[class*="tone-"] {
   background: color-mix(in srgb, var(--c) 11%, transparent);
-  box-shadow: none;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 34%, transparent);
   color: var(--c);
 }
 
@@ -321,8 +322,8 @@
   color: var(--c);
 }
 
-/* The one filled button of a view: what to do next, in a cool action colour, or in the colour
-   of the state it answers (`is-hot`). */
+/* Primary dock and sheet actions match the timeline heads: tinted dark surface, coloured
+   ring and soft halo, in cool action colours so they stay distinct from status lights. */
 .pill.is-main {
   --c: var(--info);
 }
@@ -341,15 +342,25 @@
 
 .pill.is-main,
 .pill.is-hot {
-  background: var(--c);
-  box-shadow: none;
-  color: var(--canvas);
+  background: color-mix(in srgb, var(--c) var(--glow-fill), var(--surface));
+  box-shadow:
+    inset 0 0 0 1.5px var(--c),
+    0 0 18px color-mix(in srgb, var(--c) 34%, transparent);
+  color: var(--c);
 }
 
 .pill.is-main:hover:not(:disabled),
 .pill.is-hot:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--c) 86%, var(--text-strong));
-  color: var(--canvas);
+  background: color-mix(in srgb, var(--c) var(--glow-fill-hover), var(--surface));
+  box-shadow:
+    inset 0 0 0 1.5px var(--c),
+    0 0 24px color-mix(in srgb, var(--c) 46%, transparent);
+  color: var(--c);
+}
+
+.pill.is-main:disabled,
+.pill.is-hot:disabled {
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--c) 70%, transparent);
 }
 
 .pill.is-calm:disabled {
@@ -468,7 +479,9 @@
 
 .dock .hub-autopilot-btn[data-state="active"] {
   color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent-border);
+  box-shadow:
+    inset 0 0 0 1px var(--accent-border),
+    0 0 16px color-mix(in srgb, var(--accent) 34%, transparent);
 }
 
 .dock .hub-autopilot-btn[data-state="paused"] {
@@ -522,6 +535,25 @@
 .item-notice:not(:empty) {
   width: min(880px, calc(100% - 28px));
   margin: 0 auto 8px;
+}
+
+/* The light of the room: calm while agents work, warm while something waits. */
+.line::before {
+  content: "";
+  position: fixed;
+  z-index: -1;
+  top: -340px;
+  left: 50%;
+  width: 1100px;
+  height: 560px;
+  margin-left: -550px;
+  border-radius: 50%;
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--c) 18%, transparent),
+    transparent
+  );
+  pointer-events: none;
 }
 
 /* ---- Timeline -------------------------------------------------------------------------- */
@@ -614,13 +646,13 @@
   color: var(--text-strong);
 }
 
-/* Reading GitHub: a bar that runs along the line. */
+/* Reading GitHub: a light that runs along the line. */
 .line-ruler.is-reading::after {
   content: "";
   position: absolute;
   inset: auto 0 0 0;
   height: 1px;
-  background: linear-gradient(var(--accent), var(--accent)) no-repeat;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent) no-repeat;
   background-size: 240px 1px;
   animation: line-read 1.8s linear infinite;
 }
@@ -681,8 +713,21 @@
   width: 2px;
   margin-right: -1px;
   border-radius: 2px;
-  background: var(--c);
+  background: linear-gradient(
+    var(--c),
+    color-mix(in srgb, var(--c) 35%, transparent) 60%,
+    transparent 92%
+  );
+  box-shadow: 0 0 20px 1px color-mix(in srgb, var(--c) 34%, transparent);
   pointer-events: none;
+}
+
+.line-now::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 -180px;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--c) 7%, transparent));
+  mask-image: linear-gradient(transparent, var(--text) 120px, transparent 85%);
 }
 
 .line-group {
@@ -703,6 +748,7 @@
   margin: 0 9px 0 13px;
   border-radius: 999px;
   background: var(--c);
+  box-shadow: 0 0 8px var(--c);
 }
 
 .line-lane {
@@ -796,7 +842,7 @@
   vertical-align: bottom;
 }
 
-/* A repository's colour names it, never a state. */
+/* A repository's colour names it, never a state: flat, and it never glows. */
 .repo-hue-1 {
   --repo: var(--repo-1);
 }
@@ -885,15 +931,25 @@
   width: 16px;
   overflow: visible;
   fill: none;
-  stroke: var(--border);
+  stroke: color-mix(in srgb, var(--c) 60%, transparent);
   /* As thick as the seam it runs into. */
   stroke-width: 1;
   stroke-linecap: round;
   pointer-events: none;
 }
 
+/* The two ends of its fade (line-view.js): the lane's colour where it leaves the other's seam,
+   and the seam's own where it joins this one's, so that the two meet without a step. */
+.line-fork-from {
+  stop-color: var(--c);
+}
+
+.line-fork-into {
+  stop-color: var(--border);
+}
+
 .line-fork circle {
-  fill: var(--border);
+  fill: var(--c);
   stroke: none;
 }
 
@@ -910,14 +966,29 @@
 }
 
 .line-span.is-live {
-  background: var(--c);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--c) 18%, var(--canvas)), var(--c));
+  box-shadow: 0 0 18px color-mix(in srgb, var(--c) 36%, transparent);
+}
+
+.line-span.is-live::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 72px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--text-strong) 55%, transparent),
+    transparent
+  );
+  animation: line-stream 2.2s linear infinite;
 }
 
 /* Waiting: the time that passed since anything happened, thin, towards the head. */
 .line-span.is-waiting {
   height: 2px;
   margin-top: -1px;
-  background: color-mix(in srgb, var(--c) 60%, var(--canvas));
+  background: linear-gradient(90deg, transparent, var(--c));
 }
 
 .line-born {
@@ -961,10 +1032,24 @@
 .spine-stage.tone-fail .spine-head,
 .spine-stage.tone-work .spine-head {
   background: color-mix(in srgb, var(--c) 18%, var(--surface));
-  box-shadow: inset 0 0 0 1.5px var(--c);
+  box-shadow:
+    inset 0 0 0 1.5px var(--c),
+    0 0 22px color-mix(in srgb, var(--c) 38%, transparent);
 }
 
-/* At work goes round. */
+/* Waiting for you calls out; at work goes round. */
+.line-head.tone-you::after,
+.spine-stage.tone-you .spine-head::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  box-shadow: 0 0 0 1.5px var(--c);
+  /* Three times, then its glow stands: a window left alone draws nothing. */
+  animation: line-call 2.4s cubic-bezier(0.2, 0.8, 0.2, 1) 3 both;
+  pointer-events: none;
+}
+
 .line-head.tone-work::after,
 .spine-stage.tone-work .spine-head::after,
 .orb.is-busy::after {
@@ -1100,10 +1185,13 @@ a.line-blocked:hover {
   position: relative;
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
+  width: 56px;
+  height: 56px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--c) 14%, var(--surface));
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--c) 60%, transparent),
+    0 0 32px color-mix(in srgb, var(--c) 34%, transparent);
   color: var(--c);
 }
 
@@ -1196,6 +1284,10 @@ a.line-blocked:hover {
   color: var(--text-strong);
 }
 
+.spine-stage[aria-current="step"] {
+  font-weight: 500;
+}
+
 .spine-stage[aria-current="step"]::after {
   content: "";
   position: absolute;
@@ -1204,6 +1296,7 @@ a.line-blocked:hover {
   height: 2px;
   border-radius: 2px;
   background: var(--c);
+  box-shadow: 0 0 8px var(--c);
 }
 
 .spine-stage.tone-you {
@@ -1249,7 +1342,8 @@ a.line-blocked:hover {
 .spine-stage.tone-you .spine-rail,
 .spine-stage.tone-work .spine-rail,
 .spine-stage.tone-fail .spine-rail {
-  background: color-mix(in srgb, var(--added) 55%, var(--canvas));
+  background: linear-gradient(90deg, color-mix(in srgb, var(--added) 55%, var(--canvas)), var(--c));
+  box-shadow: 0 0 12px color-mix(in srgb, var(--c) 34%, transparent);
 }
 
 /* The way to a stage the work went past without stopping was travelled all the same: it is
@@ -1264,7 +1358,6 @@ a.line-blocked:hover {
 }
 
 .spine-say {
-  min-height: 36px;
   margin: 0;
   padding: 4px 0 12px;
   overflow: hidden;
@@ -1371,10 +1464,6 @@ a.line-blocked:hover {
   border-top: 1px solid var(--border);
 }
 
-.sheet-foot:empty {
-  display: none;
-}
-
 .sheet-foot .pill {
   min-width: 112px;
 }
@@ -1422,8 +1511,8 @@ button.sheet-row:hover {
 }
 
 /* The item a row of Activity is about (#362): its title gives way first, then its repository's
-   name, cut with an ellipsis; its number keeps its width. The title keeps room for its first
-   letters, so a squeezed one reads as cut (#374). */
+   name, cut with an ellipsis; its number keeps its width. The title keeps room for its ` · …`,
+   so a squeezed one reads as cut, never as a stray dot after the number (#374). */
 .sheet-row-text.hub-event-item {
   display: flex;
 }
@@ -1466,6 +1555,7 @@ button.sheet-row:hover {
   margin: 0 4px;
   border-radius: 999px;
   background: var(--c);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--c) 60%, transparent);
 }
 
 .sheet-none {
@@ -1752,19 +1842,29 @@ button.sheet-row:hover {
 .hero,
 .runs-detail-title-group.hero {
   display: grid;
-  grid-template-columns: 40px minmax(0, 1fr) auto;
+  grid-template-columns: 56px minmax(0, 1fr) auto;
   align-items: center;
   gap: 16px;
   padding: 16px;
   border-radius: 12px;
+  background: linear-gradient(
+    120deg,
+    color-mix(in srgb, var(--c) 12%, var(--surface)),
+    var(--surface) 60%
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 26%, transparent);
+}
+
+.hero.tone-rest {
   background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 .hero .orb .ui-icon,
 .hero .orb .agent-logo,
 .hero .orb svg {
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
 }
 
 .hero-text {
@@ -1788,17 +1888,32 @@ button.sheet-row:hover {
 .hero-sub {
   display: flex;
   flex-wrap: wrap;
-  gap: 0 16px;
+  gap: 0 8px;
   min-width: 0;
   color: var(--text-muted);
   line-height: 20px;
 }
 
+/* A part and the dot before it. The line starts a dot and a gap to the left of what shows of
+   it, so the dot of the first part of each line is cut off. */
+.hero-sub {
+  margin-left: -16px;
+  /* Room on the other sides for the focus ring of a link in it. */
+  clip-path: inset(-4px -4px -4px 10px);
+}
+
 .hero-part {
   display: flex;
+  gap: 8px;
   flex: none;
   min-width: 0;
   max-width: 100%;
+}
+
+.hero-dot {
+  flex: none;
+  width: 8px;
+  text-align: center;
 }
 
 .hero-part > code {
@@ -1859,6 +1974,7 @@ button.sheet-row:hover {
   border: 0;
   border-radius: 12px;
   background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
   list-style: none;
 }
 
@@ -1901,6 +2017,7 @@ button.sheet-row:hover {
 .sheet-row.is-link {
   border-radius: 12px;
   background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 .sheet-row.is-link > .ui-icon {
@@ -1980,39 +2097,43 @@ button.sheet-row:hover {
   font-weight: 600;
 }
 
-/* What must be right, side by side: a mark in the colour of its state, its name and the state. */
+/* What must be right, a light each. */
 .lamps {
-  display: flex;
-  padding: 12px 16px;
-  flex-wrap: wrap;
-  gap: 8px 32px;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  padding: 24px 16px 16px;
 }
 
 .lamp {
-  display: flex;
-  gap: 8px;
+  display: grid;
+  justify-items: center;
+  gap: 4px;
   min-width: 0;
   line-height: 20px;
-  align-items: center;
+  text-align: center;
 }
 
-.lamp > .ui-icon {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  color: var(--c);
+.lamp .orb {
+  margin-bottom: 4px;
+}
+
+.lamp .orb .ui-icon {
+  width: 20px;
+  height: 20px;
 }
 
 .lamp-label {
-  color: var(--text-muted);
+  color: var(--text-strong);
+  font-weight: 600;
 }
 
 .lamp-value {
+  max-width: 100%;
   overflow: hidden;
-  color: var(--text-strong);
+  color: var(--c);
   text-overflow: ellipsis;
   white-space: nowrap;
-  min-width: 0;
 }
 
 .lamp.tone-rest .lamp-value {
@@ -2059,13 +2180,14 @@ button.sheet-row:hover {
 
 .lane-card {
   display: grid;
-  grid-template-rows: 24px 24px;
+  grid-template-rows: 24px 24px 20px;
   justify-items: start;
   gap: 8px;
   padding: 16px;
   border: 0;
   border-radius: 12px;
   background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
   color: var(--text-muted);
   font: inherit;
   text-align: left;
@@ -2080,7 +2202,9 @@ button.sheet-row:hover {
 
 .lane-card[aria-pressed="true"] {
   background: color-mix(in srgb, var(--accent) 12%, var(--surface));
-  box-shadow: inset 0 0 0 1.5px var(--accent);
+  box-shadow:
+    inset 0 0 0 1.5px var(--accent),
+    0 0 28px color-mix(in srgb, var(--accent) 24%, transparent);
 }
 
 .lane-path {
@@ -2091,10 +2215,12 @@ button.sheet-row:hover {
 .lane-step {
   display: grid;
   place-items: center;
-  width: 20px;
+  width: 24px;
   height: 24px;
+  margin-right: -4px;
   border-radius: 999px;
-  background: none;
+  background: var(--pill-active);
+  box-shadow: 0 0 0 2px var(--surface);
 }
 
 .lane-step .ui-icon {
@@ -2117,9 +2243,13 @@ button.sheet-row:hover {
 }
 
 .lane-rec {
-  color: var(--text-muted);
-  font-size: var(--fs-xs);
-  font-weight: 400;
+  width: 16px;
+  height: 16px;
+  color: var(--accent);
+}
+
+.lane-says {
+  line-height: 20px;
 }
 
 /* Who does it, in order. */
@@ -2171,8 +2301,12 @@ button.sheet-row:hover {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 16px;
+  gap: 8px;
   color: var(--text-muted);
+}
+
+.about-by {
+  margin-left: auto;
 }
 
 .about .hub-insp-desc {
@@ -2195,14 +2329,17 @@ button.sheet-row:hover {
   overflow: hidden;
   border-radius: 12px;
   background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.brief {
+  border: 1px solid color-mix(in srgb, var(--c) 32%, var(--border));
+  box-shadow: none;
 }
 
 .brief > .hero {
   border-radius: 0;
-}
-
-.brief .hub-pane-title {
-  font-size: var(--fs-lg);
+  box-shadow: none;
 }
 
 .brief .hero-sub {
@@ -2388,7 +2525,7 @@ button.sheet-row:hover {
 }
 
 .brief-file[open] > summary:hover {
-  background: var(--hover);
+  background: linear-gradient(var(--hover), var(--hover)) var(--surface);
 }
 
 .brief-viewed {
@@ -2927,7 +3064,9 @@ button.sheet-row:hover {
 .bead[aria-pressed="true"] {
   --at: var(--c, var(--accent));
   background: color-mix(in srgb, var(--at) 18%, var(--surface));
-  box-shadow: inset 0 0 0 1.5px var(--at);
+  box-shadow:
+    inset 0 0 0 1.5px var(--at),
+    0 0 18px color-mix(in srgb, var(--at) 38%, transparent);
   color: var(--at);
 }
 
@@ -2990,7 +3129,9 @@ button.sheet-row:hover {
 }
 
 .dock-say:focus-within {
-  box-shadow: inset 0 0 0 1px var(--accent);
+  box-shadow:
+    inset 0 0 0 1px var(--accent),
+    0 0 20px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
 .dock-say textarea {
@@ -3086,17 +3227,15 @@ button.sheet-row:hover {
   box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
-/* Leading the dock, as the review of a draft does, it is filled as the main pill is, with a
-   seam between the two. */
+/* Leading the dock, as the review of a draft does, it wears the main pill's ring. */
 .dock .split-button.is-main .button {
-  background: var(--cyan);
+  background: color-mix(in srgb, var(--cyan) var(--glow-fill), var(--surface));
   box-shadow: inset 0 0 0 1.5px var(--cyan);
-  color: var(--canvas);
+  color: var(--cyan);
 }
 
 .dock .split-button.is-main .button:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--cyan) 86%, var(--text-strong));
-  color: var(--canvas);
+  background: color-mix(in srgb, var(--cyan) var(--glow-fill-hover), var(--surface));
 }
 
 .dock .split-button.is-main > .button:first-child {
@@ -3115,7 +3254,6 @@ button.sheet-row:hover {
 }
 
 .dock .split-button.is-main > .split-button-more {
-  margin-left: 1px;
   border-radius: 0 999px 999px 0;
 }
 
@@ -3180,12 +3318,35 @@ button.sheet-row:hover {
 .icon-button.is-armed,
 .pill.is-armed,
 .pill.is-armed:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--removed) var(--tint), var(--surface));
-  box-shadow: inset 0 0 0 1.5px var(--removed);
+  background: color-mix(in srgb, var(--removed) var(--glow-fill), var(--surface));
+  box-shadow:
+    inset 0 0 0 1.5px var(--removed),
+    0 0 18px color-mix(in srgb, var(--removed) 34%, transparent);
   color: var(--removed);
 }
 
 /* ---- Motion ---------------------------------------------------------------------------- */
+
+@keyframes line-stream {
+  from {
+    transform: translateX(-72px);
+  }
+  to {
+    transform: translateX(800px);
+  }
+}
+
+@keyframes line-call {
+  from {
+    opacity: 0.8;
+    transform: scale(1);
+  }
+  70%,
+  to {
+    opacity: 0;
+    transform: scale(1.7);
+  }
+}
 
 @keyframes hold-fill {
   from {
@@ -3419,12 +3580,16 @@ body > .tray {
 }
 
 .file-bead.tone-you::before {
-  box-shadow: 0 0 0 4px var(--surface);
+  box-shadow:
+    0 0 0 4px var(--surface),
+    0 0 12px 4px color-mix(in srgb, var(--c) 50%, transparent);
 }
 
 .file-bead:hover::before,
 .file-bead:focus-visible::before {
-  box-shadow: 0 0 0 4px var(--surface);
+  box-shadow:
+    0 0 0 4px var(--surface),
+    0 0 12px 4px color-mix(in srgb, var(--c) 60%, transparent);
   transform: scale(1.25);
 }
 
@@ -3499,6 +3664,7 @@ body.map-alone .map-flow-form:not(:focus-within) .map-flow-trace:disabled {
 .map-node.is-live .map-node-box {
   stroke: var(--accent);
   stroke-width: 2;
+  filter: drop-shadow(0 0 10px color-mix(in srgb, var(--accent) 45%, transparent));
 }
 
 /* ---- The projects ---------------------------------------------------------------------- */
@@ -3528,14 +3694,44 @@ body.welcome-mode > .hub {
   display: none;
 }
 
-/* The projects, one under another at the window's middle. */
+/* The screen opens like a book: the greeting and the day's quote on the left page, the
+   projects as a table of contents on the right. `--day` is the hour's colour (welcome.js). */
 .welcome {
+  --day: var(--accent);
+  --serif: "New York", ui-serif, "Iowan Old Style", "Palatino", Georgia, serif;
   grid-row: 2;
   display: grid;
   align-content: safe center;
   min-height: 0;
   overflow: hidden auto;
   padding: 32px 32px 72px;
+  /* The hour's light from the corner the greeting stands in, over a ruled page of dots that
+     fades towards the edges. */
+  background:
+    radial-gradient(
+      ellipse 60% 70% at 22% 30%,
+      color-mix(in srgb, var(--day) 9%, transparent),
+      transparent 70%
+    ),
+    radial-gradient(ellipse 75% 75% at 50% 45%, transparent 30%, var(--canvas) 85%),
+    radial-gradient(
+        circle,
+        color-mix(in srgb, var(--text-muted) 26%, transparent) 1px,
+        transparent 1.5px
+      )
+      0 0 / 24px 24px;
+}
+
+.welcome.at-morning {
+  --day: var(--attention);
+}
+
+.welcome.at-evening {
+  --day: var(--map);
+}
+
+.welcome.at-night {
+  --day: var(--info);
 }
 
 .welcome[hidden] {
@@ -3543,18 +3739,159 @@ body.welcome-mode > .hub {
 }
 
 .welcome-body {
+  position: relative;
   display: grid;
-  gap: 24px;
-  width: min(640px, 100%);
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  align-items: center;
+  width: min(1080px, 100%);
   margin: 0 auto;
 }
 
-.welcome-title {
-  margin: 0;
-  color: var(--text-strong);
-  font-size: var(--fs-display);
+.welcome-page {
+  position: relative;
+  display: grid;
+  align-content: center;
+  min-width: 0;
+}
+
+/* The left page: the mark, the day, the greeting, and the quote as an epigraph. */
+.welcome-epigraph {
+  justify-items: start;
+  padding-right: 64px;
+}
+
+.welcome-mark {
+  --c: var(--day);
+  width: 56px;
+  height: 56px;
+  margin-bottom: 32px;
+  font: 500 26px/1 var(--serif);
+}
+
+.welcome-day {
+  margin: 0 0 12px;
+  color: color-mix(in srgb, var(--day) 70%, var(--text-muted));
+  font-size: var(--fs-xs);
   font-weight: 600;
-  line-height: 32px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.welcome-title {
+  margin: 0 0 40px;
+  color: var(--text-strong);
+  font: 500 44px/50px var(--serif);
+  letter-spacing: -0.015em;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+/* The quote, marked down its side the way a noted line of code is. */
+.welcome-quote {
+  display: grid;
+  gap: 14px;
+  max-width: 460px;
+  padding: 4px 0 4px 22px;
+  border: 0;
+  border-left: 2px solid var(--note);
+  border-radius: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+}
+
+.welcome-quote:focus-visible {
+  outline-offset: 8px;
+  border-radius: 2px;
+}
+
+.welcome-quote > span {
+  animation: welcome-turn 420ms ease both;
+}
+
+.welcome-quote-text {
+  font: italic 400 21px/32px var(--serif);
+  text-wrap: pretty;
+  /* The opening mark hangs in the margin, so the words line up under one another. */
+  text-indent: -0.42em;
+}
+
+.welcome-quote-by {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+
+.welcome-quote-author,
+.welcome-quote-more {
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.welcome-quote-more {
+  opacity: 0.6;
+  transition:
+    color 160ms ease,
+    opacity 160ms ease;
+}
+
+.welcome-quote:is(:hover, :focus-visible) .welcome-quote-more {
+  color: var(--note);
+  opacity: 1;
+}
+
+.welcome-colophon {
+  margin: 48px 0 0;
+  color: var(--text-muted);
+  font: 400 14px/20px var(--serif);
+}
+
+.welcome-colophon b {
+  color: var(--text-soft);
+  font-weight: 600;
+}
+
+/* The right page, past the fold of the book. */
+.welcome-contents {
+  padding: 24px 0 24px 64px;
+}
+
+.welcome-contents::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 1px;
+  background: linear-gradient(
+    transparent,
+    var(--border-strong) 18%,
+    var(--border-strong) 82%,
+    transparent
+  );
+}
+
+.welcome-label {
+  margin: 0 0 12px;
+  padding-left: 12px;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.welcome-pitch {
+  display: none;
+  max-width: 420px;
+  margin: 0 0 24px;
+  padding-left: 12px;
+  color: var(--text-soft);
+  font-size: var(--fs-lg);
+  line-height: 26px;
+  text-wrap: pretty;
 }
 
 .project-tiles {
@@ -3562,8 +3899,8 @@ body.welcome-mode > .hub {
   gap: 8px;
 }
 
-/* A project: the digit that opens it, its name, and where it is. Where it is gives way first, so
-   the name is cut only once the place has none left (#364). */
+/* A line of the contents: its number, its light, its name, and past the dots where it is.
+   Where it is gives way first, so the name is cut only once the place has none left (#364). */
 .project-tile {
   --c: var(--accent);
   display: flex;
@@ -3572,14 +3909,16 @@ body.welcome-mode > .hub {
   width: 100%;
   min-width: 0;
   height: 52px;
-  padding: 0 16px;
+  padding: 0 14px 0 12px;
   border: 0;
   border-radius: var(--radius-md);
-  background: var(--surface);
+  background: none;
   color: var(--text-muted);
   font: inherit;
   text-align: left;
-  transition: background-color 160ms ease;
+  transition:
+    background-color 160ms ease,
+    box-shadow 200ms ease;
 }
 
 .project-slot .project-tile {
@@ -3587,7 +3926,7 @@ body.welcome-mode > .hub {
 }
 
 .project-tile:is(:hover, :focus-visible):not(:disabled) {
-  background: var(--hover);
+  background: var(--card);
 }
 
 .project-tile:disabled {
@@ -3596,15 +3935,15 @@ body.welcome-mode > .hub {
 
 .project-number {
   flex: none;
-  display: grid;
-  justify-items: center;
-  width: 16px;
+  width: 2ch;
+  font: var(--fs-xs) / 16px var(--font-mono);
   font-variant-numeric: tabular-nums;
+  text-align: right;
+  transition: color 160ms ease;
 }
 
-.project-number .ui-icon {
-  width: 16px;
-  height: 16px;
+.project-tile:is(:hover, :focus-visible):not(:disabled) .project-number {
+  color: var(--c);
 }
 
 .project-tile .tile-name {
@@ -3618,19 +3957,61 @@ body.welcome-mode > .hub {
   white-space: nowrap;
 }
 
+.project-dots {
+  flex: 1 1 16px;
+  min-width: 16px;
+  align-self: end;
+  height: 20px;
+  border-top: 1px dotted var(--border-strong);
+  border-top-color: color-mix(in srgb, var(--text-muted) 45%, transparent);
+}
+
 .project-where {
   flex: 0 100000 auto;
   min-width: 0;
-  margin-left: auto;
+  max-width: 40%;
   overflow: hidden;
-  font-size: var(--fs-sm);
+  font: var(--fs-xs) / 16px var(--font-mono);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* The open project says how it stands, in the colour of its state. */
-.project-tile[aria-current="true"] .project-where {
+.project-tile .orb {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--c) 60%, transparent),
+    0 0 12px color-mix(in srgb, var(--c) 34%, transparent);
+}
+
+.project-tile.tone-rest .orb {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+.project-tile .orb .ui-icon {
+  width: 16px;
+  height: 16px;
+}
+
+/* The open project, lit by how it stands. */
+.project-tile[aria-current="true"] {
+  background: color-mix(in srgb, var(--c) 7%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 26%, transparent);
+}
+
+.project-tile[aria-current="true"]:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--c) 12%, transparent);
+}
+
+.project-tile[aria-current="true"] :is(.project-number, .project-where) {
   color: var(--c);
+}
+
+.project-tile[aria-current="true"] .project-where {
+  font-family: inherit;
+  font-weight: 600;
 }
 
 .project-slot.is-missing .tile-name {
@@ -3639,20 +4020,87 @@ body.welcome-mode > .hub {
 
 .project-slot.is-missing .project-where {
   color: var(--attention);
+  font-family: inherit;
 }
 
-/* With no project yet, opening one is all there is to do. */
+/* Open a folder: the line a new one is written on. */
+#open-folder {
+  margin-top: 4px;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+#open-folder .tile-name {
+  color: var(--text-soft);
+  font-weight: 400;
+}
+
+#open-folder .project-dots {
+  border: 0;
+}
+
+/* With no project yet, opening one is the whole page: a place to drop a folder. */
+.welcome.is-first .welcome-pitch {
+  display: block;
+}
+
 .welcome.is-first #open-folder {
-  background: var(--info);
-  color: var(--canvas);
-}
-
-.welcome.is-first #open-folder .tile-name {
-  color: inherit;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  align-content: center;
+  gap: 14px;
+  height: 184px;
+  margin: 0 0 0 12px;
+  width: calc(100% - 12px);
+  border: 1.5px dashed color-mix(in srgb, var(--c) 45%, transparent);
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--c) 4%, transparent);
+  box-shadow: none;
 }
 
 .welcome.is-first #open-folder:is(:hover, :focus-visible) {
-  background: color-mix(in srgb, var(--info) 86%, var(--text-strong));
+  background: color-mix(in srgb, var(--c) 9%, transparent);
+}
+
+.welcome.is-first #open-folder :is(.project-number, .project-dots, .project-where) {
+  display: none;
+}
+
+.welcome.is-first #open-folder .orb {
+  width: 56px;
+  height: 56px;
+  background: color-mix(in srgb, var(--c) 14%, var(--surface));
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--c) 60%, transparent),
+    0 0 32px color-mix(in srgb, var(--c) 34%, transparent);
+  color: var(--c);
+}
+
+.welcome.is-first #open-folder .orb .ui-icon {
+  width: 24px;
+  height: 24px;
+}
+
+.welcome.is-first #open-folder .tile-name {
+  color: var(--text-strong);
+  font-size: var(--fs-title);
+  font-weight: 500;
+}
+
+.welcome-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: 20px 0 0;
+  padding-left: 12px;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+}
+
+.welcome-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .project-slot {
@@ -3661,6 +4109,7 @@ body.welcome-mode > .hub {
 }
 
 .project-remove {
+  --c: var(--map);
   position: absolute;
   top: calc(50% - var(--control-sm) / 2);
   right: 12px;
@@ -3671,13 +4120,17 @@ body.welcome-mode > .hub {
   padding: 0;
   border: 0;
   border-radius: 999px;
-  background: none;
-  color: var(--text-muted);
+  background: color-mix(in srgb, var(--c) var(--glow-fill), var(--surface));
+  box-shadow:
+    inset 0 0 0 1.5px var(--c),
+    0 0 8px color-mix(in srgb, var(--c) 34%, transparent);
+  color: var(--c);
   opacity: 0;
   pointer-events: none;
   transition:
     opacity 120ms ease,
-    background-color 120ms ease;
+    background-color 120ms ease,
+    box-shadow 180ms ease;
 }
 
 .project-slot.is-missing .project-remove,
@@ -3688,13 +4141,17 @@ body.welcome-mode > .hub {
 }
 
 .project-remove:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--removed) 16%, transparent);
-  color: var(--removed);
+  background: color-mix(in srgb, var(--c) var(--glow-fill-hover), var(--surface));
+  box-shadow:
+    inset 0 0 0 1.5px var(--c),
+    0 0 12px color-mix(in srgb, var(--c) 48%, transparent);
+  color: var(--c);
 }
 
 .project-slot .project-remove:disabled {
   opacity: var(--disabled-opacity);
   pointer-events: none;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--c) 70%, transparent);
 }
 
 .project-remove .ui-icon {
@@ -3702,14 +4159,130 @@ body.welcome-mode > .hub {
   height: 12px;
 }
 
+/* As the screen shows, its parts come in one after another, the left page first. */
+.welcome.is-arriving
+  :is(.welcome-epigraph > *, .welcome-contents > :not(.project-tiles), .project-tiles > *) {
+  animation: welcome-rise 520ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+
+.welcome.is-arriving .welcome-epigraph > :nth-child(2) {
+  animation-delay: 40ms;
+}
+
+.welcome.is-arriving .welcome-epigraph > :nth-child(3) {
+  animation-delay: 80ms;
+}
+
+.welcome.is-arriving .welcome-epigraph > :nth-child(4) {
+  animation-delay: 160ms;
+}
+
+.welcome.is-arriving .welcome-epigraph > :nth-child(5) {
+  animation-delay: 240ms;
+}
+
+.welcome.is-arriving .welcome-contents > :not(.project-tiles) {
+  animation-delay: 120ms;
+}
+
+.welcome.is-arriving .project-tiles > * {
+  animation-delay: calc(140ms + var(--nth, 0) * 28ms);
+}
+
+.project-tiles > :nth-child(2) {
+  --nth: 1;
+}
+
+.project-tiles > :nth-child(3) {
+  --nth: 2;
+}
+
+.project-tiles > :nth-child(4) {
+  --nth: 3;
+}
+
+.project-tiles > :nth-child(5) {
+  --nth: 4;
+}
+
+.project-tiles > :nth-child(6) {
+  --nth: 5;
+}
+
+.project-tiles > :nth-child(7) {
+  --nth: 6;
+}
+
+.project-tiles > :nth-child(n + 8) {
+  --nth: 7;
+}
+
+@keyframes welcome-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
+@keyframes welcome-turn {
+  from {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+}
+
+/* A narrow window stacks the pages. */
+@media (max-width: 900px) {
+  .welcome {
+    align-content: start;
+  }
+
+  .welcome-body {
+    grid-template-columns: minmax(0, 1fr);
+    width: min(560px, 100%);
+  }
+
+  .welcome-epigraph {
+    padding-right: 0;
+  }
+
+  .welcome-mark {
+    margin-bottom: 20px;
+  }
+
+  .welcome-title {
+    margin-bottom: 24px;
+    font-size: 34px;
+    line-height: 40px;
+  }
+
+  .welcome-colophon {
+    display: none;
+  }
+
+  .welcome-contents {
+    margin-top: 36px;
+    padding: 28px 0 0;
+  }
+
+  .welcome-contents::before {
+    inset: 0 0 auto;
+    width: auto;
+    height: 1px;
+    background: var(--border-strong);
+  }
+}
+
 .welcome-error {
   --c: var(--attention);
   display: grid;
   justify-items: start;
   gap: 16px;
+  margin: 0 0 24px 12px;
   padding: 16px;
   border-radius: 12px;
   background: color-mix(in srgb, var(--c) 8%, var(--surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 40%, transparent);
 }
 
 .welcome-error[hidden] {
@@ -3752,6 +4325,7 @@ body.welcome-mode > .hub {
   background: color-mix(in srgb, var(--c) 10%, var(--raised));
   box-shadow:
     inset 0 0 0 1px color-mix(in srgb, var(--c) 46%, transparent),
+    0 0 32px color-mix(in srgb, var(--c) 20%, transparent),
     var(--shadow-small);
   color: var(--text-strong);
   transform: translateX(-50%);

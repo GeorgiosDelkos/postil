@@ -42,7 +42,7 @@ export function threadNode(root, runs) {
     kind: "thread",
     depth: 0,
     label,
-    sub: `${root.agent}, ${says}`,
+    sub: `${root.agent} · ${says}`,
     ...mark,
     mark: initialOf(label),
     // A letter of its title, not the name of an icon: "R" is both.
@@ -54,7 +54,7 @@ export function threadNode(root, runs) {
 }
 
 function titleOf(run) {
-  return run.title?.trim() || run.notes.join(", ") || run.id;
+  return run.title?.trim() || run.notes.join(" · ") || run.id;
 }
 
 // The first letter or digit of `title`, which may begin with the mark of inline code. One glyph:
@@ -131,7 +131,7 @@ function onlyTurnLeaf(key, root) {
   return turnLeaf(key, root, {
     parentKey: key,
     depth: 1,
-    label: `Run, ${root.agent || root.id}`,
+    label: `Run · ${root.agent || root.id}`,
     badge: root.id,
     meta: { threadId: root.id, runId: root.id },
   });
@@ -153,7 +153,7 @@ function turnsNode(rootKey, turns) {
     turnLeaf(rootKey, turn, {
       parentKey: key,
       depth: 2,
-      label: `${index === 0 ? "Turn 1" : `Follow-up ${index}`}, ${turn.id}`,
+      label: `${index === 0 ? "Turn 1" : `Follow-up ${index}`} · ${turn.id}`,
       sub: turn.agent,
       badge: runWord(turn),
       meta: { threadId: root.id, runId: turn.id },
