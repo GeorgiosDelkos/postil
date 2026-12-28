@@ -40,6 +40,7 @@ fn usage_lists_installed_built_in_agents_with_live_quotas_and_refresh() {
             retry_after: None,
             unverified_unavailable: false,
             is_saved: false,
+            needs_action: false,
             retry_at: None,
         }
     });

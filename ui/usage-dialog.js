@@ -22,6 +22,7 @@ import {
   hasQuotaData,
   lastReadText,
   mergeUsageView,
+  needsAction,
   quotaTone,
   summaryItems,
   tightestQuotaText,
@@ -60,6 +61,7 @@ function noteParagraph(text, isError = false) {
 
 // What stands in for a quota with nothing to show: that it is being read, or why it is not.
 function noQuotaNote(quota) {
+  if (needsAction(quota) && quota.message) return noteParagraph(quota.message, true);
   if (!quota || quota.status === "loading") return el("p", "usage-note", "Checking live quota…");
 
   return noteParagraph(quota.message ?? "Live quota unavailable", quota.status === "error");
@@ -238,7 +240,8 @@ export function usageDialog(dialogEl, { openSettings, onView }) {
 
   // An agent as a tile: its logo in the ring of its fullest window, and what is left of it.
   function agentCard(agent) {
-    const win = tightestQuotaWindow(agent.quota);
+    const waits = needsAction(agent.quota);
+    const win = waits ? null : tightestQuotaWindow(agent.quota);
     const card = controlButton(
       "",
       `usage-agent-${agent.name}`,
@@ -250,16 +253,18 @@ export function usageDialog(dialogEl, { openSettings, onView }) {
           block: "nearest",
         });
       },
-      `tile usage-card tone-${win ? ringTone(win.tone) : "rest"}`,
+      `tile usage-card tone-${waits ? "you" : win ? ringTone(win.tone) : "rest"}`,
     );
     card.setAttribute("aria-expanded", String(ui.open === agent.name));
     const gauge = el("span", "gauge");
-    if (win) gauge.append(ringSvg(100 - win.usedPercent));
+    if (win || waits) gauge.append(ringSvg(waits ? 100 : 100 - win.usedPercent));
     gauge.append(agentLogoIcon(agent.name) ?? el("span", "gauge-letter", agent.name[0]));
     const text = el("span", "gauge-text");
     const left = win
       ? `${formatPercent(100 - win.usedPercent)} left`
-      : tightestQuotaText(agent.quota);
+      : waits
+        ? "Action needed"
+        : tightestQuotaText(agent.quota);
     const asOf = win ? lastReadText(agent.quota) : "";
     const name = [agent.name, asOf].filter(Boolean).join(" · ");
     text.append(el("strong", "", left || "—"), el("span", "tile-name", name));
@@ -294,7 +299,7 @@ export function usageDialog(dialogEl, { openSettings, onView }) {
 
     const shown = document.createDocumentFragment();
     shown.append(rowCard(...rows));
-    if (quota.status === "error" && quota.message) {
+    if ((quota.status === "error" || needsAction(quota)) && quota.message) {
       const note = noteParagraph(quota.message, true);
       note.classList.add("sheet-note");
       shown.append(note);
@@ -358,11 +363,12 @@ export function usageDialog(dialogEl, { openSettings, onView }) {
   });
 
   return {
-    async open() {
+    // Opens the sheet, at `agent` when one is named.
+    async open(agent = null) {
       if (dialogEl.open) return;
 
       ui.error = null;
-      ui.open = null;
+      ui.open = agent;
 
       // Each opening polls afresh: a probe that ran past the cap before does not keep this
       // one from following it.

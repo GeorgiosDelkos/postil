@@ -268,6 +268,7 @@ export function mergeUsageView(previousView, nextView) {
         status: quota?.status ?? prevQuota.status,
         message: quota?.message,
         retryAt: quota?.retryAt,
+        needsAction: quota?.needsAction,
       },
     };
   });
@@ -302,11 +303,19 @@ export function quotaUnknown(agent, shown = new Set()) {
   return status === "error" || (status === "loading" && shown.has(agent.name));
 }
 
-// The earliest time (Unix seconds) a failed quota check among `agents` is made again, or null:
+// Whether only the engineer can mend the quota check, by doing what its message says (sign in
+// again, say): the top bar marks the agent, and the Usage sheet says what to do.
+export function needsAction(quota) {
+  return quota?.needsAction === true;
+}
+
+// The earliest time (Unix seconds) a quota check among `agents` that failed, or that waits for the
+// engineer, is made again, or null:
 // the page asks again then, so it shows what came of it (#346).
 export function nextQuotaRetry(agents) {
   const times = (Array.isArray(agents) ? agents : [])
-    .filter((agent) => agent?.quota?.status === "error" && Number.isFinite(agent.quota.retryAt))
+    .filter(({ quota } = {}) => quota?.status === "error" || needsAction(quota))
+    .filter((agent) => Number.isFinite(agent.quota.retryAt))
     .map((agent) => agent.quota.retryAt);
   return times.length > 0 ? Math.min(...times) : null;
 }

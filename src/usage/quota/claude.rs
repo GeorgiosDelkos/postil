@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::claude_code::ask_claude_code;
+use super::claude_code::{SIGNED_OUT, ask_claude_code};
 use super::{
     CreditInfo, PROBE_TIMEOUT, QuotaReport, QuotaWindow, RATE_LIMIT_CACHE_TTL,
     RATE_LIMIT_MAX_BACKOFF, clamp_percent, curl_json, run_timed_keeping_stderr, title_case,
@@ -131,7 +131,7 @@ pub(super) fn probe_claude(search_path: &OsStr) -> QuotaReport {
                 return QuotaReport::unavailable("API key mode — no subscription quota window");
             }
 
-            return QuotaReport::unavailable(
+            return QuotaReport::signed_out(
                 "Not signed in — run `claude /login` in a terminal to sign in",
             );
         }
@@ -141,6 +141,10 @@ pub(super) fn probe_claude(search_path: &OsStr) -> QuotaReport {
     if is_token_past_expiry(creds.expires_at_ms, now_secs()) {
         if creds.refresh_token.is_some() {
             return ask_claude_code(search_path).unwrap_or_else(|why| {
+                if why == SIGNED_OUT {
+                    return session_expired();
+                }
+
                 QuotaReport::error(format!("Claude's usage could not be read: {why}"))
             });
         }
@@ -163,10 +167,15 @@ pub(super) fn probe_claude(search_path: &OsStr) -> QuotaReport {
     }
 
     ask_claude_code(search_path).unwrap_or_else(|why| {
+        if why == SIGNED_OUT {
+            return session_expired();
+        }
+
         QuotaReport::error(format!(
             "Claude refused its stored sign-in, and {why}. If this stays, run `claude /login` in a \
              terminal"
         ))
+        .needing_action()
     })
 }
 
@@ -175,6 +184,7 @@ fn session_expired() -> QuotaReport {
     QuotaReport::unavailable_unverified(
         "Claude session expired — run `claude /login` in a terminal, then click Refresh",
     )
+    .needing_action()
 }
 
 /// What the usage endpoint says of the account `creds` sign in to, or why it could not be
@@ -196,7 +206,8 @@ fn claude_usage_status_error(status: u16) -> QuotaReport {
     match status {
         403 => QuotaReport::unavailable_unverified(
             "Claude account cannot read usage (HTTP 403) — run `claude /login` in a terminal to re-authorize",
-        ),
+        )
+        .needing_action(),
         429 => QuotaReport::rate_limited(
             format_claude_usage_rate_limit(RATE_LIMIT_CACHE_TTL),
             RATE_LIMIT_CACHE_TTL,
@@ -578,6 +589,7 @@ mod tests {
         let forbidden = claude_usage_status_error(403);
         assert_eq!(forbidden.status, QuotaStatus::Unavailable);
         assert_eq!(forbidden.retry_after, None);
+        assert!(forbidden.needs_action);
 
         let limited = claude_usage_status_error(429);
         assert_eq!(limited.status, QuotaStatus::Error);
@@ -586,10 +598,12 @@ mod tests {
         let server_err = claude_usage_status_error(503);
         assert_eq!(server_err.status, QuotaStatus::Error);
         assert_eq!(server_err.retry_after, None);
+        assert!(!limited.needs_action && !server_err.needs_action);
 
         let reauth = session_expired();
         assert_eq!(reauth.status, QuotaStatus::Unavailable);
         assert_eq!(reauth.retry_after, None);
+        assert!(reauth.needs_action);
 
         assert!(!is_token_past_expiry(None, 1_000));
         assert!(is_token_past_expiry(Some(1_000_000), 1_000));

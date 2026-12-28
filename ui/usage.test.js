@@ -14,6 +14,7 @@ import {
   hiddenQuotaWarning,
   lastReadText,
   mergeUsageView,
+  needsAction,
   nextQuotaRetry,
   quotaTone,
   quotaUnknown,
@@ -298,4 +299,20 @@ test("numbers kept past a failed check say when they were read", () => {
   assert.equal(lastReadText({ ...quota, status: "ok" }), "");
   assert.equal(lastReadText({ status: "error" }), "");
   assert.equal(lastReadText(undefined), "");
+});
+
+test("a check that waits for the engineer is asked again, and keeps its mark over the last reading", () => {
+  const signedOut = { status: "unavailable", windows: [], needsAction: true, retryAt: 700 };
+  assert.equal(needsAction(signedOut), true);
+  assert.equal(needsAction({ status: "unavailable", windows: [] }), false, "an API key, say");
+  assert.equal(needsAction(undefined), false);
+  assert.equal(nextQuotaRetry([{ name: "Claude", quota: signedOut }]), 700);
+
+  const windows = [{ label: "5h", shortLabel: "5h", usedPercent: 40 }];
+  const refused = { status: "error", windows: [], message: "sign in", needsAction: true };
+  const claude = (quota) => ({ agents: [{ name: "Claude", quota }] });
+  const merged = mergeUsageView(claude({ status: "ok", windows }), claude(refused));
+  assert.equal(needsAction(merged.agents[0].quota), true);
+  const failed = { status: "error", windows: [], message: "offline" };
+  assert.equal(needsAction(mergeUsageView(merged, claude(failed)).agents[0].quota), false);
 });

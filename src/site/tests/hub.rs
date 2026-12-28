@@ -3587,6 +3587,7 @@ fn an_event_while_the_agent_s_quota_is_past_the_limit_is_queued_saying_so() {
         retry_after: None,
         unverified_unavailable: false,
         is_saved: false,
+        needs_action: false,
         retry_at: None,
     });
     drop(poller.query(&["Fake"], std::ffi::OsStr::new(""), QuotaFetch::Refresh));
@@ -3634,6 +3635,7 @@ fn over_quota_report(now: u64) -> crate::usage::quota::QuotaReport {
         retry_after: None,
         unverified_unavailable: false,
         is_saved: false,
+        needs_action: false,
         retry_at: None,
     }
 }

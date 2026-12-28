@@ -82,6 +82,17 @@ pub(super) fn ask_claude_code(search_path: &OsStr) -> Result<QuotaReport, String
 /// Why an answer that is not of the command itself is no reading.
 const NOT_THE_COMMAND: &str = "this Claude Code does not know `/usage`";
 
+/// Why there is no reading when Claude Code has no sign-in it can use.
+pub(super) const SIGNED_OUT: &str = "Claude Code is signed out";
+
+/// Whether an answer without limits is for want of a sign-in, by its `log`: Claude Code then never
+/// asks the endpoint (seen with 2.1.358, 2026-12-28), or is refused. Offline it does ask, so that
+/// is not taken for a sign-out, nor is a log that could not be read.
+fn is_signed_out(log: &str) -> bool {
+    !log.trim().is_empty()
+        && (!log.contains("fetchUtilization") || log.contains("fetchUtilization: 401"))
+}
+
 /// What Claude Code logged, or nothing when it cannot be read: its answer then counts as saved.
 fn read_log(log: &Path) -> String {
     fs::read(log).map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned())
@@ -118,6 +129,10 @@ fn parse_usage(printed: &str, log: &str, now: u64) -> Result<QuotaReport, String
 
     let windows: Vec<QuotaWindow> = text.lines().filter_map(window_of).collect();
     if windows.is_empty() {
+        if is_signed_out(log) {
+            return Err(SIGNED_OUT.to_owned());
+        }
+
         return Err(
             "Claude Code gave no limits: if you are signed out, run `claude /login` in a terminal"
                 .to_owned(),
@@ -239,8 +254,17 @@ mod tests {
 
     #[test]
     fn an_answer_without_limits_or_of_a_turn_is_no_reading() {
-        let signed_out = parse_usage(&printed("Estimated cost: $0.0000"), LIVE, 1).unwrap_err();
-        assert!(signed_out.contains("`claude /login`"), "{signed_out}");
+        let none = printed("Estimated cost: $0.0000");
+        let signed_out = "[Bootstrap] Skipped: no usable OAuth, WIF, or API key";
+        for log in [signed_out, "fetchUtilization: 401"] {
+            assert_eq!(parse_usage(&none, log, 1).unwrap_err(), SIGNED_OUT, "{log}");
+        }
+        // Offline, or with no log to tell by, it may still be signed in.
+        let offline = "fetchUtilization: GET /api/oauth/usage (attempt 1)";
+        for log in [LIVE, offline, ""] {
+            let why = parse_usage(&none, log, 1).unwrap_err();
+            assert!(why.contains("`claude /login`"), "{why}");
+        }
 
         let turn = r#"{"type":"result","result":"Current session: 1% used"}"#;
         assert_eq!(parse_usage(turn, LIVE, 1).unwrap_err(), NOT_THE_COMMAND);
