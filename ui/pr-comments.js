@@ -163,6 +163,9 @@ export function prConversations({ filesOf, showFile, redraw }) {
       if (reads.size > READS_KEPT) reads.delete(reads.keys().next().value);
     }
 
+    // One that ended while its page was open is read no more: Postil reads the open ones.
+    if (item.endedAs) return read;
+
     const version = String(item.updatedAt ?? "");
     if (read.version !== version || Date.now() - read.readAt > READ_FOR) {
       read.version = version;
@@ -208,7 +211,7 @@ export function prConversations({ filesOf, showFile, redraw }) {
 
       const drawn = [read.got, read.error, read.isAll, Boolean(files), error, held, othersWrote()];
 
-      return JSON.stringify(drawn);
+      return JSON.stringify([...drawn, item.endedAs]);
     };
     if (read.section && read.drawnFor === drawnFor()) {
       for (const age of read.section.querySelectorAll("time")) {
@@ -301,7 +304,7 @@ export function prConversations({ filesOf, showFile, redraw }) {
     again.setAttribute("aria-label", "Read the conversation again");
     again.append(uiIcon("refresh"));
     again.addEventListener("click", () => askAgain(item, read));
-    head.append(again);
+    if (!item.endedAs) head.append(again);
     read.again = again;
     syncAgain(read);
 

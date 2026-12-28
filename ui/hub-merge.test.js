@@ -154,11 +154,12 @@ test("an item whose page is open is told of as it ends elsewhere, not as a merge
     repoPath: "/repo",
   });
 
+  const now = Date.parse(PULL.updatedAt) / 1000;
   const events = [
-    event("prClosedOrMerged", 23, 1, "PR closed without merging"),
-    event("prClosedOrMerged", 23, 2, "PR merged"),
-    event("prClosedOrMerged", 24, 3, "PR closed or merged"),
-    event("issueClosed", 5, 3, "Issue closed"),
+    event("prClosedOrMerged", 23, now + 1, "PR closed without merging"),
+    event("prClosedOrMerged", 23, now + 2, "PR merged"),
+    event("prClosedOrMerged", 24, now + 3, "PR closed or merged"),
+    event("issueClosed", 5, now + 3, "Issue closed"),
   ];
   assert.deepEqual(says(pull, { events }), ["PR merged · web #23: Bump serde"]);
   assert.deepEqual(says(issue, { events }), ["Issue closed · web #5: Bump serde"]);
@@ -179,6 +180,12 @@ test("an item whose page is open is told of as it ends elsewhere, not as a merge
   assert.deepEqual(says(issue, { events, repo }), ["PR #23 is merged: Bump serde"]);
   assert.deepEqual(says(pull, { events, repo }), []);
   assert.deepEqual(says(closes, { events, repo }), []);
+  assert.equal(endOf(pull), "PR merged");
+
+  // Opened again and changed since: how it ended before is not why it is gone now.
+  ui.data = { ...ui.data, repos: [{ path: "/repo" }], events };
+  const before = { ...pull, updatedAt: new Date((now + 60) * 1000).toISOString() };
+  assert.equal(endOf(before), "");
   assert.equal(endOf(pull), "PR merged");
 });
 

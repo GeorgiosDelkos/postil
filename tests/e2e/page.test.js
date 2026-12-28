@@ -17718,21 +17718,43 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   // Merged by a teammate while words are typed in it, its page stays until it is left.
   await step("triage").click();
   const words = own.locator("textarea").last();
+  const talk1 = hub.locator('[data-talk="e1"]');
+  said = [comment("e1", "Why now?", { thread: answerable("E1") }), ...said];
+  await hub.locator('[data-focus-key="brief-talk-again"]').click();
+  await talk1.locator("button", { hasText: "Reply" }).click();
+  await page.keyboard.type("Not yet");
   await words.focus();
   await page.keyboard.type("One ");
   const open55 = items;
   items = items.filter((each) => each.number !== 55);
-  const merged = { id: "E1", eventKind: "prClosedOrMerged", summary: "PR merged", read: true };
-  events = [{ ...merged, repoPath: repo.root, number: 55, title: "Talk", timestamp: Date.now() }];
+  const merged = {
+    id: "E1",
+    eventKind: "prClosedOrMerged",
+    summary: "PR closed or merged",
+    read: true,
+  };
+  events = [
+    { ...merged, repoPath: repo.root, number: 55, title: "Talk", timestamp: Date.now() / 1000 },
+  ];
   await page.evaluate(() => window.postil.hubChanged());
   const kept55 = hub.locator('[data-focus-key="kept-notice"]');
-  await kept55.getByText("This pull request was merged. The page stays").waitFor();
+  await kept55.getByText("This pull request is no longer open. The page stays").waitFor();
   await page.keyboard.type("last word");
   assert.equal(await words.inputValue(), "One last word");
+  // How it ended is told as it is known, also once the box is left.
+  await words.blur();
+  events[0].summary = "PR merged";
+  await page.evaluate(() => window.postil.hubChanged());
+  await kept55.getByText("This pull request was merged. The page stays").waitFor();
   // Postil posts to open ones only: the words can be taken along.
   assert.equal(await own.locator("button", { hasText: "Approve" }).count(), 0);
   await own.locator("button", { hasText: "Copy your words" }).click();
   await own.getByText("Copied", { exact: true }).waitFor();
+  assert.equal(await talk1.locator("textarea").inputValue(), "Not yet");
+  assert.deepEqual(await talk1.locator(".brief-answer button").allInnerTexts(), [
+    "Copy your words",
+  ]);
+  assert.equal(await hub.locator(".brief-talk button", { hasText: "Resolve" }).count(), 0);
   await words.focus();
   assert.equal(await step("triage").getAttribute("aria-current"), "step");
   await step("merge").click();
@@ -17749,6 +17771,9 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   assert.equal(await words.inputValue(), "One last word");
   assert.equal(await kept55.count(), 0);
   await words.fill("");
+  await talk1.locator("button", { hasText: "Post reply" }).waitFor();
+  await talk1.locator("textarea").fill("");
+  await talk1.locator("button", { hasText: "Close" }).click();
 
   // The issue's own page shows the pull request with the issue's words, but no way to itself.
   await asks.locator("summary").click();
@@ -17765,7 +17790,9 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   await kept55.getByText("This pull request is not listed any more").waitFor();
   await page.keyboard.type("said");
   // How it ended may be read later.
-  events = [{ ...merged, repoPath: repo.root, number: 55, title: "Talk", timestamp: Date.now() }];
+  events = [
+    { ...merged, repoPath: repo.root, number: 55, title: "Talk", timestamp: Date.now() / 1000 },
+  ];
   events[0].summary = "PR closed without merging";
   await page.evaluate(() => window.postil.hubChanged());
   await kept55.getByText("This pull request was closed without merging").waitFor();

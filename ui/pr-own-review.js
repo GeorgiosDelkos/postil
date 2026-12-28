@@ -3,7 +3,7 @@
 // GitHub together under their name.
 
 import { confirmPill, holdButton, pill } from "./cockpit-parts.js";
-import { copyText, countText, el, errorText, plainButton } from "./dom.js";
+import { countText, el, errorText, plainButton } from "./dom.js";
 import { formatAge, ownReviewOf, pastOwnReviewOf } from "./hub.js";
 import { postText } from "./hub-load.js";
 import {
@@ -15,6 +15,7 @@ import {
   keptValues,
   releaseKept,
 } from "./kept.js";
+import { takeAlong } from "./pr-answer.js";
 import { uiIcon } from "./ui-icons.js";
 
 // By pull request, what was written and not posted: `{ text, comments }`, each comment as
@@ -346,26 +347,14 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
     }
   }
 
-  // What stands under a review of `item`, a pull request that ended before it was posted: Postil
-  // posts to open ones only, so the words are the engineer's to take.
-  function endedActs(key) {
-    const acts = el("div", "brief-own-acts");
-    const says = el("span", "brief-quiet", "It is no longer open: post it on GitHub yourself");
-    const copy = pill(
-      "Copy your words",
-      async () => {
-        const { text, comments } = draftOf(key);
-        const onLines = comments
-          .filter(isWritten)
-          .map(({ path, line, body }) => `${path}:${line}\n${body.trim()}`);
-        const how = await copyText([text.trim(), ...onLines].filter(Boolean).join("\n\n"));
-        says.textContent = how ? "Copied" : "Your words could not be copied";
-      },
-      { icon: "copy", key: "own-review:copy" },
-    );
-    acts.append(says, copy);
+  // All that is written of `key`: the overall words, and each comment under its line's name.
+  function wordsOf(key) {
+    const { text, comments } = draftOf(key);
+    const onLines = comments
+      .filter(isWritten)
+      .map(({ path, line, body }) => `${path}:${line}\n${body.trim()}`);
 
-    return acts;
+    return [text.trim(), ...onLines].filter(Boolean).join("\n\n");
   }
 
   // The review of pull request `item`, open or kept as it ended (`isKept`, pr-brief.js); `isOwn`
@@ -424,6 +413,7 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
 
     acts.append(goes, ...worded, ...(approve ? [approve] : []));
 
+    const taken = item.endedAs ? takeAlong(() => wordsOf(key), "own-review:copy") : null;
     const written = el("div", "brief-own-rows");
     const rows = new Map();
     const refresh = () => {
@@ -431,6 +421,7 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
       const count = draftOf(key).comments.filter(isWritten).length;
       const isBlank = !area.value.trim() && count === 0;
       for (const button of worded) button.disabled = held || isBlank;
+      if (taken) taken.copy.disabled = isBlank;
       const more = count > 0 ? ` with ${countText(count, "comment")} on lines` : "";
       goes.textContent = isOwn
         ? "GitHub lets no one approve their own pull request"
@@ -447,7 +438,7 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
 
     section.append(head, written, area);
     if (error) section.append(el("div", "brief-own-error", `Not posted: ${error}`));
-    section.append(item.endedAs ? endedActs(key) : acts);
+    section.append(taken?.acts ?? acts);
     Object.assign(state, { section, says, drawnFor, refresh });
 
     return section;

@@ -157,7 +157,8 @@ export function stageMerges({
 
   // How `item`, a Hub item, ended as it left GitHub's list, in words, or "" for one listed still or
   // that the Hub names no end of (past the end of a long list, or closed here). A merge Postil only
-  // found on GitHub is in `mergedHere` too, and has no event.
+  // found on GitHub is in `mergedHere` too, and has no event. One closed, opened again and changed
+  // since has an event of before.
   function endOf(item) {
     const hub = ui.data;
     if (!hub || !hasLeft(hub, item)) return "";
@@ -169,6 +170,7 @@ export function stageMerges({
       (event) =>
         event.eventKind === eventKind &&
         event.number === item.number &&
+        !(event.timestamp * 1000 < Date.parse(item.updatedAt)) &&
         event.repoPath === item.repoPath,
     );
     const [last] = events.toSorted((one, other) => other.timestamp - one.timestamp);

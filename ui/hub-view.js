@@ -451,6 +451,13 @@ export function hubView({
     const item = ui.drawnItem;
     if (!item || item.id !== ui.selectedId) return null;
 
+    // Kept already, whether or not its box still has the keyboard: how it ended may be read since.
+    if (active && active === ui.keptItem) {
+      ui.keptItem = withEnd(active);
+
+      return ui.keptItem;
+    }
+
     const lostPull = Boolean(item.linkedPrItem && active && !active.linkedPrItem);
     if (active && !lostPull && (isListed(active) || !isListed(item))) return null;
 

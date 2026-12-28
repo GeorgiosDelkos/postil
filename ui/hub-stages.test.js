@@ -391,6 +391,8 @@ test("the Merge stage leads with one way to merge, and links to GitHub beside it
     // Conflicts are fixed first, and commits of a thread that is not at hand are not left out.
     const conflicting = { ...alone, hubItem: { ...hubItem, mergeable: "CONFLICTING" } };
     assert.deepEqual(dockOf(listed(conflicting).acts), ["View on GitHub", "Fix conflicts"]);
+    const over = { ...conflicting, hubItem: { ...conflicting.hubItem, endedAs: "closed" } };
+    assert.deepEqual(dockOf(listed(over).acts), []);
     const unpushed = { ...pr, prThread: { ...pr.prThread, tip: "c" } };
     assert.deepEqual(dockOf(listed(unpushed).acts), []);
 
