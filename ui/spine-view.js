@@ -3,6 +3,7 @@
 // breathes does not start over with every update of a run.
 
 import { el, plainButton } from "./dom.js";
+import { once } from "./motion.js";
 import { uiIcon } from "./ui-icons.js";
 import { STAGE_ICON, STAGE_KIND } from "./line-model.js";
 
@@ -40,6 +41,7 @@ function settle(head) {
   // Read, so the class put back starts its motion again.
   void head.offsetWidth;
   head.classList.add("is-settling");
+  once(head, "is-settling");
 }
 
 export function stageName(stage) {

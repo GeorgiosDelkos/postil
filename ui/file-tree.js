@@ -2,6 +2,7 @@
 // between them. tree.js has its rules, and file-rows.js its rows.
 
 import { isFolderRow, rowOf, rowSelector } from "./file-rows.js";
+import { once } from "./motion.js";
 import { ancestors, folderCounts, visibleRows } from "./tree.js";
 
 // The height of a row in pixels, as app.css has it (`.file, .dir { height: var(--control-lg) }`),
@@ -117,6 +118,7 @@ export function fileTree({ state, filesEl, treeRow, setFolderOpen }) {
       const row = treeRow(item, totals);
       if (arriving.has(item.path)) {
         row.classList.add("arriving");
+        once(row, "arriving");
         row.style.setProperty("--i", String(Math.min(step++, MAX_STAGGER)));
       }
       const isTabStop = item.path === tabStopPath;

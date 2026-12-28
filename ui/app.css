@@ -103,9 +103,6 @@
   --repo-3: #a99fdb;
   --repo-4: #c39ccb;
   --repo-5: #cf9cb6;
-  --repo-6: #8fc4b9;
-  --repo-7: #b8b48e;
-  --repo-8: #c7a58f;
   /* An agent's own colour, as a ring round its logo and nowhere else: Claude's is its maker's
      clay, the others are the nearest the palette has to their marks. */
   --agent-claude: #d97757;
@@ -261,9 +258,6 @@
     --repo-3: #5a4fa0;
     --repo-4: #7b4688;
     --repo-5: #8e3f6b;
-    --repo-6: #2b6f63;
-    --repo-7: #6a6526;
-    --repo-8: #85523a;
     --agent-claude: #b5532f;
     --agent-codex: #6b6964;
     --agent-antigravity: #1d5b99;

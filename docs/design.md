@@ -127,7 +127,7 @@ Rules for this app:
 
   The icon that is open has a wash of its colour. Three things have a colour that is neither
   a kind nor a state, and it is used for nothing else: a repository's (`--repo-1` to
-  `--repo-8`, a stripe and its lanes' numbers), an agent's (`--agent-…`, only a ring round its
+  `--repo-5`, a stripe and its lanes' numbers), an agent's (`--agent-…`, only a ring round its
   logo on a lane), and the map's nodes (a component orchid, a store teal, an external service
   steel and dashed). A quantity is never a new hue but more or less of one: of the priorities,
   P0 is filled red, P1 outlined orange, P3 dim.
@@ -527,7 +527,7 @@ Motion: every animation is short and ends still.
 | Dialog, toast, the changes view and the prompt preview coming in | 120 ms | ease-out |
 | Keyboard scroll (`j`, `k`, page keys, jump to note) | 120 ms | critically damped spring |
 | Trackpad scroll | none added: follow the OS deltas exactly | |
-| A control pressed, and let go | 60 ms down, 240 ms back | spring |
+| A control dimming when pressed, and coming back | 60 ms down, 240 ms back | ease |
 | The lit wash sliding to the view, tab or segment chosen | 280 ms | spring |
 | A folder's rows arriving, one after another | 200 ms, 16 ms apart | ease-out |
 | A count rolling to its new value | 320 ms | ease-out |

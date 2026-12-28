@@ -48,7 +48,11 @@ export function notesMargin({ notesEl, codeEl, code }) {
   track.addEventListener("pointerover", join);
   track.addEventListener("pointerleave", () => thread.hide());
   track.addEventListener("focusin", join);
-  track.addEventListener("focusout", () => thread.hide());
+  // The focus that moves within a card, to its own buttons, keeps its thread.
+  track.addEventListener("focusout", (event) => {
+    const card = cards.find(({ node }) => node.contains(event.target));
+    if (!card?.node.contains(event.relatedTarget)) thread.hide();
+  });
 
   function place() {
     if (!on) return;

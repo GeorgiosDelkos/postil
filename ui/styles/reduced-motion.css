@@ -56,6 +56,9 @@
     transition: none;
   }
 
+  .note-thread path,
+  .thread-halo,
+  .thread-knot,
   .note-thread.is-on path:not(.thread-spark),
   .note-thread.is-on .thread-halo,
   .note-thread.is-on .thread-knot,
@@ -63,8 +66,13 @@
     transition: none;
   }
 
+  /* With no motion to carry it off the lane, the light would stand on it. */
+  .line-lane.is-settling {
+    background-image: none;
+  }
+
   :is(.pill, .button, .icon-button, .repo-pill):active:not(:disabled) {
-    scale: none;
+    filter: none;
   }
 
   .run-progress.indeterminate .run-progress-fill {

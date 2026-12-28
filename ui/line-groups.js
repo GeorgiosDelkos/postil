@@ -6,7 +6,7 @@
 import { LINE_GROUPS } from "./line-model.js";
 
 // How many colours a repository can have: `--repo-1` to `--repo-5` in app.css.
-export const REPO_HUES = 8;
+export const REPO_HUES = 5;
 
 const byName = (a, b) =>
   a.localeCompare(b, undefined, { sensitivity: "base" }) || (a < b ? -1 : a > b ? 1 : 0);

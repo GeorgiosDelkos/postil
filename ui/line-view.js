@@ -6,6 +6,7 @@
 // a running clock alone is written in place.
 
 import { el, keepFocus, plainButton, webUrl } from "./dom.js";
+import { once } from "./motion.js";
 import { agentLogoIcon, uiIcon } from "./ui-icons.js";
 import { byRepository, repoHues, repoOf, repoSections } from "./line-groups.js";
 import {
@@ -515,7 +516,10 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
               ? laneNode(lane, axis, repo)
               : laneNode(lane, axis, repo, at - above, section.lanes[above]);
           // Its one moment, in this drawing alone (`.is-settling` in cockpit.css).
-          if (settling.has(lane.id)) node.classList.add("is-settling", settling.get(lane.id));
+          if (settling.has(lane.id)) {
+            node.classList.add("is-settling", settling.get(lane.id));
+            once(node, "is-settling");
+          }
 
           return node;
         });

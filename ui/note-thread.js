@@ -106,8 +106,9 @@ export function noteThread({ codeEl }) {
     const top = rows[0]?.getBoundingClientRect().top;
     const bottom = rows.at(-1)?.getBoundingClientRect().bottom;
     const middle = (top + bottom) / 2;
-    // Lines scrolled out of the pane, or not drawn, have nothing to be joined to.
-    if (rows.length === 0 || middle < pane.top || middle > pane.bottom) {
+    // Lines scrolled out of the pane, or not drawn, have nothing to be joined to, and a card
+    // taken off the page nothing to be joined from.
+    if (!shown.node.isConnected || rows.length === 0 || middle < pane.top || middle > pane.bottom) {
       clear();
 
       return;

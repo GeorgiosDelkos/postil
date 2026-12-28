@@ -5,6 +5,18 @@ import { el } from "./dom.js";
 
 const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+// Takes `className` off `node` when its motion has ended, so that it plays once: left on, it
+// would play again each time the node is shown after being hidden.
+export function once(node, className) {
+  const end = (event) => {
+    if (event.target !== node) return;
+
+    node.removeEventListener("animationend", end);
+    node.classList.remove(className);
+  };
+  node.addEventListener("animationend", end);
+}
+
 // ---- The thumb that slides ------------------------------------------------------------------
 
 // The groups where one of several is lit, and what says which.
@@ -46,7 +58,7 @@ function slide(group, start, to) {
   if (Math.abs(end.left - start.left) < 1 && Math.abs(end.top - start.top) < 1) return;
 
   // The wash as it will be, not as far as its own fade has come.
-  to.style.transitionProperty = "scale";
+  to.style.transitionProperty = "filter";
   const { backgroundColor, boxShadow, borderRadius } = getComputedStyle(to);
   to.style.transitionProperty = "";
 
@@ -185,6 +197,7 @@ export function streamTail(view) {
       for (const part of within(textsOf(view), piece.from, to)) {
         const span = el("span", "stream-piece");
         span.style.animationDelay = `${Math.round(piece.at - now)}ms`;
+        once(span, "stream-piece");
         part.replaceWith(span);
         span.append(part);
       }
@@ -193,8 +206,8 @@ export function streamTail(view) {
     for (const old of view.querySelectorAll(".stream-caret")) old.remove();
     const caret = el("span", "stream-caret");
     caret.setAttribute("aria-hidden", "true");
-    const end = textsOf(view).at(-1)?.node;
-    if (end) end.after(caret);
+    const end = textsOf(view).findLast(({ node }) => !node.parentElement?.closest("button, svg"));
+    if (end) end.node.after(caret);
   };
 }
 
@@ -213,10 +226,14 @@ function textsOf(view) {
 }
 
 // The text of `texts` from `from` to `to` of the whole, as text nodes of their own: a node
-// that reaches over an end is split there.
+// that reaches over an end is split there. Text is left as it is where a span cannot stand or
+// already does: in a drawing, in a button, and in a piece still on its way.
 function within(texts, from, to) {
   const parts = [];
   for (const text of texts) {
+    const parent = text.node.parentElement;
+    if (!(parent instanceof HTMLElement) || parent.closest("button, .stream-piece")) continue;
+
     const start = Math.max(from - text.from, 0);
     const stop = Math.min(to - text.from, text.node.data.length);
     if (start >= stop) continue;
@@ -283,5 +300,6 @@ export function flyTo(places, target) {
     // Read, so the class put back starts its motion again.
     void target.offsetWidth;
     target.classList.add("takes-hit");
+    once(target, "takes-hit");
   });
 }
