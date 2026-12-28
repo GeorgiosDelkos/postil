@@ -450,7 +450,7 @@ function buildIssueTimeline(item, nowMs, { discarded = null } = {}) {
 
 // Whether the fix of `item`, a pull request still open, was discarded with work GitHub never got:
 // it stopped or failed, or its commits were not pushed. The pull request stands as before it.
-function isFixDropped({ pipeline, thread, hubItem }) {
+export function isFixDropped({ pipeline, thread, hubItem }) {
   if (!pipeline?.writablePr || effectiveThreadState(thread, pipeline) !== "discarded") return false;
 
   const pr = effectivePullRequest(thread, pipeline);

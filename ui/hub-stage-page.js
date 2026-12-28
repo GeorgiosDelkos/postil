@@ -7,7 +7,6 @@ import {
   endedBeforeElsewhere,
   endedElsewhere,
   itemHasPr,
-  lastRunSummary,
   reviewStageOf,
   reviewStandingOf,
 } from "./hub-stages.js";
@@ -59,6 +58,9 @@ function fixSay(pipe, repoName) {
     hint: `Pipeline ${pipe.id}. Switch to that repository to follow it and push its commits.`,
   };
 }
+
+// The stages of an issue where an agent works on its code before a pull request is open.
+const LANE_WORK = new Set(["implement", "open_pr"]);
 
 export function stagePages({
   ui,
@@ -494,22 +496,38 @@ export function stagePages({
     return { ...page, nodes: [...page.nodes, ...brief.head, ...brief.rest] };
   }
 
-  // Triage: how much care it needs, then what there is to know, behind an icon each.
   // What leads the first stage while finished work waits there to be used: an issue's to be opened
-  // as a pull request, a review to be posted. Null when none does, or a fix was picked.
+  // as a pull request, a review to be posted. Work an agent still changes, a follow-up or a review
+  // of it, or asks about, is led to instead. Null when nothing waits, or a fix was picked.
   function resultAct({ selected, item, pipe, jump }) {
     if (item.kind === "issue") {
-      const waits =
-        pipe?.status === "completed" && lastRunSummary(item, pipe, selected).readyForAction;
+      const stages = selected.timeline?.stages ?? [];
+      const isDone = pipe?.status === "completed";
+      const work = stages.find(
+        ({ id, state }) =>
+          isDone &&
+          LANE_WORK.has(id) &&
+          (state === "active" || (id === "implement" && state === "attention")),
+      );
+      if (work) return mainPill("See the work", "activity", () => jump(work.id));
+
+      const waits = stages.some(({ id, state }) => id === "open_pr" && state === "attention");
 
       return waits ? mainPill("Open PR", "pr", () => jump("open_pr"), "cyan") : null;
     }
 
-    const waits = ui.prMode !== "fix" && reviewStageOf(selected)?.next === "submit";
+    if (ui.prMode === "fix" || reviewStageOf(selected)?.next !== "submit") return null;
 
-    return waits ? mainPill("Submit review", "shieldCheck", () => jump("review_ci"), "cyan") : null;
+    const toReview = () => {
+      // Its Checks side, when that was looked at last, posts nothing.
+      if (selected.isActiveRepo) ui.reviewSubModeByItem.set(selected.id, "embedded");
+      jump("review_ci");
+    };
+
+    return mainPill("Submit review", "shieldCheck", toReview, "cyan");
   }
 
+  // Triage: how much care it needs, then what there is to know, behind an icon each.
   function triagePage(at) {
     const { selected, item, pipe, lane, settingsView, jump } = at;
     const active = isPipelineActive(pipe) || selected.isAnswered;

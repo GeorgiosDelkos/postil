@@ -3535,7 +3535,7 @@ test("with two repositories, the one not open stops its runs in place, asking on
     issue(
       11,
       "Name the grace days",
-      pipeline("R24", null, { status: "completed", threadState: "open" }),
+      pipeline("R24", null, { status: "completed", threadState: "evicted" }),
     ),
   ];
   await page.route(/\/api\/hub(\?|$)/, async (route) => {
@@ -4272,9 +4272,11 @@ test("with two repositories, a review and a decision of the one not open say wha
   await last;
   await found.getByText("1 finding · Fake", { exact: true }).waitFor();
   // The answer draws the dock again, which a click must not fall into.
-  await page.evaluate(
-    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
-  );
+  const settled = () =>
+    page.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+    );
+  await settled();
 
   const asked = page.waitForRequest(/\/api\/open$/);
   await hub.locator(".dock-main", { hasText: "Switch to api" }).click();
@@ -4285,6 +4287,7 @@ test("with two repositories, a review and a decision of the one not open say wha
   await page.keyboard.press("Escape");
   await first.getByText("Rounded twice").waitFor();
   switchStatus = 409;
+  await settled();
   await hub.locator(".dock-main", { hasText: "Switch to api" }).click();
   await page.getByRole("button", { name: "Keep it running and open" }).waitFor();
   await page.keyboard.press("Escape");

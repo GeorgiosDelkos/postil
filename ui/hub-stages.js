@@ -8,7 +8,7 @@ import {
   pipelineStatusLabel,
   prNumberOf,
 } from "./runs-overview.js";
-import { buildItemTimeline } from "./timeline-model.js";
+import { buildItemTimeline, isFixDropped } from "./timeline-model.js";
 import {
   isEmbeddablePipeline,
   isItemLaneDiscarded,
@@ -45,6 +45,8 @@ export function lastRunSummary(item, pipe, selected = null) {
   const linkedOpenPr = item.kind === "issue" && !pr ? (item.linkedPr ?? null) : null;
   const readOnlyPrReview = item.kind === "pullRequest" && !pipe.writablePr;
   const done = pipe.status === "completed";
+  // One whose worktree was freed opens a pull request from its branch.
+  const isKept = threadState === "open" || threadState === "evicted";
   const ended = pipe.status === "failed" || pipe.status === "stopped";
   const readyWritablePr =
     done &&
@@ -72,13 +74,13 @@ export function lastRunSummary(item, pipe, selected = null) {
     // Discarded at its Plan Gate, or its thread ended since (once it finished too, with no
     // pull request): the lanes below start it again.
     says += threadState === "applied" ? " · Applied" : " · Discarded";
-  } else if (done && item.kind === "issue" && threadState === "open") {
+  } else if (done && item.kind === "issue" && isKept) {
     says = "Completed — Ready to Open PR";
   } else if (done && readOnlyPrReview) {
     says = prSubmitted ? "Review Submitted" : "Completed — Ready to Submit Review";
   }
 
-  const readyToOpen = item.kind === "issue" && !pr && !linkedOpenPr && threadState === "open";
+  const readyToOpen = item.kind === "issue" && !pr && !linkedOpenPr && isKept;
   const readyToSubmit = readOnlyPrReview && !prSubmitted && (!pr || pr.state === "open");
   const readyForAction =
     pipe.status === "needsDecision" || readyWritablePr || (done && (readyToOpen || readyToSubmit));
@@ -440,12 +442,16 @@ function buildPipeOf(item, localPipelineIds) {
 }
 
 // The pipeline the Review stage of `item`, an issue or a pull request, embeds, or null: of an
-// issue whose own run waits for an answer the one that built it, which has the question.
+// issue whose own run waits for an answer the one that built it, which has the question. A fix
+// that was discarded gives way to the review beside it, which may still be posted.
 function reviewPipeOf(item, localPipelineIds) {
   const asking = item.ownRunAsks ? buildPipeOf(item, localPipelineIds) : null;
   if (asking) return asking;
 
-  const own = item.kind === "pr" ? item.pipeline : item.prReviewPipeline;
+  const review = item.prReviewPipeline;
+  if (isFixDropped(item) && isEmbeddablePipeline(review, localPipelineIds)) return review;
+
+  const own = item.kind === "pr" ? item.pipeline : review;
   if (isEmbeddablePipeline(own, localPipelineIds)) return own;
 
   return item.kind === "pr" ? null : buildPipeOf(item, localPipelineIds);
