@@ -4147,6 +4147,29 @@ test("with two repositories, a review and a decision of the one not open say wha
   await page.route(/\/api\/open$/, (route) =>
     route.fulfill({ status: 500, body: "no switch here" }),
   );
+  let offline = true;
+  await page.route(/\/api\/pipelines\?repo=/, (route) => {
+    if (offline) return route.fulfill({ status: 502, body: "offline" });
+
+    const findings = [
+      {
+        id: "F1",
+        path: "src/fee.rs",
+        line: 2,
+        text: "Rounded twice <img src=x>",
+        fix: "Round once",
+      },
+      { id: "F2", text: "A better name", verdict: { word: "rejected", text: "The name is fine" } },
+    ];
+
+    return route.fulfill({ json: [{ ...review.pipeline, findings }] });
+  });
+  await page.route(/\/api\/hub\/pull\/diff/, (route) => {
+    const head = "diff --git a/src/fee.rs b/src/fee.rs\n--- a/src/fee.rs\n+++ b/src/fee.rs\n";
+    const diff = `${head}@@ -1,2 +1,2 @@\n one\n-two\n+2\n`;
+
+    return route.fulfill({ json: { diff, cut: 0, head: "a1" } });
+  });
 
   await openHubView(page);
   const hub = page.locator("#hub");
@@ -4182,6 +4205,23 @@ test("with two repositories, a review and a decision of the one not open say wha
   await openLane(page, "pr:/api::19");
   await hub.getByText("PR review ready · 2 findings").first().waitFor();
   assert.equal(await hub.getByText(/PR review clean/).count(), 0);
+
+  // What it found is read here, before a verdict is given: the settled ones folded, and one that
+  // could not be read says so.
+  const found = hub.locator(".brief-found");
+  await found.getByText("could not be read").waitFor();
+  offline = false;
+  await found.getByRole("button", { name: "Try again" }).click();
+  const first = found.locator(":scope > .brief-thread");
+  await first.getByText("Rounded twice").waitFor();
+  assert.equal(await first.count(), 1);
+  assert.match(await first.innerText(), /F1\s+src\/fee\.rs:2[\s\S]*Suggested fix\s+Round once/);
+  assert.equal(await found.locator("img").count(), 0);
+  await found.locator("summary", { hasText: "1 finding settled by the judge" }).click();
+  await found.getByText("The name is fine").waitFor();
+  await first.locator("button.brief-path").click();
+  const pointed = hub.locator(".brief-file[open] .is-pointed");
+  assert.equal(await pointed.getAttribute("data-new"), "2");
   const asked = page.waitForRequest(/\/api\/open$/);
   await hub.locator(".dock-main", { hasText: "Switch to api" }).click();
   assert.equal(JSON.parse((await asked).postData()).path, "/api");

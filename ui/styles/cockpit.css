@@ -2730,6 +2730,10 @@ button.sheet-row:hover {
   gap: 8px;
 }
 
+.brief-comment > .md-labeled {
+  margin-top: 8px;
+}
+
 .brief-comment.is-reply {
   padding-left: 16px;
   border-left: 2px solid var(--border);

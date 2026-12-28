@@ -185,9 +185,9 @@ export function isLongText(text, { chars, lines } = LONG_TEXT) {
 // `text` an agent wrote, as Markdown under the small `label` that says what it is (a
 // finding's "Proposed fix"): the label is ours and the text is theirs, so they are not joined
 // into one string, which a list or a code block at the text's start would not survive.
-export function labeledMarkdown(label, text, className = "") {
+export function labeledMarkdown(label, text, className = "", options = {}) {
   const part = el("div", "md-labeled");
-  part.append(el("div", "md-label", label), markdownView(text, className));
+  part.append(el("div", "md-label", label), markdownView(text, className, options));
   return part;
 }
 
