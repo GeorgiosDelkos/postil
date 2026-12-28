@@ -533,7 +533,7 @@ const reopen = (id, method, params) => {
     send({ id, result: { configOptions: claudeConfig(sessionId) } });
   else send({ id, result: { configOptions: configOptions(model ?? "m") } });
 
-  // The rest of the replay, after the reply: the last turn, again four times 100 ms apart, so
+  // The rest of the replay, after the reply: the last turn, again four times 350 ms apart, so
   // it outlasts one quiet spell the app waits for. A prompt that came sooner waits for it, so
   // it lands in that turn when the app did not wait the replay out.
   if (method === "session/load" && prompts > 0) {
@@ -543,7 +543,7 @@ const reopen = (id, method, params) => {
         replay(prompts);
         left -= 1;
         if (left === 0) resolve();
-        else setTimeout(next, 100);
+        else setTimeout(next, 350);
       };
       setTimeout(next, 50);
     });

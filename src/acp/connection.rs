@@ -248,8 +248,13 @@ const EFFORT_TIMEOUT: Duration = if cfg!(test) {
 /// How long an agent that reopened a session with `session/load` must have sent no session
 /// update before the session counts as replayed: Antigravity sends some of its replay after
 /// its reply (probed 2026-12-18), and an update that came once a prompt was sent would show
-/// as the new turn's. Arbitrary: replayed updates come back to back.
-const REPLAY_QUIET: Duration = Duration::from_millis(200);
+/// as the new turn's. Arbitrary: replayed updates come back to back. Longer in tests, whose fake
+/// agent sends some 350 ms apart, and later than that on a busy machine.
+const REPLAY_QUIET: Duration = if cfg!(test) {
+    Duration::from_secs(1)
+} else {
+    Duration::from_millis(200)
+};
 
 /// The longest a replay is waited out ([`REPLAY_QUIET`]), so an agent that never stops
 /// sending updates between turns still gets its prompt. Arbitrary.
