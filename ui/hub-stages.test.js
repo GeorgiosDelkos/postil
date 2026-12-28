@@ -36,7 +36,12 @@ import {
   buildWaitsElsewhereCard,
   stopElsewhereActs,
 } from "./hub-stage-cards.js";
-import { buildPrReadiness, buildReviewStage, reviewStageActs } from "./hub-review-stage.js";
+import {
+  buildPrReadiness,
+  buildReviewStage,
+  reviewLightHere,
+  reviewStageActs,
+} from "./hub-review-stage.js";
 import {
   CONFIRM_AFTER_MS,
   markReadyArmKey,
@@ -2455,4 +2460,25 @@ test("a plan still drafted in another repository says it is being drafted", () =
     const waits = buildPlanBridgeStage(gated, {});
     assert.match(waits.nodes[0].textContent, /The plan waits in api/);
   });
+});
+
+test("the Review light says the engineer reviewed it before the last commits, unless it is asked again", () => {
+  const past = { state: "stale", source: "you" };
+  const pull = { kind: "pullRequest", headOid: "b", isDraft: false };
+  const light = (extra, standing = past) =>
+    reviewLightHere({ ...pull, ...extra }, standing)?.detail;
+
+  assert.equal(light({}), "You reviewed it before the last commits");
+  assert.equal(
+    light({}, { state: "stale", source: "here" }),
+    "Reviewed here before the last commits",
+  );
+  assert.equal(light({ reviewAsked: true }), "Someone waits for your review");
+  assert.equal(light({ aiEvaluating: true }), "Whether it needs a review");
+  const brief = { headOid: "b", needsReview: true, reason: "Changes a workflow" };
+  assert.equal(light({ brief }), "Changes a workflow");
+
+  // The Merge stage says the same.
+  const merge = summarizeMergeCodeReview({}, { prHub: pull, standing: past });
+  assert.deepEqual([merge.value, merge.title], ["Review is old", light({})]);
 });
