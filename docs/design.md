@@ -2738,10 +2738,20 @@ engineer turns on one by one.
   updated or closed; a pull request opened, pushed to, marked ready for review, whose review is
   asked of the engineer (urgent: sent at high signal; of a draft, once it is ready),
   conflicting, approved, with changes requested, whose checks failed or recovered, merged or
-  closed; and, raised by Postil rather than a sync, an agent of its pipeline that waits for the engineer or
+  closed, or with comments by others for the engineer to read (below); and, raised by Postil rather than a sync, an agent of its pipeline that waits for the engineer or
   whose stage was stopped as nobody answered (below, "A run that waits for the engineer"). A start
   numbers new ones on from the highest kept, so no id repeats one stored. Each window makes
   its own events from its own syncs, and the last to save is what the next start reads.
+- **Comments.** The feed tells what others write on the engineer's own pull requests, and what
+  follows their own words in a conversation on the lines of another's (`prCommented`,
+  `src/hub/talk.rs`), never what a bot or the engineer wrote. All that a sync finds on one pull
+  request is one entry: the first words of a single comment, else how many there are and from
+  whom. It is sent at the level "Everything" only. Each full fetch asks GitHub, in one more query,
+  about the pull requests that changed since their comments were last read, ten at most, the
+  engineer's own first, then the longest waiting; one not read is asked about at the next. What
+  was said while the repository was not selected, or on a pull request before Postil first saw
+  it, is no news, unless it was opened since the last fetch. Nor is what was said on one that
+  closed before the next fetch: the feed says only that it closed.
 - **The sync** runs on a scheduler thread of its own, at the interval the settings give
   (`autopilot.syncIntervalSecs`, 30 to 3600 s, 600 by default), four repositories at a time in
   a window, counted across the scheduler's syncs, Sync all and the sync a newly added
@@ -3649,9 +3659,9 @@ engineer turns on one by one.
   that runs it. Another window keeps its own events in memory and does not show this one's
   until it starts again, when a read mark saved here holds (a save merges read marks). The events feed is version 2 from then on, and
   version 3 once Postil raises an entry for a call an agent ran without asking (`agentUnasked`,
-  issue #316), and version 4 with a review asked of the engineer (`prReviewAsked`): an older
+  issue #316), and version 4 with a review asked of the engineer (`prReviewAsked`), and version 5 with comments (`prCommented`): an older
   Postil cannot read an event kind it does not know, and would set the
-  whole file aside. A file of version 1 to 3 reads as it is, and an older Postil leaves a file
+  whole file aside. A file of version 1 to 4 reads as it is, and an older Postil leaves a file
   of a newer version alone, showing an empty Activity feed and saving none over it.
 - **A stage's time, and what the engineer is told.** A pipeline's stage is stopped once nothing
   was heard from its agent for 30 minutes, or once it ran for 3 hours (`StageLimits`,

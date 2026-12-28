@@ -29,18 +29,18 @@ const ASKED: &str = "CHANGES_REQUESTED";
 /// engineer's approval counts, what they said of it and whether they are asked to review it, with
 /// what its reviews come to where GitHub gives no decision, and with the issues GitHub links it to.
 /// `ask(host, query)` runs a GraphQL query and gives GitHub's reply, or `None`. Unread, each keeps
-/// what it had in `prev`.
+/// what it had in `prev`. Gives the numbers of those the engineer opened, as far as read.
 pub(super) fn mark_merging(
     items: &mut [HubItem],
     prev: &HashMap<(WorkKind, u64), HubItem>,
     ask: impl FnOnce(&str, &str) -> Option<Value>,
-) {
+) -> HashSet<u64> {
     let mut pulls = items
         .iter_mut()
         .filter(|item| item.kind == WorkKind::PullRequest)
         .peekable();
     let Some(own) = pulls.peek().and_then(|item| RepoId::of_url(&item.url)) else {
-        return;
+        return HashSet::new();
     };
 
     let (host, owner, name) = own.parts();
@@ -86,6 +86,8 @@ pub(super) fn mark_merging(
             .or_else(|| before.map(|before| before.github_links.clone()))
             .unwrap_or_default();
     }
+
+    repository.map_or_else(HashSet::new, opened_by_viewer)
 }
 
 /// The numbers of the pull requests in the merge queue of `repository`, none without one.
@@ -173,6 +175,18 @@ fn mark_own(item: &mut HubItem, before: Option<&HubItem>, repository: Option<&Va
     let approved = own.is_some_and(|own| own["state"].as_str() == Some(APPROVED));
     item.own_review = own.and_then(own_review);
     item.can_approve = !approved && pull["viewerDidAuthor"].as_bool() == Some(false);
+}
+
+/// The numbers of the pull requests of `repository` that the engineer opened.
+fn opened_by_viewer(repository: &Value) -> HashSet<u64> {
+    let pulls = repository["pullRequests"]["nodes"].as_array();
+
+    pulls
+        .into_iter()
+        .flatten()
+        .filter(|pull| pull["viewerDidAuthor"].as_bool() == Some(true))
+        .filter_map(|pull| pull["number"].as_u64())
+        .collect()
 }
 
 /// The approval or request for changes `review` is, or `None` when it was dismissed.

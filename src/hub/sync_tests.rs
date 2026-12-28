@@ -3568,6 +3568,77 @@ fn a_pull_request_gone_from_the_list_is_said_merged_or_closed_as_github_tells() 
     );
 }
 
+/// Pull request 5, the engineer's own, changed at two, with a comment of one o'clock.
+fn commented_on(fake: &Fake) {
+    let changed = one_pr(true).replace("2026-12-01T00:00:00Z", "2026-12-01T02:00:00Z");
+    fake.answer("prs", &changed, "", 0);
+    fake.answer(
+        "graphql",
+        r#"{"data":{"repository":{"p5":{"viewerDidAuthor":true,"comments":{"nodes":[
+            {"createdAt":"2026-12-01T01:00:00Z","body":"Why?","author":{"login":"ann"}}
+        ]},"reviews":{"nodes":[]},"reviewThreads":{"nodes":[]}}}}}"#,
+        "",
+        0,
+    );
+}
+
+/// The comments one fetch finds are one entry in their own words, which the next does not repeat.
+#[test]
+fn comments_on_ones_own_pull_request_are_told_once() {
+    let fake = watching_a_draft("hub-comments");
+    commented_on(&fake);
+    fake.sync(true);
+    assert_eq!(raised(&fake), [HubEventKind::PrCommented]);
+    let feed = lock(&fake.hub.inner).events.all();
+    assert_eq!(feed[0].summary, "@ann commented: \u{201c}Why?\u{201d}");
+
+    let asked = count_calls(&fake, "api graphql");
+    fake.sync(true);
+    assert_eq!(
+        count_calls(&fake, "api graphql"),
+        asked + 1,
+        "not of its comments"
+    );
+    assert_eq!(lock(&fake.hub.inner).events.all().len(), 1);
+}
+
+/// What was said while the repository was not selected is no news, at the next fetch or later.
+#[test]
+fn comments_made_while_a_repository_was_not_selected_are_never_told() {
+    let fake = watching_a_draft("hub-comments-unwatched");
+    lock(&fake.hub.inner)
+        .by_path
+        .get_mut(&fake.repo)
+        .unwrap()
+        .unwatched = true;
+    commented_on(&fake);
+    fake.sync(true);
+    fake.sync(true);
+
+    assert_eq!(lock(&fake.hub.inner).events.all(), []);
+}
+
+/// Another window's fetch that is behind on the comments neither tells them again nor makes this
+/// one read them again.
+#[test]
+fn a_fetch_of_another_window_that_is_behind_does_not_undo_what_was_told() {
+    let fake = watching_a_draft("hub-comments-adopted");
+    let behind = fake.hub.find_item(&fake.repo, WorkKind::PullRequest, 5);
+    commented_on(&fake);
+    fake.sync(true);
+    let told = fake.hub.find_item(&fake.repo, WorkKind::PullRequest, 5);
+
+    autopilot_at_a_minute(&fake, 120);
+    other_window_fetched(&fake, &[behind.unwrap()], 5);
+    let lists = count_calls(&fake, "pr list");
+    fake.sync(false);
+
+    assert_eq!(count_calls(&fake, "pr list"), lists, "taken from the cache");
+    let held = fake.hub.find_item(&fake.repo, WorkKind::PullRequest, 5);
+    assert_eq!(held.unwrap().talk, told.unwrap().talk);
+    assert_eq!(lock(&fake.hub.inner).events.all().len(), 1);
+}
+
 #[test]
 fn how_a_pull_request_ended_is_not_asked_for_a_repository_that_raises_no_events() {
     let fake = watching_a_draft("hub-ended-unselected");

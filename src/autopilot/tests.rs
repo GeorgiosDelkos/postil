@@ -428,6 +428,18 @@ fn a_review_asked_leads_the_notification_and_is_counted_once() {
     assert!(body.starts_with("Your review was asked for"), "{body}");
 }
 
+/// Comments are told in their own words, at the level that tells everything only.
+#[test]
+fn comments_are_told_when_everything_is() {
+    let mut event = sample_event(&sample_pr("me", &[], false), HubEventKind::PrCommented);
+    "@ann commented: \u{201c}Why?\u{201d}".clone_into(&mut event.summary);
+    let told = |level| notification_for(std::slice::from_ref(&event), level);
+
+    assert_eq!(told(NotificationLevel::HighSignal), None);
+    let (_, body) = told(NotificationLevel::All).unwrap();
+    assert!(body.starts_with("@ann commented: \u{201c}Why?"), "{body}");
+}
+
 /// A busy repository's skips fill the history: they go before a launch does, so the
 /// launches made for a pull request still count, here and after a restart.
 #[test]

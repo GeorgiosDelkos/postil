@@ -77,7 +77,7 @@ pub(crate) fn request_summary(request: &crate::run::RunRequest) -> Option<(HubEv
 }
 
 /// `text` on one line, cut to `max` characters with an ellipsis when longer.
-fn shortened(text: &str, max: usize) -> String {
+pub(crate) fn shortened(text: &str, max: usize) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     match line.char_indices().nth(max) {
         Some((cut, _)) => format!("{}…", &line[..cut]),

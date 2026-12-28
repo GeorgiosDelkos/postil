@@ -8,17 +8,19 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::files::{Stored, load_versioned_migrating, lock as lock_file, save_json_relaxed};
+use crate::hub::talk::PullTalk;
 use crate::hub::{HubItem, Priority};
 use crate::lane::WorkKind;
 
 /// Version 2 added the events of a run that waits for the engineer ([`HubEventKind::AgentWaits`],
 /// [`HubEventKind::AgentStopped`]), version 3 that of an agent that ran a gated call unasked
-/// ([`HubEventKind::AgentUnasked`]), and version 4 that of a review asked of the engineer
-/// ([`HubEventKind::PrReviewAsked`]): an older Postil cannot read an event kind it does
+/// ([`HubEventKind::AgentUnasked`]), version 4 that of a review asked of the engineer
+/// ([`HubEventKind::PrReviewAsked`]), and version 5 that of comments
+/// ([`HubEventKind::PrCommented`]): an older Postil cannot read an event kind it does
 /// not know, and would set aside the whole file as unreadable and start a new one, so each
 /// new kind raises the version, and an older Postil then leaves the file alone. A file of
-/// version 1 to 3 has the same shape, with fewer kinds, and reads as it is.
-const EVENTS_VERSION: u32 = 4;
+/// version 1 to 4 has the same shape, with fewer kinds, and reads as it is.
+const EVENTS_VERSION: u32 = 5;
 const MAX_EVENTS: usize = 200;
 
 /// Specific state transition observed for a monitored issue or pull request.
@@ -40,6 +42,9 @@ pub(crate) enum HubEventKind {
     PrChangesRequested,
     PrApproved,
     PrClosedOrMerged,
+    /// Others wrote on the engineer's own pull request, or replied to them on another's
+    /// ([`HubItem::talk`]): one event for all the comments a sync finds.
+    PrCommented,
     /// An agent of a pipeline of the item asks the engineer: a permission request Postil left
     /// to them, or a question; or the pipeline itself waits, for its plan's approval or a
     /// decision. Raised by Postil, not by a sync (`HubManager::raise_for_engineer`).
@@ -81,7 +86,8 @@ impl HubEventKind {
             | Self::PrUpdated
             | Self::PrCiRecovered
             | Self::PrApproved
-            | Self::PrClosedOrMerged => false,
+            | Self::PrClosedOrMerged
+            | Self::PrCommented => false,
         }
     }
 
@@ -101,6 +107,7 @@ impl HubEventKind {
             Self::PrChangesRequested => "Changes requested on PR",
             Self::PrApproved => "PR approved",
             Self::PrClosedOrMerged => "PR closed or merged",
+            Self::PrCommented => "New comments",
             Self::AgentWaits => "An agent waits for your answer",
             Self::AgentStopped => "Stopped: nobody answered its agent",
             Self::AgentUnasked => "An agent ran a gated action without asking",
@@ -281,10 +288,10 @@ pub(crate) fn save_events_file(file: &Path, events: Vec<HubEvent>, removed_repos
     drop(held);
 }
 
-/// The events in `file`: one of version 1 to 3 has the same shape, with fewer kinds.
+/// The events in `file`: one of version 1 to 4 has the same shape, with fewer kinds.
 fn load_events(file: &Path) -> Stored<EventsFile> {
     load_versioned_migrating(file, EVENTS_VERSION, |stored, raw| {
-        matches!(stored, 1..=3)
+        matches!(stored, 1..=4)
             .then(|| serde_json::from_value::<EventsFile>(raw).ok())
             .flatten()
     })
@@ -406,6 +413,24 @@ fn diff_pr_transition(
     if prev.head_oid != next.head_oid && next.head_oid.is_some() {
         out.push(make_event(next, HubEventKind::PrUpdated, now, seq));
     }
+
+    push_commented(prev.talk.as_ref(), next, now, seq, out);
+}
+
+/// Adds the event of what others wrote on `item` since `before` was read, if they did.
+fn push_commented(
+    before: Option<&PullTalk>,
+    item: &HubItem,
+    now: u64,
+    seq: &mut u64,
+    out: &mut Vec<HubEvent>,
+) {
+    let talk = item.talk.as_ref();
+    if let Some(news) = talk.and_then(|talk| talk.news_since(before)) {
+        let mut event = make_event(item, HubEventKind::PrCommented, now, seq);
+        event.summary.clone_from(&news.says);
+        out.push(event);
+    }
 }
 
 /// Per kind, the creation time of the oldest item of a list that `gh` cut at
@@ -497,6 +522,7 @@ pub(crate) fn diff_items(
                 if matches!(settled(item), Some(("failing", _))) {
                     out.push(make_event(item, HubEventKind::PrCiFailed, now, seq));
                 }
+                push_commented(None, item, now, seq, &mut out);
             }
             Some(old) => match item.kind {
                 WorkKind::PullRequest => diff_pr_transition(old, item, now, seq, &mut out),
@@ -613,10 +639,10 @@ pub(crate) mod tests {
     }
 
     /// A feed written before Postil raised events of its own (version 1), or before it raised
-    /// one for an unasked call (version 2) or a review asked (version 3), reads as it was, and is
-    /// saved as version 4, which an older Postil leaves alone.
+    /// one for an unasked call (version 2), a review asked (version 3) or comments (version 4),
+    /// reads as it was, and is saved as version 5, which an older Postil leaves alone.
     #[test]
-    fn an_older_feed_reads_and_is_saved_as_version_4() {
+    fn an_older_feed_reads_and_is_saved_as_version_5() {
         let dir = crate::testing::TempDir::new("hub-events-v1");
         let file = dir.path().join("hub-events.json");
         let mut seq = 0;
@@ -627,7 +653,7 @@ pub(crate) mod tests {
             &mut seq,
         );
         event.read = true;
-        for version in [1, 2, 3] {
+        for version in [1, 2, 3, 4] {
             let older = serde_json::json!({ "version": version, "events": [event] });
             std::fs::write(&file, older.to_string()).unwrap();
 
@@ -645,7 +671,7 @@ pub(crate) mod tests {
 
         let saved: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        assert_eq!(saved["version"], 4);
+        assert_eq!(saved["version"], 5);
         assert_eq!(saved["events"][0]["eventKind"], "agentUnasked");
         assert_eq!(EventStore::load(&file).all(), [unasked, event]);
     }
