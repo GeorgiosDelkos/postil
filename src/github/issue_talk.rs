@@ -111,6 +111,7 @@ fn writers_among(
         run(program, dir, search_path, &args, None)
             .is_ok_and(|said| matches!(said.trim(), "admin" | "write"))
     };
+
     std::thread::scope(|scope| {
         let asked: Vec<_> = people
             .iter()
