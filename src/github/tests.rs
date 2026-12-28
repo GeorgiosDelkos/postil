@@ -1911,7 +1911,9 @@ fn the_reviews_that_stand_are_told_with_who_is_still_awaited() {
         "reviewRequests(first: 100)",
         "reviews(last: 100)",
         "totalCount nodes { replyTo { id }",
-        "itemTypes: [BASE_REF_CHANGED_EVENT]",
+        "BASE_REF_CHANGED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT, BASE_REF_FORCE_PUSHED_EVENT",
+        "... on AutomaticBaseChangeSucceededEvent { createdAt }",
+        "... on BaseRefForcePushedEvent { createdAt }",
         "... on Bot { login }",
     ] {
         assert!(asked.contains(field), "{field} in {asked}");

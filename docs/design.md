@@ -390,16 +390,16 @@ Rules for this app:
 - **One reviewed before opens on what changed since** (owner, 2026-12-28; `ui/pr-since.js`), all
   its changes at a click: from the commit of the engineer's last review, whatever it said, to the
   one shown (`lastRead` of `GET /api/hub/pull/comments`;
-  `GET /api/hub/pull/since?repo=<path>&number=<n>&from=<commit>&head=<commit>`). Replies
-  in conversations, or one comment on a line, are no review of the commits since, though GitHub
-  makes them one. It is never shown as less than it is: after a rebase, a force push or a change
-  of base branch, or when it cannot be read, all changes show with the reason. Once another branch
-  was merged in, the diff between the two commits would hold that branch's work, and not what a
-  wrong merge undid of it: the pull request's own changes then and now are compared, by file, and
-  each that is another shows whole. An approval is said to cover all changes. A line takes a
-  comment only where all changes hold it, a tick Viewed is of the file with all its changes, and a
-  place that is not among those since leads to all of them. All changes show when it is not known
-  within three seconds, and stay.
+  `GET /api/hub/pull/since?repo=<path>&number=<n>&from=<commit>&head=<commit>`). Replies in
+  conversations, or one comment on a line, are no review of the commits since, though GitHub makes
+  them one. It is never shown as less than it is: after a rebase, a force push or another or a
+  rewritten base branch, or when it cannot be read, all changes show with the reason. Once another
+  branch was merged in, the diff between the two commits would hold that branch's work, and not
+  what a wrong merge undid of it: the pull request's own changes then and now are compared, by
+  file, and each that is another shows whole. An approval is said to cover all changes. A line
+  takes a comment only where all changes hold it, a tick Viewed is of the file with all its
+  changes, and a place that is not among those since leads to all of them. All changes show when
+  it is not known within three seconds, and stay.
 - **The checks that need nothing are one row** ("12 passed, 2 skipped"), from four on, which a
   click opens: what failed, waits or runs, and what the pull request is about, come before them.
 - **A failed check says why on the page** (`ui/check-log.js`): Show log reads the log of its

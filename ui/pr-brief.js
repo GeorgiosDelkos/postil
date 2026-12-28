@@ -139,8 +139,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     const read = {
       pull: pullOf(item),
       files: null,
-      // Those drawn: `files`, or what came since the engineer's review; `isLate` when all of them
-      // were shown before that was known, and stay.
+      // Those drawn: `files`, or what came since the engineer's review; `isLate` once all of them
+      // were shown, which then stay whatever is still read, unless the others are picked.
       shown: null,
       isLate: false,
       cut: 0,
@@ -412,6 +412,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     }
 
     read.shown = isSince ? news.files : read.files;
+    if (!isReading && !isSince) read.isLate = true;
     // Of files whose lines came since, some may be left out; those of a merge are all here.
     const { cut } = isSince ? since.read : read;
     const section = el("section", "brief-changes");
@@ -452,7 +453,12 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
       }
     } else {
       const { pull, shown: files } = read;
-      const says = isSince ? "Nothing it changes is different since your review" : null;
+      // By file, a change that only moved within one is not told from the same change.
+      const says = !isSince
+        ? null
+        : since.read.hasMerge
+          ? "No file has other changes than at your review"
+          : "Nothing it changes is different since your review";
       const at = { lookAt, place, onViewed: showCount, says };
       section.append(...fileRows(item, { pull, files, cut }, at));
       if (isSince && since.read.hasMerge) section.append(mergeRow(news.takenBack));
@@ -487,7 +493,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
       const why = read.replaced
         ? "The commits you reviewed were replaced by a rebase or a force push."
         : read.baseChanged
-          ? "It goes to another base branch since your review."
+          ? "Its base branch was changed or rewritten since your review."
           : read.error
             ? `GitHub could not be read: ${read.error}.`
             : "Another branch was merged in since your review, and it is too long to compare here.";

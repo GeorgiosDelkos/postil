@@ -16786,13 +16786,19 @@ test("a pull request reviewed before shows what changed since, and all its chang
   since = null;
   await isNow("e".repeat(40), "gh is offline");
   assert.deepEqual(await paths(), ["greet.txt", "old.txt"]);
+  // Asked again they stay meanwhile, and once it is known, with the choice.
+  since = { replaced: false, hasMerge: false, diff: came, cut: 0 };
+  await changes.getByRole("button", { name: "Try again" }).click();
+  await side("All changes").waitFor();
+  assert.equal(await side("All changes").getAttribute("aria-checked"), "true");
+  assert.deepEqual(await paths(), ["greet.txt", "old.txt"]);
   lastRead = { ...lastRead, baseChanged: true };
-  await isNow("f".repeat(40), "It goes to another base branch since your review");
+  await isNow("f".repeat(40), "Its base branch was changed or rewritten");
   assert.deepEqual(await paths(), ["greet.txt", "old.txt"]);
 
   // While GitHub is slow to tell, all changes show; once it did, they stay, with the choice.
   lastRead = { commit: first, at: ago };
-  since = { replaced: false, hasMerge: false, diff: came, cut: 0 };
+  await isNow("8".repeat(40), "You reviewed aaaaaaa");
   let release;
   held = new Promise((resolve) => {
     release = resolve;

@@ -377,8 +377,9 @@ pub(crate) struct LastRead {
     /// The commit they reviewed; `None` when a force push took it away.
     pub(crate) commit: Option<String>,
     pub(crate) at: String,
-    /// Whether the pull request went to another base branch after it, which changes what it holds
-    /// without a commit.
+    /// Whether the pull request went to another base branch after it, by hand or as GitHub does
+    /// when the branch is merged and deleted, or that branch was force-pushed: either changes what
+    /// the pull request holds without a commit of its own.
     #[serde(rename = "baseChanged")]
     pub(crate) base_changed: bool,
 }
@@ -1547,8 +1548,11 @@ fn fetch_standing(
              authorCanPushToRepository author {{ login }} commit {{ oid }} }} }} \
              reviews(last: 100) {{ nodes {{ viewerDidAuthor state submittedAt body commit {{ oid }} \
              comments(first: 1) {{ totalCount nodes {{ replyTo {{ id }} }} }} }} }} \
-             timelineItems(last: 1, itemTypes: [BASE_REF_CHANGED_EVENT]) {{ nodes {{ \
-             ... on BaseRefChangedEvent {{ createdAt }} }} }} \
+             timelineItems(last: 1, itemTypes: [BASE_REF_CHANGED_EVENT, \
+             AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT, BASE_REF_FORCE_PUSHED_EVENT]) {{ nodes {{ \
+             ... on BaseRefChangedEvent {{ createdAt }} \
+             ... on AutomaticBaseChangeSucceededEvent {{ createdAt }} \
+             ... on BaseRefForcePushedEvent {{ createdAt }} }} }} \
              reviewRequests(first: 100) {{ nodes {{ requestedReviewer {{ \
              ... on User {{ login }} ... on Bot {{ login }} ... on Mannequin {{ login }} \
              }} }} }} }} }} }}",
