@@ -901,10 +901,32 @@ test("a pull request GitHub holds is not said to be ready to merge", () => {
   );
   const cleared = stagesOf({ headOid: "b", reviewDecision: "APPROVED" }, found).review_ci;
   assert.equal(cleared.next, "merge", "someone approved the new commits");
+  assert.equal(cleared.reviewed, true);
+  // What a review not posted yet found keeps the question open, whoever approved.
+  const unposted = {
+    prReviewSubmitted: null,
+    findings: [{ id: "F1", file: "a.rs", line: 1, message: "Off by one" }],
+  };
+  const open = stagesOf({ headOid: "a", reviewDecision: "APPROVED" }, unposted).review_ci;
+  assert.deepEqual([open.review.state, open.reviewed], ["open", false]);
   assert.equal(stagesOf({ headOid: "b", settling: true }).review_ci.review.state, "done");
 
   const rebased = stagesOf({ headOid: "a", mergeMethod: "rebase" }).merge;
   assert.equal(rebased.subline, "Rebased onto the base branch");
+});
+
+test("the Merge stage of a draft asks for its checks only while they are not through", () => {
+  const says = (checks) => {
+    const linkedPrItem = { kind: "pullRequest", number: 7, isDraft: true, checks };
+    const { stages } = buildItemTimeline(issueItem({ linkedPrItem }));
+
+    return stages.find((stage) => stage.id === "merge").headline;
+  };
+  const check = { name: "test", status: "COMPLETED", conclusion: "SUCCESS" };
+
+  assert.equal(says([]), "Mark Ready & pass CI before merging");
+  assert.equal(says([check]), "Mark it ready before merging");
+  assert.equal(says([{ ...check, conclusion: "FAILURE" }]), "Mark Ready & pass CI before merging");
 });
 
 test("the Review stage says what it waits for, and never Mark ready over an open review", () => {

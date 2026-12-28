@@ -30,8 +30,8 @@ test("a description is folded for what it shows, not for what it folds itself", 
 
 test("the brief's head says what is known, why it is not, and ends with a review", () => {
   const pull = { kind: "pullRequest", headOid: "abc" };
-  const titles = (extra, reviewed) => {
-    const { title, why } = verdictOf({ ...pull, ...extra }, reviewed);
+  const titles = (extra, reviewed, isContested) => {
+    const { title, why } = verdictOf({ ...pull, ...extra }, reviewed, isContested);
 
     return [title, why];
   };
@@ -41,6 +41,7 @@ test("the brief's head says what is known, why it is not, and ends with a review
   assert.deepEqual(titles({ aiEvalError: "no agent" }), ["Not evaluated", "no agent"]);
   const trivial = { ...brief, needsReview: false, reason: "One word" };
   assert.deepEqual(titles({ brief: trivial }), ["Trivial, no review needed", "One word"]);
+  assert.deepEqual(titles({ brief: trivial }, false, true), ["Trivial", "One word"]);
   assert.deepEqual(titles({ brief: trivial, reviewAsked: true }), [
     "Trivial",
     "Your review is asked for, One word",

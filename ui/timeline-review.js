@@ -395,7 +395,10 @@ export function buildReviewAndCiStage({
     // Whether a review of the work as it is now ended the question of whether it needs one. What
     // one found, and nobody dealt with, keeps it open whoever else approved.
     reviewed: Boolean(
-      hasPr && prOpen && !isAsked && (standing.state === "done" || (isReviewed && next !== "fix")),
+      hasPr &&
+      prOpen &&
+      !isAsked &&
+      (standing.state === "done" || (isReviewed && standing.state !== "open" && next !== "fix")),
     ),
     prState: !hasPr ? null : prMerged ? "merged" : prClosed ? "closed" : "open",
     headline,
@@ -609,7 +612,10 @@ export function buildMergeStage({
     headline = prGone ? closedWords(prItem) : "Closed without merging";
   } else if (hasPr && prDraft) {
     state = "upcoming";
-    headline = "Mark Ready & pass CI before merging";
+    headline =
+      checksRanOn(prItem) && !inTheWay
+        ? "Mark it ready before merging"
+        : "Mark Ready & pass CI before merging";
   } else if (hasPr && prOpen && isHeld) {
     headline = hold.says;
   } else if (hasPr && prOpen && reviewCiNext !== "merge" && inTheWay) {

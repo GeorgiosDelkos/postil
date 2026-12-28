@@ -115,8 +115,12 @@ export function stagePages({
   function briefOfPull(prItem, selected) {
     if (prItem?.kind !== "pullRequest") return { head: [], rest: [] };
 
+    const { reviewed, review, next } = reviewStageOf(selected) ?? {};
+
     return briefParts(prItem, {
-      reviewed: Boolean(reviewStageOf(selected)?.reviewed),
+      reviewed: Boolean(reviewed),
+      // One that found something before the last commits asks for another by `next` alone.
+      isContested: review?.state === "open" || ["review", "fix"].includes(next),
       isBusy: isPipelineActive(prItem.pipeline),
       within: selected.hubItem,
       // Of a repository that is not open, only the pipeline the Hub names is known.
