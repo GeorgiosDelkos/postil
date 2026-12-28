@@ -3568,6 +3568,35 @@ fn a_pull_request_gone_from_the_list_is_said_merged_or_closed_as_github_tells() 
     );
 }
 
+/// The comments one fetch finds are one entry in their own words, which the next does not repeat.
+#[test]
+fn comments_on_ones_own_pull_request_are_told_once() {
+    let fake = watching_a_draft("hub-comments");
+    let changed = one_pr(true).replace("2026-12-01T00:00:00Z", "2026-12-01T02:00:00Z");
+    fake.answer("prs", &changed, "", 0);
+    fake.answer(
+        "graphql",
+        r#"{"data":{"repository":{"p5":{"viewerDidAuthor":true,"comments":{"nodes":[
+            {"createdAt":"2026-12-01T01:00:00Z","body":"Why?","author":{"login":"ann"}}
+        ]}}}}}"#,
+        "",
+        0,
+    );
+    fake.sync(true);
+    assert_eq!(raised(&fake), [HubEventKind::PrCommented]);
+    let feed = lock(&fake.hub.inner).events.all();
+    assert_eq!(feed[0].summary, "@ann commented: \u{201c}Why?\u{201d}");
+
+    let asked = count_calls(&fake, "api graphql");
+    fake.sync(true);
+    assert_eq!(
+        count_calls(&fake, "api graphql"),
+        asked + 1,
+        "not of its comments"
+    );
+    assert_eq!(lock(&fake.hub.inner).events.all().len(), 1);
+}
+
 #[test]
 fn how_a_pull_request_ended_is_not_asked_for_a_repository_that_raises_no_events() {
     let fake = watching_a_draft("hub-ended-unselected");

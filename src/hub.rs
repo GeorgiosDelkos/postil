@@ -11,6 +11,7 @@ mod follow;
 mod links;
 mod merging;
 mod pipelines;
+mod talk;
 mod triage;
 
 use std::collections::{HashMap, HashSet};
@@ -182,6 +183,10 @@ pub(crate) struct HubItem {
     /// a request found then may be an old one, and is no news ([`events::diff_items`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) review_asked: Option<bool>,
+    /// What was read of the comments on it, and what of them is news to the engineer
+    /// ([`talk::mark_talk`]). `None` until a full fetch marked it, and for an issue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) talk: Option<talk::PullTalk>,
     /// GitHub's decision, or, where no review is required and it gives none, what the reviews of
     /// those who can write to the repository come to ([`merging::mark_merging`]).
     #[serde(default)]
@@ -3517,7 +3522,7 @@ impl HubManager {
         let ask = |host: &str, query: &str| {
             github::graphql(&gh, repo.root(), &search_path, host, query).ok()
         };
-        // How one gone ended is only for its event, which some repositories raise none of now.
+        // How one gone ended, and what was said on one, is only for its event, which some repositories raise none of now.
         let ask_ends = |host: &str, query: &str| watched.then(|| ask(host, query)).flatten();
         if let Some((held, full_refresh_secs)) = adoptable
             && let Some(mut adopted) = adopt_cache(&repo, held, full_refresh_secs)
@@ -3568,6 +3573,7 @@ impl HubManager {
 
         self.mark_blocked((&gh, &search_path), &repo, &mut items, &prev_by_key);
         merging::mark_merging(&mut items, &prev_by_key, ask);
+        talk::mark_talk(&mut items, &prev_by_key, ask_ends);
         let ended = ended::settle_gone(&prev_by_key, &mut items, &cut, ask_ends);
 
         // Cap recalls per sync (not only on cold sync) so large repos spread hippius-mem lookups
