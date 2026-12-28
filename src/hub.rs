@@ -674,6 +674,13 @@ impl SyncPace {
 /// creation. Past it, an issue a fetch leaves out is taken as gone (closed since, say).
 const CREATED_GRACE_SECS: u64 = 5 * 60;
 
+/// The most items one sync recalls team memories for.
+const MAX_SYNC_RECALLS: usize = 15;
+
+/// The most pull requests closed here kept to ask for the last words on, while GitHub cannot be
+/// asked.
+const MAX_ENDED_HERE: usize = 20;
+
 /// Why nothing that asks GitHub works without its CLI.
 const GH_MISSING: &str = "GitHub CLI (`gh`) is not installed on PATH";
 
@@ -697,7 +704,7 @@ fn adopt_cache(repo: &Repo, held: Option<u64>, full_refresh_secs: u64) -> Option
         items: cache.items,
         cut: cache.list_cut,
         etag: cache.events_etag,
-        ended: HashMap::new(),
+        ended: ended::Ends::default(),
         adopted: Some((started, landed)),
     })
 }
@@ -787,6 +794,9 @@ struct RepoSyncState {
     /// Issues or PRs closed/merged here, with when: stripped from an in-flight full fetch until
     /// GitHub omits them or [`CREATED_GRACE_SECS`] passes ([`prune_closed`]).
     pending_closed: Vec<(WorkKind, u64, u64)>,
+    /// The pull requests closed or merged here whose last comments no fetch asked for yet, as
+    /// they were, the last closed last ([`ended::settle_gone`]).
+    ended_here: Vec<HubItem>,
     /// Pull requests marked ready here, by number, with when: drawn ready in a full fetch that
     /// still lists them as drafts, until one lists them ready or [`CREATED_GRACE_SECS`]
     /// passes ([`keep_ready`]).
@@ -928,10 +938,25 @@ impl RepoSyncState {
         self.pending_created.push((item, now_secs()));
     }
 
+    /// A copy of its items, each by its kind and number.
+    fn items_by_key(&self) -> HashMap<(WorkKind, u64), HubItem> {
+        self.items
+            .iter()
+            .map(|item| ((item.kind, item.number), item.clone()))
+            .collect()
+    }
+
     /// Drops item `number`, just closed or merged here, and keeps it out of the full fetches
     /// that still list it ([`prune_closed`]).
     fn record_closed(&mut self, kind: WorkKind, number: u64) {
-        self.items.retain(|held| !held.is(kind, number));
+        let gone = self.items.extract_if(.., |held| held.is(kind, number));
+        if kind == WorkKind::PullRequest {
+            self.ended_here.extend(gone);
+            let over = self.ended_here.len().saturating_sub(MAX_ENDED_HERE);
+            self.ended_here.drain(..over);
+        } else {
+            drop(gone.collect::<Vec<_>>());
+        }
         self.pending_created
             .retain(|(created, _)| !created.is(kind, number));
         self.pending_closed
@@ -3391,6 +3416,9 @@ impl HubManager {
 
                     state.has_synced_once = true;
                     state.landed(ts);
+                    // Told now, or no news as nothing else is.
+                    let told = |item: &HubItem| !had_synced || ended.tells_of(item.number);
+                    state.ended_here.retain(|item| !told(item));
 
                     // Another window's full fetch, taken from the cache, is of when it was
                     // made; the cache holds it already, and is not written again.
@@ -3413,7 +3441,7 @@ impl HubManager {
                             ts,
                             &mut inner.event_seq,
                         );
-                        ended::say_ends(&mut synced.events, &ended);
+                        ended.say(&mut synced.events, ts, &mut inner.event_seq);
                         if !synced.events.is_empty() {
                             inner.events.push_many(synced.events.clone());
                             synced.events_to_save = inner.events.snapshot();
@@ -3489,15 +3517,13 @@ impl HubManager {
         use_memory: bool,
         force: bool,
     ) -> std::result::Result<SyncFetch, String> {
-        const MAX_SYNC_RECALLS: usize = 15;
-
         let repo = self.open_repo(path).map_err(|e| error_chain(&e))?;
         let search_path = self.agents.wait();
         let Some(gh) = agents::find_program("gh", &search_path) else {
             return Err(GH_MISSING.to_owned());
         };
 
-        let (prev_by_key, prev_etag, shortcut, adoptable, known_at) = {
+        let ((prev_by_key, ended_here), prev_etag, shortcut, adoptable, known_at) = {
             let mut inner = lock(&self.inner);
             let selected = inner.repos.iter().any(|r| r.path == path && r.selected);
             let full_refresh_secs = inner.full_refresh_secs();
@@ -3507,13 +3533,6 @@ impl HubManager {
 
             let wanted = std::mem::take(&mut state.full_fetch_wanted);
             state.full_fetch_taken = wanted;
-            let prev_map = state
-                .items
-                .iter()
-                .map(|i| ((i.kind, i.number), i.clone()))
-                .collect::<HashMap<(WorkKind, u64), HubItem>>();
-
-            let etag = state.events_etag.clone();
             let now = now_secs();
             let shortcut = !wanted
                 && state.has_synced_once
@@ -3524,7 +3543,14 @@ impl HubManager {
             let asked = force || wanted || state.is_following(now);
             let adoptable = (!asked).then_some((state.heads_read_at, full_refresh_secs));
             let known_at = state.known_at(selected);
-            (prev_map, etag, shortcut, adoptable, known_at)
+            let before = (state.items_by_key(), state.ended_here.clone());
+            (
+                before,
+                state.events_etag.clone(),
+                shortcut,
+                adoptable,
+                known_at,
+            )
         };
 
         let ask = |host: &str, query: &str| {
@@ -3535,7 +3561,7 @@ impl HubManager {
         if let Some((held, full_refresh_secs)) = adoptable
             && let Some(mut adopted) = adopt_cache(&repo, held, full_refresh_secs)
         {
-            ended::settle_adopted(&prev_by_key, &mut adopted, ask_ends);
+            ended::settle_adopted((&prev_by_key, &ended_here), &mut adopted, ask_ends);
 
             return Ok(adopted);
         }
@@ -3582,7 +3608,7 @@ impl HubManager {
         self.mark_blocked((&gh, &search_path), &repo, &mut items, &prev_by_key);
         let own = merging::mark_merging(&mut items, &prev_by_key, ask);
         talk::mark_talk(&mut items, &prev_by_key, known_at, &own, ask);
-        let ended = ended::settle_gone(&prev_by_key, &mut items, &cut, ask_ends);
+        let ended = ended::settle_gone((&prev_by_key, &ended_here), &mut items, &cut, ask_ends);
 
         // Cap recalls per sync (not only on cold sync) so large repos spread hippius-mem lookups
         // across cycles instead of spawning 100+ CLI subprocesses on the second sync.

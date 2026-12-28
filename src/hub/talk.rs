@@ -131,18 +131,12 @@ pub(super) fn mark_talk(
     });
     changed.truncate(MAX_ASKED);
     let (host, owner, name) = repo.parts();
-    let said = "viewerDidAuthor isMinimized body author { __typename login }";
     let mut query = format!("query {{ repository(owner: \"{owner}\", name: \"{name}\") {{");
     for item in &changed {
         let number = item.number;
         query.push_str(&format!(
-            " p{number}: pullRequest(number: {number}) {{ viewerDidAuthor \
-             comments(last: {MAX_COMMENTS}) {{ nodes {{ createdAt {said} }} }} \
-             reviews(last: {MAX_REVIEWS}) {{ nodes {{ submittedAt state \
-             authorCanPushToRepository {said} }} }} \
-             reviewThreads(last: {MAX_THREADS}) {{ nodes {{ \
-             comments(last: {MAX_COMMENTS}) {{ nodes {{ createdAt \
-             pullRequestReview {{ submittedAt }} {said} }} }} }} }} }}"
+            " p{number}: pullRequest(number: {number}) {{ {} }}",
+            asked_words()
         ));
     }
     query.push_str(" } }");
@@ -156,6 +150,41 @@ pub(super) fn mark_talk(
             talk.read(pull, &item.updated_at, item.review_decision.as_deref());
         }
     }
+}
+
+/// What a query asks of a pull request to know what was written on it ([`PullTalk::read`]).
+fn asked_words() -> String {
+    let said = "viewerDidAuthor isMinimized body author { __typename login }";
+
+    format!(
+        "viewerDidAuthor \
+         comments(last: {MAX_COMMENTS}) {{ nodes {{ createdAt {said} }} }} \
+         reviews(last: {MAX_REVIEWS}) {{ nodes {{ submittedAt state \
+         authorCanPushToRepository {said} }} }} \
+         reviewThreads(last: {MAX_THREADS}) {{ nodes {{ \
+         comments(last: {MAX_COMMENTS}) {{ nodes {{ createdAt \
+         pullRequestReview {{ submittedAt }} {said} }} }} }} }}"
+    )
+}
+
+/// What a query asks of the `at`th of the pull requests that ended, to know the last words on it
+/// too ([`last_words`]): as many as are asked about at once while they are open.
+pub(super) fn asked_last_words(at: usize) -> String {
+    if at < MAX_ASKED {
+        asked_words()
+    } else {
+        String::new()
+    }
+}
+
+/// What the feed says of the comments on `item`, which ended, since they were last read: it is in
+/// no list any more, so no later fetch tells of them. `pull` is what GitHub gave of it.
+pub(super) fn last_words(item: &HubItem, pull: &Value) -> Option<String> {
+    let known = item.talk.as_ref().filter(|_| is_whole(pull))?;
+    let mut talk = known.clone();
+    talk.read(pull, &item.updated_at, None);
+
+    talk.news_since(Some(known)).map(|news| news.says.clone())
 }
 
 /// Whether GitHub gave all that was asked of `pull`: in a reply with an error, a part is null.

@@ -14,10 +14,10 @@ use super::{
 };
 use crate::analysis;
 use crate::files::{Stored, load_versioned, save_json_relaxed};
+use crate::hub::ended::Ends;
 use crate::lane::WorkKind;
 use crate::memory::HubMemoryHit;
 use crate::repo::Repo;
-use crate::thread::PullState;
 
 pub(super) enum SyncFetch {
     Stale,
@@ -27,9 +27,8 @@ pub(super) enum SyncFetch {
         /// Where GitHub's lists were cut, as it gave them.
         cut: events::ListCut,
         etag: Option<String>,
-        /// How the pull requests gone from GitHub's open list ended, by number
-        /// ([`super::ended::settle_gone`]).
-        ended: HashMap<u64, PullState>,
+        /// How the pull requests gone from GitHub's open list ended.
+        ended: Ends,
         /// When the full fetch started and landed, when it is another window's taken from the
         /// cache (`adopt_cache`) rather than made now.
         adopted: Option<(u64, u64)>,
