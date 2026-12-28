@@ -11253,13 +11253,25 @@ test("an issue's page reads its conversation down, the newest comments first sho
     lines(2),
   );
 
-  await talk.getByRole("button", { name: "Show all 7" }).click();
+  // One written meanwhile, by an account since deleted, comes below those being read.
+  const newest = { ...comments[6], id: "c8", author: "", body: "Comment **8**" };
+  comments.push({ ...newest, createdAt: new Date().toISOString() });
+  await talk.getByRole("button", { name: "Read the conversation again" }).click();
+  await talk.getByText("@ghost").waitFor();
+  assert.deepEqual(
+    (await said()).map((text) => text.trim()),
+    lines(2),
+  );
+
+  await talk.getByRole("button", { name: "Show all 8" }).click();
   await talk.getByText("Comment 1").waitFor();
   assert.deepEqual(
     (await said()).map((text) => text.trim()),
     lines(0),
   );
-  assert.equal(await talk.getByRole("button", { name: "Show all 7" }).count(), 0);
+  assert.equal(await talk.getByRole("button", { name: "Show all 8" }).count(), 0);
+  const isOnFirst = () => document.querySelector(".brief-thread")?.contains(document.activeElement);
+  assert.equal(await page.evaluate(isOnFirst), true, "the keyboard goes on from the first");
 });
 
 test("a long branch is cut before the project name in the rail's pill", async (t) => {

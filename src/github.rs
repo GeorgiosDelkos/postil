@@ -1782,8 +1782,8 @@ fn parse_conversation_pr_comments(val: &Value) -> Vec<GhPrComment> {
 }
 
 /// The comments (or reviews) of `items`, as `gh pr view` lists them, that say something and were
-/// not hidden on GitHub (spam, or out of date): one without an id is given `<prefix>-<index>`, its time is read from `date_key`, and its address
-/// from `url_key`, for those that have one.
+/// not hidden on GitHub (spam, or out of date): one without an id is given `<prefix>-<index>`, its
+/// time is read from `date_key`, and its address from `url_key`, for those that have one.
 fn conversation_comments(
     items: Option<&Value>,
     prefix: &str,
