@@ -305,13 +305,15 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     const place = placeIn(read.pull);
     const drawnFor = JSON.stringify([Boolean(read.files), read.error, lookAt, place.asked.size]);
     if (read.section && read.drawnFor === drawnFor) {
-      // Lines whose colours came while another item was open have none yet.
+      const drawn = read.section;
+      // Lines whose colours came while another item was open have none yet. By then a push may
+      // have put the section of other changes in its place.
       requestAnimationFrame(() => {
         showSaid(item);
-        void highlightDiffContainer(read.section);
+        void highlightDiffContainer(drawn);
       });
 
-      return read.section;
+      return drawn;
     }
 
     // Pushed to while it is read, what was open stays open, and the page keeps its height until
