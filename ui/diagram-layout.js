@@ -41,7 +41,8 @@ const LABEL_GAP = 4;
 // `isWide` says that the pane is: what is shown larger differs, and a flow winds in rows there
 // (`layoutRows`).
 // Returns `{ width, height, arrangement, nodes, groups, edges, byId }`: `arrangement` the way
-// chosen, "down", "across" or "rows"; `nodes` the cards and `groups` the boundaries with children, each `{ id, node, x, y, width, height }` with (x, y) its top left;
+// chosen, "down", "across" or "rows"; `nodes` the cards and `groups` the boundaries with
+// children, each `{ id, node, x, y, width, height }` with (x, y) its top left;
 // `edges` each `{ edge, points, axis, labelPos }`, `axis` how an edge dagre did not route bends
 // (diagram.js, `curveOf`) or null, and `labelPos` where the edge's label goes, or null for its
 // middle; `byId` every node and group by id.
