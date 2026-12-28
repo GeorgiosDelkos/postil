@@ -1,5 +1,7 @@
 // Pure SVG construction primitives for the codebase architecture map (`ui/diagram-view.js`).
 
+import { curveOf } from "./diagram.js";
+
 const SVG = "http://www.w3.org/2000/svg";
 
 export function svgEl(tag, className, attributes = {}) {
@@ -16,50 +18,69 @@ export function svgText(className, x, y, text) {
   return node;
 }
 
-export function arrowMarkers() {
+// What the parts of a diagram draw with, by the kind of a node: the arrow that ends an edge, the
+// halo round an orb, and the light on a card from above. map.css gives each its kind's ink.
+export function mapDefs() {
   const defs = svgEl("defs");
-  const variants = [
-    ["map-arrow", "map-arrow"],
-    ["map-arrow-accent", "map-arrow map-arrow-accent"],
-    ["map-arrow-map", "map-arrow map-arrow-map"],
-  ];
-  for (const [id, cls] of variants) {
-    const marker = svgEl("marker", "", {
-      id,
+  for (const kind of ["component", "store", "external", "boundary", "touched"]) {
+    const arrow = svgEl("marker", `map-arrow kind-${kind}`, {
+      id: `map-arrow-${kind}`,
       viewBox: "0 0 10 10",
       refX: "8",
       refY: "5",
-      markerWidth: "7",
-      markerHeight: "7",
+      markerWidth: "9",
+      markerHeight: "9",
+      markerUnits: "userSpaceOnUse",
       orient: "auto-start-reverse",
     });
-    marker.append(svgEl("path", cls, { d: "M 1.5 1.8 L 8.5 5 L 1.5 8.2 L 3.4 5 z" }));
-    defs.append(marker);
+    arrow.append(svgEl("path", "", { d: "M 1 1.4 L 9 5 L 1 8.6 L 3 5 z" }));
+
+    const halo = svgEl("radialGradient", `map-halo kind-${kind}`, { id: `map-halo-${kind}` });
+    halo.append(
+      svgEl("stop", "map-halo-core", { offset: "0.3" }),
+      svgEl("stop", "map-halo-mid", { offset: "0.6" }),
+      svgEl("stop", "map-halo-edge", { offset: "1" }),
+    );
+
+    const light = { id: `map-sheen-${kind}`, x1: "0", y1: "0", x2: "0.35", y2: "1" };
+    const sheen = svgEl("linearGradient", `map-sheen kind-${kind}`, light);
+    sheen.append(
+      svgEl("stop", "map-sheen-top", { offset: "0" }),
+      svgEl("stop", "map-sheen-end", { offset: "1" }),
+    );
+    defs.append(arrow, halo, sheen);
   }
 
   return defs;
 }
 
-// Smooths multi-point dagre routes with quadratic curves through segment midpoints, and
-// curves two-point cross-boundary edges gently along their dominant axis so they read softly.
-export function edgePath(points) {
-  if (points.length === 2) {
-    const [a, b] = points;
-    const dx = b.x - a.x;
-    const dy = b.y - a.y;
-    if (Math.abs(dy) >= Math.abs(dx)) {
-      const bend = Math.min(Math.abs(dy) * 0.45, 72) * (dy >= 0 ? 1 : -1);
+// The colours of an edge between two kinds: the ink of the kind it leaves, turning into the ink of
+// the one it enters, from `a` to `b`.
+export function edgeInk(id, [fromKind, toKind], a, b) {
+  const ink = svgEl("linearGradient", "map-edge-ink", {
+    id,
+    gradientUnits: "userSpaceOnUse",
+    x1: a.x,
+    y1: a.y,
+    x2: b.x,
+    y2: b.y,
+  });
+  ink.append(
+    svgEl("stop", `kind-${fromKind}`, { offset: "0.15" }),
+    svgEl("stop", `kind-${toKind}`, { offset: "0.85" }),
+  );
 
-      return `M${a.x} ${a.y} C${a.x} ${a.y + bend} ${b.x} ${b.y - bend} ${b.x} ${b.y}`;
-    }
+  return ink;
+}
 
-    const bend = Math.min(Math.abs(dx) * 0.45, 72) * (dx >= 0 ? 1 : -1);
+// The path of an edge through `points`: the curve of one across boundaries, which has the `axis` it
+// bends along (diagram.js, `curveOf`), and dagre's route smoothed with quadratic curves through
+// the middles of its segments.
+export function edgePath(points, axis) {
+  if (axis) {
+    const [a, c, d, b] = curveOf(points, axis);
 
-    return `M${a.x} ${a.y} C${a.x + bend} ${a.y} ${b.x - bend} ${b.y} ${b.x} ${b.y}`;
-  }
-
-  if (points.length < 2) {
-    return points.map((point, index) => `${index ? "L" : "M"}${point.x} ${point.y}`).join(" ");
+    return `M${a.x} ${a.y} C${c.x} ${c.y} ${d.x} ${d.y} ${b.x} ${b.y}`;
   }
 
   const parts = [`M${points[0].x} ${points[0].y}`];
@@ -77,9 +98,11 @@ export function edgePath(points) {
   return parts.join(" ");
 }
 
-// Minimal 12x12 stroke micro-icon for a node's kind, centred at (x, y).
+// The 12x12 stroke icon of a node's kind, drawn at 14 px with its top left at (x, y).
 export function kindIcon(kind, x, y) {
-  const g = svgEl("g", "map-node-icon", { transform: `translate(${x} ${y})` });
+  const g = svgEl("g", "map-node-icon", {
+    transform: `translate(${x} ${y}) scale(${14 / 12})`,
+  });
   if (kind === "store") {
     g.append(
       svgEl("ellipse", "", { cx: 6, cy: 3, rx: 4.5, ry: 1.8 }),

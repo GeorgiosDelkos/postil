@@ -9572,7 +9572,7 @@ test("a window too narrow for the map and the code shows one at a time", async (
   assert.ok(await page.locator("#code").isVisible(), "Cmd-Shift-M switches to the code");
   await page.evaluate(() => window.postil.menu("map"));
 
-  // The node's dialog leaves the map where it is, and a click on the node goes to its code.
+  // The node's dialog leaves the map where it is, and so does a click, which opens a card over it.
   await node(page, "Parser").press("Enter");
   const dialog = page.locator("#node-dialog");
   await dialog.waitFor();
@@ -9580,6 +9580,25 @@ test("a window too narrow for the map and the code shows one at a time", async (
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
   await node(page, "Parser").click();
+  const peek = page.locator(".map-peek");
+  await peek.locator("b", { hasText: /^Parser$/ }).waitFor();
+  assert.ok(await page.locator("#map").isVisible(), "a click keeps the map");
+
+  // The card goes along a connection, and a click beside it, or Escape, closes it.
+  await peek.locator(".map-peek-link", { hasText: "Cache" }).click();
+  await peek.locator("b", { hasText: /^Cache$/ }).waitFor();
+  await page.waitForFunction(() => document.activeElement?.dataset?.nodeId === "D1.2");
+  await page.keyboard.press("Escape");
+  await peek.waitFor({ state: "detached" });
+  assert.ok(await page.locator("#map").isVisible(), "Escape closed the card alone");
+  await node(page, "Parser").click();
+  await peek.waitFor();
+  await page.locator("#map .map-body").click({ position: { x: 8, y: 8 } });
+  await peek.waitFor({ state: "detached" });
+
+  // Its Show code goes to the lines.
+  await node(page, "Parser").click();
+  await peek.getByRole("button", { name: "Show code" }).click();
   await page.locator('#code-rows .ln.mapped[data-line="1"]').waitFor();
   assert.ok(!(await page.locator("#map").isVisible()));
 });
@@ -15743,6 +15762,7 @@ test("the map is a view of its own, a node opens the code, and it can be put bes
   const dock = await page.locator("#code-dock").boundingBox();
 
   await node(page, "Parser").click();
+  await page.locator(".map-peek").getByRole("button", { name: "Show code" }).click();
   await page.locator("#crumbs b").filter({ hasText: "a.rs" }).waitFor();
   await page.locator("#code").waitFor();
   assert.ok(await page.locator("#map").isHidden(), "the code alone");

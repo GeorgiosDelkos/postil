@@ -16,8 +16,9 @@ import { diagramHighlight } from "./diagram-highlight.js";
 import { nodeDialog } from "./diagram-node-dialog.js";
 import { edgeLine, groupBox, mapLegend, nodeCard } from "./diagram-nodes.js";
 import { diagramPan } from "./diagram-pan.js";
+import { diagramPeek } from "./diagram-peek.js";
 import { diagramRun } from "./diagram-run.js";
-import { arrowMarkers, svgEl } from "./diagram-svg.js";
+import { mapDefs, svgEl } from "./diagram-svg.js";
 import { diagramUnmapped } from "./diagram-unmapped.js";
 import { layoutDiagram } from "./diagram-layout.js";
 import { nodeAtLine } from "./diagram-marks.js";
@@ -36,6 +37,10 @@ import { isLive } from "./run.js";
 import { formatSlot } from "./settings.js";
 import { uiIcon } from "./ui-icons.js";
 
+// The width of the pane from which a flow is laid out for a wide one, in CSS px: past the widest
+// it is beside the code in an ordinary window.
+const WIDE_PANE = 900;
+
 // The kinds a diagram is, as the switcher names them.
 const KINDS = [
   ["architecture", "Architecture"],
@@ -46,6 +51,7 @@ const KINDS = [
 // `mapEl` is the map's pane and `dialogEl` the node's `<dialog>`. `runs` is the run panel
 // (run-panel.js), which follows the analysis runs, and `menu` the context menu
 // (context-menu.js), which a right-click on a node opens. The callbacks:
+// - `isAlone()` says whether the map has the window to itself, with no code beside it;
 // - `settings()` gives the settings in effect, for the Analyzer's name;
 // - `notes()` gives the notes, for those on a node's code;
 // - `noteCard(note)` builds a note's card, as the tray draws it;
@@ -62,6 +68,7 @@ export function diagramView({
   dialogEl,
   runs,
   menu,
+  isAlone,
   settings,
   notes,
   noteCard,
@@ -173,7 +180,7 @@ export function diagramView({
       if (!diagram) return;
 
       const [first] = searchNodes(diagram, view.search);
-      if (first) select(first, { show: false });
+      if (first) select(first, { show: false, centre: true });
     } else if (event.key === "Escape" && searchInput.value) {
       // Clears the search. An empty search lets Escape reach the page, which closes what is
       // open over the code but, from a text box, never stops the run (run.js, `escapeAction`).
@@ -199,6 +206,11 @@ export function diagramView({
     body,
     onDrag: () => {
       lastCardClick = null;
+      dragged = true;
+    },
+    onResize: () => {
+      const { drawn } = view;
+      if (drawn && drawn.isWide !== isWideFor(drawn.diagram)) drawDiagram(drawn.diagram);
     },
   });
   const {
@@ -261,6 +273,18 @@ export function diagramView({
     openDiagram,
     analyzeDeeper,
     traceFrom,
+  });
+
+  const peek = diagramPeek({
+    view,
+    body,
+    showCode,
+    openNode,
+    openDiagram,
+    select: (id) => select(id, { show: true }),
+    shownAnalysis,
+    checkoutNode,
+    onClosed: focusSelected,
   });
 
   // ---- Loading -----------------------------------------------------------------------------
@@ -634,6 +658,7 @@ export function diagramView({
   function showCard(card) {
     // A glide under way pans the drawn diagram, which this card replaces.
     pan.stopMoving();
+    peek.close();
     view.drawn = null;
     keepFocus(body, () => body.replaceChildren(card), { byLook: true });
   }
@@ -712,10 +737,16 @@ export function diagramView({
 
   // ---- The diagram -------------------------------------------------------------------------
 
+  // Whether `diagram` is laid out for a wide pane, which only a flow's layout asks
+  // (diagram-layout.js, `layoutRows`): any other keeps its cards, and its place, at every width.
+  const isWideFor = (diagram) => diagram.kind === "flow" && body.clientWidth >= WIDE_PANE;
+
   function drawDiagram(diagram) {
     // Skip tearing down and rebuilding the entire SVG when the same diagram and change state
     // are already drawn (e.g. when `render()` runs for a status-strip update or map open).
-    if (view.drawn?.diagram === diagram && view.drawn.change === view.change) {
+    const isWide = isWideFor(diagram);
+    const { drawn } = view;
+    if (drawn?.diagram === diagram && drawn.change === view.change && drawn.isWide === isWide) {
       syncDrawn();
 
       return;
@@ -724,9 +755,14 @@ export function diagramView({
     // A glide under way is towards a node of the diagram drawn before: it would pan this one.
     pan.stopMoving();
 
+    // Laid out for another width, its cards are elsewhere: it is fitted again.
+    if (drawn?.diagram.id === diagram.id && drawn.isWide !== isWide) {
+      view.transforms.delete(diagram.id);
+    }
+
     let positioned;
     try {
-      positioned = layoutDiagram(diagram, window.dagre, layouts);
+      positioned = layoutDiagram(diagram, window.dagre, layouts, isWide);
     } catch (error) {
       // dagre has thrown on shapes of graph no test foresaw (diagram-layout.js,
       // `layoutDiagram`): the pane says so, and the rest of the page goes on.
@@ -750,11 +786,13 @@ export function diagramView({
     view.drawn = {
       ...parts,
       diagram,
+      isWide,
       change: view.change,
       positioned,
       zoomReadout: zoom.readout,
       zoomPercent: null,
     };
+    peek.redraw();
     if (focused) focusSelected();
     pan.placeDrawn();
     syncDrawn();
@@ -785,8 +823,9 @@ export function diagramView({
     // The cards, and the boundaries' labels, which select and open a boundary as a card does.
     const cards = new Map();
     const groupsLayer = svgEl("g", "map-groups");
-    for (const group of positioned.groups) {
+    for (const [index, group] of positioned.groups.entries()) {
       const { box, head } = groupBox(group, {
+        index,
         mark: changeMark(group.id),
         selected: group.id === view.selected,
       });
@@ -796,8 +835,8 @@ export function diagramView({
 
     const edgesLayer = svgEl("g", "map-edges");
     const edgeEls = [];
-    for (const item of positioned.edges) {
-      const built = edgeLine(item, positioned.byId);
+    for (const [index, item] of positioned.edges.entries()) {
+      const built = edgeLine(item, positioned.byId, index);
       edgeEls.push(built);
       edgesLayer.append(built.el);
     }
@@ -821,28 +860,37 @@ export function diagramView({
     const pane = svgEl("g", "map-viewport");
     pane.append(groupsLayer, edgesLayer, nodesLayer);
     const svg = svgEl("svg", "map-canvas", { role: "group", "aria-label": diagram.title });
-    svg.append(arrowMarkers(), pane);
+    svg.append(mapDefs(), pane);
 
     return { svg, pane, cards, edgeEls };
   }
 
   // ---- Selection and the keyboard ----------------------------------------------------------
 
-  // Selects node `id`, glides to it, and focuses its card. With `show`, a click's or Space's,
-  // its code is shown, which takes the map's place when the map is alone, or its dialog opens
-  // when none of its code was found. On a change map, a touched node shows the run's changes at
-  // its first hunk instead.
-  function select(id, { show }) {
+  // Selects node `id`, brings it into view, and focuses its card. With `show`, a click's or
+  // Space's, its code is shown beside the map. A map that has the window to itself keeps it, and
+  // moves no further than it must: a card over it says what the node is and leads to its code,
+  // and follows the selection until it is closed. With `centre`, for a node asked for by name or
+  // from the code, it is put in the middle there too.
+  function select(id, { show, centre = false }) {
     if (!view.drawn) return;
 
     view.selected = id;
     syncSelected();
     const box = view.drawn.positioned.byId.get(id);
-    pan.glideToBox(box);
-    view.drawn.cards.get(id)?.focus({ preventScroll: true });
-    if (!show) return;
+    const alone = isAlone();
+    if (alone && (show || peek.isOpen())) peek.show(id);
+    if (alone && !centre) pan.glideInto(box, peek.room());
+    else pan.glideToBox(box);
 
-    if (view.change?.touched.nodes.has(id)) {
+    view.drawn.cards.get(id)?.focus({ preventScroll: true });
+    if (show && !alone) showCode(box);
+  }
+
+  // Shows the code of the laid out node `box`, or its dialog when none of its code was found. On a
+  // change map, a touched node shows the run's changes at its first hunk instead.
+  function showCode(box) {
+    if (view.change?.touched.nodes.has(box.id)) {
       const { from, to } = view.change;
       showChangesAt(from, to, (file, hunk) => nodeTouchesHunk(box.node, file, hunk));
 
@@ -863,6 +911,11 @@ export function diagramView({
   // it, which can move it wholly or partly (onto another child element) under the pointer before
   // click 2 of a double click lands, causing WebKit to drop `dblclick`.
   let lastCardClick = null;
+  // Whether the press that ends in this click moved the diagram.
+  let dragged = false;
+  body.addEventListener("pointerdown", () => {
+    dragged = false;
+  });
   body.addEventListener("click", (event) => {
     const last = lastCardClick;
     lastCardClick = null;
@@ -879,7 +932,13 @@ export function diagramView({
     }
 
     const id = cardAt(event)?.dataset.nodeId;
-    if (id === undefined) return;
+    if (id === undefined) {
+      // By the way the click came: the card's button that was clicked may be gone by now.
+      const isOver = event.composedPath().some((each) => each.matches?.(".map-peek, .map-zoom"));
+      if (!dragged && !isOver) peek.close();
+
+      return;
+    }
 
     if (view.drawn && event.detail === 1) {
       lastCardClick = { id, x: event.clientX, y: event.clientY, diagram: view.drawn.diagram.id };
@@ -894,7 +953,7 @@ export function diagramView({
     // A stripe or chip of the code is the checkout's: shown on the repository's map.
     const left = leaveChange();
     if (!left && view.drawn?.diagram.id === diagramId && view.drawn.cards.has(nodeId)) {
-      select(nodeId, { show: false });
+      select(nodeId, { show: false, centre: true });
 
       return;
     }
@@ -993,6 +1052,15 @@ export function diagramView({
     }
 
     if (!view.drawn) return;
+
+    if (event.key === "Escape" && peek.isOpen()) {
+      // The card over the map goes first, before what the page would close.
+      event.stopPropagation();
+      peek.close();
+      focusSelected();
+
+      return;
+    }
 
     if (event.key === "0") {
       event.preventDefault();

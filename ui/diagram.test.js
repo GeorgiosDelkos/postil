@@ -13,6 +13,7 @@ import {
   ZOOM_MAX,
   ZOOM_MIN,
   breadcrumb,
+  curveOf,
   cutAt,
   checkFlowQuestion,
   LABEL_HEIGHT,
@@ -108,10 +109,13 @@ test("a boundary with children is drawn around them, and one without is a card",
 });
 
 test("a straight edge's label goes where no card is over the line", () => {
-  const line = [
-    { x: 0, y: 0 },
-    { x: 0, y: 480 },
-  ];
+  const line = curveOf(
+    [
+      { x: 0, y: 0 },
+      { x: 0, y: 480 },
+    ],
+    "y",
+  );
   const half = { x: 40, y: 10 };
 
   // A card over the middle of the line: the longer free stretch is under it.
@@ -212,7 +216,7 @@ test("200 nodes and 260 edges lay out, with edges across boundaries drawn straig
   const inside = laid.edges.filter(({ edge }) => group.get(edge.from) === group.get(edge.to));
   assert.ok(across.length > 100 && inside.length > 0, `${across.length} and ${inside.length}`);
   assert.ok(across.every(({ points }) => points.length === 2));
-  assert.ok(inside.every(({ points }) => points.length > 2));
+  assert.ok(inside.every(({ points, axis }) => points.length > 2 || axis));
 });
 
 test("a flow's steps read top to bottom even where no edge joins them", () => {
@@ -221,6 +225,71 @@ test("a flow's steps read top to bottom even where no edge joins them", () => {
   const ys = steps.map(({ id }) => laid.byId.get(id).y);
   assert.ok(ys[0] < ys[1] && ys[1] < ys[2], `${ys}`);
   assert.equal(laid.edges.length, 0, "the layout's own edges are not drawn");
+});
+
+test("in a wide pane a flow's steps wind in rows, and one that is no chain reads down", () => {
+  const steps = Array.from({ length: 6 }, (_, index) => node(`D1.${index + 1}`));
+  const chain = steps.slice(1).map(({ id }, index) => edge(steps[index].id, id));
+  const cache = new Map();
+  const wide = layoutDiagram(diagram(steps, chain, { kind: "flow" }), dagre, cache, true);
+  const at = (laid, index) => laid.byId.get(`D1.${index}`);
+  const rows = new Set(wide.nodes.map(({ y }) => y));
+  assert.ok(rows.size > 1 && rows.size < 6, `${rows.size} rows`);
+  assert.ok(at(wide, 1).x < at(wide, 2).x, "the first row goes right");
+  assert.ok(at(wide, 5).x > at(wide, 6).x, "and the next one back");
+  assert.ok(wide.width > wide.height);
+
+  // The same diagram in a narrow pane is not the wide one's from the cache.
+  const narrow = layoutDiagram(diagram(steps, chain, { kind: "flow" }), dagre, cache);
+  assert.ok(at(narrow, 1).y < at(narrow, 2).y && at(narrow, 5).y < at(narrow, 6).y);
+
+  // An edge over a step would run behind the cards of a row.
+  const skips = [...chain, edge("D1.1", "D1.6")];
+  const branched = layoutDiagram(diagram(steps, skips, { kind: "flow" }), dagre, new Map(), true);
+  assert.ok(at(branched, 1).y < at(branched, 2).y && at(branched, 5).y < at(branched, 6).y);
+});
+
+test("a boundary's cards stand in the row or the column that shows the diagram larger", () => {
+  // Boundaries one under another, each of a chain of `count` cards.
+  const laidOut = (boundaries, count) => {
+    const nodes = [];
+    const edges = [];
+    for (let at = 0; at < boundaries; at += 1) {
+      const id = (index) => `D1.${at * 100 + index}`;
+      nodes.push(node(id(1), { kind: "boundary" }));
+      for (let index = 2; index < count + 2; index += 1) {
+        nodes.push(node(id(index), { group: id(1) }));
+        if (index > 2) edges.push(edge(id(index - 1), id(index)));
+      }
+
+      if (at > 0) edges.push(edge(`D1.${(at - 1) * 100 + 2}`, id(2)));
+    }
+
+    return layoutDiagram(diagram(nodes, edges), dagre, new Map());
+  };
+  const few = laidOut(3, 3);
+  assert.equal(few.byId.get("D1.2").y, few.byId.get("D1.4").y, "three side by side, thrice");
+  const many = laidOut(1, 12);
+  assert.ok(many.byId.get("D1.2").y !== many.byId.get("D1.13").y, "twelve would be too wide");
+});
+
+test("the ends of several lines on one side of a card are apart, in the order they lead", () => {
+  const nodes = [
+    node("D1.1", { kind: "boundary" }),
+    node("D1.2", { group: "D1.1" }),
+    ...["D1.3", "D1.4", "D1.5"].map((id) => node(id)),
+  ];
+  const edges = ["D1.3", "D1.4", "D1.5"].map((id) => edge("D1.2", id));
+  const laid = layoutDiagram(diagram(nodes, edges), dagre, new Map());
+  const ends = laid.edges
+    .map(({ edge: { to }, points }) => ({ from: points[0].x, to: laid.byId.get(to).x }))
+    .sort((a, b) => a.to - b.to);
+  assert.ok(ends[1].from - ends[0].from > 30 && ends[2].from - ends[1].from > 30);
+  const { x, width } = laid.byId.get("D1.2");
+  assert.ok(
+    ends.every(({ from }) => from > x && from < x + width),
+    "all on the card",
+  );
 });
 
 test("cross-boundary edges rank external nodes below their source boundary", () => {
