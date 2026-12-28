@@ -12,6 +12,7 @@ import {
   fixNoticeOf,
   hasDualPlanModes,
   hasUnpushedStageCommits,
+  issueNoticeOf,
   stageCommitsState,
   itemHasPr,
   lastRunSummary,
@@ -36,7 +37,12 @@ import {
   buildWaitsElsewhereCard,
   stopElsewhereActs,
 } from "./hub-stage-cards.js";
-import { buildPrReadiness, buildReviewStage, reviewStageActs } from "./hub-review-stage.js";
+import {
+  buildPrReadiness,
+  buildReviewStage,
+  reviewLightHere,
+  reviewStageActs,
+} from "./hub-review-stage.js";
 import {
   CONFIRM_AFTER_MS,
   markReadyArmKey,
@@ -2452,4 +2458,87 @@ test("a plan still drafted in another repository says it is being drafted", () =
     const waits = buildPlanBridgeStage(gated, {});
     assert.match(waits.nodes[0].textContent, /The plan waits in api/);
   });
+});
+
+test("the Review light says the engineer reviewed it before the last commits, unless it is asked again", () => {
+  const past = { state: "stale", source: "you" };
+  const pull = { kind: "pullRequest", headOid: "b", isDraft: false };
+  const light = (extra, standing = past) =>
+    reviewLightHere({ ...pull, ...extra }, standing)?.detail;
+
+  assert.equal(light({}), "You reviewed it before the last commits");
+  assert.equal(
+    light({}, { state: "stale", source: "here" }),
+    "Reviewed here before the last commits",
+  );
+  assert.equal(light({ reviewAsked: true }), "Someone waits for your review");
+  assert.equal(light({ aiEvaluating: true }), "Whether it needs a review");
+  const brief = { headOid: "b", needsReview: true, reason: "Changes a workflow" };
+  assert.equal(light({ brief }), "Changes a workflow");
+
+  // The Merge stage says the same.
+  const merge = summarizeMergeCodeReview({}, { prHub: pull, standing: past });
+  assert.deepEqual([merge.value, merge.title], ["Review is old", light({})]);
+});
+
+test("an issue edited or closed on GitHub after its work began is said to be, on each stage but Triage", () => {
+  const hubItem = { title: "Greet", body: "Say hello.\n- [ ] in Greek" };
+  const pipeline = { id: "R1", status: "completed", ...hubItem, issueWords: {} };
+  const item = { kind: "issue", isActiveRepo: true, hubItem, pipeline };
+  const says = (now = {}, extra = {}, stage = "implement") =>
+    issueNoticeOf({ ...item, hubItem: { ...hubItem, ...now }, ...extra }, { id: stage })?.text;
+
+  assert.equal(says(), undefined);
+  // GitHub's line ends, and a task ticked off, are no edit of what is asked.
+  assert.equal(says({ body: "Say hello. \r\n- [x] in Greek\r\n" }), undefined);
+
+  const edited = "The issue's description was edited after this work began";
+  assert.equal(says({ body: "Say kalimera." }), edited);
+  assert.equal(says({ body: "Say kalimera." }, {}, "triage"), undefined);
+  assert.equal(says({ title: "Wave" }), "The issue's title was edited after this work began");
+  assert.equal(
+    says({ title: "Wave", body: "" }),
+    "The issue's title and description were edited after this work began",
+  );
+  assert.equal(
+    says({ closedOnGitHub: true, synthetic: true }),
+    "The issue was closed on GitHub after this work began",
+  );
+
+  // Work that began from a plan has the plan's words: the issue's own of then are kept beside.
+  const planned = { ...pipeline, title: "Plan", body: "## Steps", issueWords: hubItem };
+  assert.equal(says({}, { pipeline: planned }), undefined);
+  assert.equal(says({ body: "Say kalimera." }, { pipeline: planned }), edited);
+  assert.equal(says({ body: "x" }, { pipeline: { ...planned, issueWords: undefined } }), undefined);
+
+  // Closed with its pull request, whose merge is not read yet; with it open still, it says so.
+  const left = { thread: { pullRequest: { state: "open" } } };
+  const closed = { closedOnGitHub: true, synthetic: true };
+  assert.equal(says(closed, left), undefined);
+  assert.match(says(closed, { ...left, linkedPrItem: {} }), /was closed on GitHub/);
+
+  // Dropped, merged (which closes it), of another repository, or with nothing begun.
+  const now = { title: "Wave", closedOnGitHub: true };
+  assert.equal(says(now, { thread: { state: "discarded" } }), undefined);
+  assert.equal(says(now, { thread: { pullRequest: { state: "merged" } } }), undefined);
+  assert.equal(says(now, { isActiveRepo: false }), undefined);
+  assert.equal(says(now, { pipeline: null }), undefined);
+});
+
+test("the Review stage shows the review still to be posted once a later fix was discarded", () => {
+  const review = { id: "R1", status: "completed", writablePr: false };
+  const fix = { id: "R2", status: "stopped", writablePr: true };
+  const item = (state) => ({
+    kind: "pr",
+    isActiveRepo: true,
+    hubItem: { kind: "pullRequest", number: 7, url: "https://github.com/o/r/pull/7" },
+    pipeline: fix,
+    prReviewPipeline: review,
+    thread: { id: "R2", mode: "work", state },
+  });
+  const stage = { id: "review_ci" };
+  assert.equal(availableEmbeddedKeyForStage(item("open"), stage), "pipeline:R2");
+  assert.equal(availableEmbeddedKeyForStage(item("discarded"), stage), "pipeline:R1");
+  const alone = { ...item("discarded"), prReviewPipeline: null };
+  assert.equal(availableEmbeddedKeyForStage(alone, stage), "pipeline:R2");
 });

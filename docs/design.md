@@ -264,8 +264,11 @@ Rules for this app:
   Switch to it stays the way. The item gone once merged, the focus goes to the Hub's
   home, and the signal over the dock says that the pull request is merged, from whichever Merge
   it was asked: only once the Hub's own record of its merges holds it (`mergedHere`,
-  `tellMerged`), as one that left the list may have been closed. With words of the engineer's own
-  review not posted, a Merge asks "Merge without posting your review" in place of "Confirm merge",
+  `tellMerged`), as one that left the list may have been closed. The page of a pull request or an
+  issue that ended elsewhere goes home too, and the signal says how it ended, with View on GitHub
+  (`tellGone`), but for one the engineer is writing in: it stays until they leave it, under a row
+  that says so (`keptWhileWriting`, ui/hub-view.js), as the keys they go on typing would press
+  what comes in its place. With words of the engineer's own review not posted, a Merge asks "Merge without posting your review" in place of "Confirm merge",
   and a hold asks it too (`asks`, ui/second-click.js). The Merge stage's line follows the same rule: "Regular merge commit, deletes the local
   branch & retires item" where that work merges it, in the open project or in place in another
   (#341), "Regular merge commit" where it is merged by its number.
@@ -333,17 +336,30 @@ Rules for this app:
     opened, else the one the server names (`keep_best`): ready before draft, then the newest.
   - GitHub forgets whether a pull request merges at every push to its base: `known_mergeable`
     keeps its last answer, so a conflict told again raises no second event.
+- **On Triage, what is done already leads, not another start**: the decision a lane waits for, an
+  issue's finished work with no pull request yet (Open PR, or See the work while an agent still
+  changes it), a review not posted yet (Submit review, unless a fix is picked; the Review stage
+  shows it again once a later fix was discarded). Starting again stands beside it (`launchActs`,
+  `ui/hub-launch.js`; `resultAct`, `ui/hub-stage-page.js`).
+- **An open begun in the Hub that is refused, or asks what becomes of a run, leads back to it**
+  with Escape, on the item it was asked on (`leaveForProject`, `ui/app.js`).
 - **A pull request's page is written for its reviewer** (owner, 2026-12-26; `ui/pr-brief.js`). Its
   Triage, Review and Merge stages, and an issue's Review and Merge stages for the one it is
   built in, show in this order: whether it needs a review and why, with what it changes and
-  where to look first; the open issues it closes or is linked to, each with its own words at a
+  where to look first; for one of a repository that is not open, what Postil's review found and did
+  not post yet, each finding with its place and the fix proposed, those of a
+  review posted before it ran again folded
+  (`ui/pr-found.js`, from `GET /api/pipelines?repo=<path>`), as the open project's Work view shows
+  its own; the open issues it closes or is linked to, each with its own words at a
   click; its own labels, branches, author and words, a long text folded, before the changes they
   explain; what others said of it on GitHub (`ui/pr-comments.js`): who approved it or
   asked for changes (green only for an approval of the commit it is at, by one who may write to
   the repository, not asked to review again), whose review is awaited, the open
   conversations first, the last written in on top, and the resolved ones folded, each with its
   file, which a click opens at its line, and one on a line with Reply and Resolve, or Open again,
-  where GitHub allows them (`ui/pr-answer.js`; `POST /api/pr/reply` and `/api/pr/resolve`); its changes, a row a file with the diff under it (all
+  where GitHub allows them (`ui/pr-answer.js`; `POST /api/pr/reply` and `/api/pr/resolve`),
+  one a reply is being written in staying listed when others resolve it or start newer ones; its
+  changes, a row a file with the diff under it (all
   open for up to 80 lines, else each at a click, and a place to look at opens its file; a renamed
   file says where it was, one whose mode changed both modes), whose row stays in sight while its
   diff is read and says when what it adds holds characters that are not drawn, whose names every
@@ -359,7 +375,9 @@ Rules for this app:
   alone on a pull request of their own, as GitHub takes no more. It is posted on the commit
   shown (`POST /api/pr/review?repo=<path>`, refused once the pull request moved on), never on
   another, and what it decided counts at once (`ownReview`), until the first read of GitHub
-  begun after it, whose own word then has it, dismissed or replaced there included. An approval
+  begun after it, whose own word then has it, dismissed or replaced there included. Once commits
+  come after it, the page says that they reviewed it before those (`pastOwnReviewOf`), and what
+  they said no longer counts here. An approval
   settles what an agent's review of the pull request found that had ended before it, not another
   person's request for changes. On the Review stage the lanes come after that, and
   the checks last unless they hold the pull request up. The diff comes from
@@ -606,7 +624,7 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `src/usage.rs`, `src/usage/scanner.rs`, `src/usage/scanner/parsers.rs` | Usage statistics combining the ledger, the quotas and the agents' own session transcripts on disk, cached across restarts in `usage-scan-cache.json`. |
 | `src/acp.rs` | The ACP client: starting an agent, opening a session, sending prompts and passing on what it reports, over `wire.rs` and `connection.rs`. |
 | `src/testing.rs` | Test helpers: temporary folders and named pipes. |
-| `ui/hub.js`, `ui/hub-dialogs.js`, `ui/hub-load.js`, `ui/hub-writing.js`, `ui/hub-bar.js`, `ui/hub-home.js`, `ui/hub-lane.js`, `ui/hub-triage.js`, `ui/hub-launch.js`, `ui/hub-merge.js`, `ui/hub-stage-page.js`, `ui/pr-brief.js`, `ui/pr-comments.js`, `ui/pr-answer.js`, `ui/pr-own-review.js`, `ui/pr-viewed.js`, `ui/check-log.js`, `ui/hub-stages.js`, `ui/hub-stage-cards.js`, `ui/hub-review-stage.js`, `ui/hub-merge-stage.js`, `ui/mark-ready.js`, `ui/hub-item-page.js`, `ui/hub-item-actions.js`, `ui/hub-selection.js`, `ui/hub-work.js`, `ui/hub-work-keys.js`, `ui/hub-shell.js`, `ui/hub-state.js`, `ui/hub-view.js` | The Hub view: its rules (tested with `node --test`), the sheet that closes an issue, what it reads and when, the issues agents write, the bar and its sheets, the home with its dock, the lane chosen for an item with what to know before its work starts and what starts it, the merge from its page, what each of its stages draws (what a pull request is for its reviewer, which stage shows what, its cards, the Review and the Merge stage, and Mark ready; tested with `node --test`), the page of the item opened from the timeline and what is done to it, which item is open and at which stage, the items themselves, what a work key names among them (tested with `node --test`), the frame, what the page keeps between two draws, and the view that joins them. |
+| `ui/hub.js`, `ui/hub-dialogs.js`, `ui/hub-load.js`, `ui/hub-writing.js`, `ui/hub-bar.js`, `ui/hub-home.js`, `ui/hub-lane.js`, `ui/hub-triage.js`, `ui/hub-launch.js`, `ui/hub-merge.js`, `ui/hub-stage-page.js`, `ui/pr-brief.js`, `ui/pr-comments.js`, `ui/pr-answer.js`, `ui/pr-found.js`, `ui/pr-own-review.js`, `ui/pr-viewed.js`, `ui/check-log.js`, `ui/hub-stages.js`, `ui/hub-stage-cards.js`, `ui/hub-review-stage.js`, `ui/hub-merge-stage.js`, `ui/mark-ready.js`, `ui/hub-item-page.js`, `ui/hub-item-actions.js`, `ui/hub-selection.js`, `ui/hub-work.js`, `ui/hub-work-keys.js`, `ui/hub-shell.js`, `ui/hub-state.js`, `ui/hub-view.js` | The Hub view: its rules (tested with `node --test`), the sheet that closes an issue, what it reads and when, the issues agents write, the bar and its sheets, the home with its dock, the lane chosen for an item with what to know before its work starts and what starts it, the merge from its page, what each of its stages draws (what a pull request is for its reviewer, which stage shows what, its cards, the Review and the Merge stage, and Mark ready; tested with `node --test`), the page of the item opened from the timeline and what is done to it, which item is open and at which stage, the items themselves, what a work key names among them (tested with `node --test`), the frame, what the page keeps between two draws, and the view that joins them. |
 | `ui/form-sheet.js`, `ui/new-sheet.js`, `ui/publish-sheet.js` | The sheet that writes something, the one for a new issue or plan, and the one that creates a project's GitHub repository (its words tested with `node --test`). |
 | `ui/hints.js` | What a button does, beside it: the hover text, its place and its shortcut (tested with `node --test`). |
 | `ui/blocked.js`, `ui/decision-options.js` | What holds an issue back, as Up next and its page say it; the options of an implementer's decision, as its card lists them. |
@@ -1518,7 +1536,7 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   `/api/lane/gate/discard`) reaches only the open project or a repository the Hub follows, by
   the path given and by its root: any other folder, a subdirectory of a followed repository
   included, is refused with 403 (`Error::NotWatched`) before any runner is made. A start, a
-  retry, a gate or a read of its pipelines (the plan sheet's) makes the repository's
+  retry, a gate or a read of its pipelines (the plan sheet's, or what a review found) makes the repository's
   background runner when none is live, as a gate waits in the pipelines file across a restart,
   and so does a merge, which a runner does; an answer or a run's read never does, as no run of
   it can wait then, nor a thread's read, which reads the threads file when no runner is live,
@@ -3643,6 +3661,12 @@ engineer turns on one by one.
   judge's critique it takes off the gate (`revisedPlan`) until a plan is approved: the planner
   reads both, quoted as the plan is elsewhere, before the engineer's feedback, on the revise
   and on a retry of its stage. A pipeline stopped or discarded at its gate lets them go.
+- **An issue that changed under its work says so** (`issueNoticeOf`, ui/hub-stages.js). A row over
+  each stage of its page but Triage says that its title or description was edited, or the issue
+  closed, on GitHub after the work began, and leads to its words as they are now. The pipeline
+  keeps what the issue said then (`issueWords`), which a plan's words, given to its agents in
+  their place, are not; a task ticked off is no edit. Of the open project only,
+  as another repository's summary has no words.
 - **A pipeline's gate and its stops.** Approve, Revise and Retry start the next stage only
   while the pipeline is still running at that stage: one stopped or discarded meanwhile stays
   so, and a launch that fails puts the pipeline back only if nothing else changed it. Retry is

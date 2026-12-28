@@ -154,6 +154,10 @@ fn mark_own(item: &mut HubItem, before: Option<&HubItem>, repository: Option<&Va
     };
     if !matches!(permission, "ADMIN" | "MAINTAIN" | "WRITE") {
         item.can_approve = false;
+        // They may have reviewed what came since on GitHub, or been dismissed there.
+        let head = item.head_oid.clone();
+        item.own_review
+            .take_if(|own| Some(&own.head_oid) != head.as_ref());
 
         return;
     }
@@ -412,6 +416,16 @@ mod tests {
         for unread in [None, Some(partial), Some(reviewed("READ", &[]))] {
             assert_eq!(own(&marked(unread, &prev)), approved);
         }
+
+        // One of an earlier commit by who cannot write may be of before another on GitHub.
+        let mut earlier = prev.clone();
+        for item in earlier.values_mut() {
+            if let Some(said) = &mut item.own_review {
+                "old".clone_into(&mut said.head_oid);
+            }
+        }
+        assert_eq!(own(&marked(Some(reviewed("READ", &[])), &earlier)), None);
+        assert!(own(&marked(None, &earlier)).is_some());
 
         let dismissed = Some(reviewed("WRITE", &[(true, "DISMISSED")]));
         assert_eq!(own(&marked(dismissed, &prev)), None);

@@ -9,8 +9,8 @@ const NUMBERED = 9;
 
 // `state` is the page's state (`projectOpen`, `repo`, `switching`), and `projectState()` says
 // how the open project stands, `{ tone, text }`. `openProject(path)`, `chooseFolder()` and
-// `goBack()`, to the open project, run from the lines. `onRemoved(path)` runs once a project was
-// removed from the list.
+// `goBack()`, to what the list was shown over, run from the lines. `onRemoved(path)` runs once a
+// project was removed from the list.
 export function projectList({
   state,
   welcomeEl,

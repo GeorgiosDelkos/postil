@@ -5,6 +5,9 @@ import { issueLinkedPrNumbers, sameRepoPath } from "./hub.js";
 import { buildUnifiedHubModel, unifiedItemId } from "./hub-model.js";
 import { commitsSettled, prArrivals } from "./hub-stages.js";
 
+// Whether GitHub's list, as last read, holds `item`, and not only the work here on it.
+export const isListed = (item) => Boolean(item?.hubItem && !item.hubItem.synthetic);
+
 // The getters and `requestThread`, `requestRun` are the Hub's own (`hubView`).
 export function hubWork({
   ui,
@@ -71,12 +74,16 @@ export function hubWork({
     });
   }
 
-  // The item of `model` whose page is open, or null.
+  // The item of `model` whose page is open, or null. One kept for what is written in its page is
+  // that until GitHub lists it again.
   function activeUnifiedItem(model) {
     if (!ui.selectedId) return null;
 
+    const kept = ui.keptItem?.id === ui.selectedId ? ui.keptItem : null;
     if (model.flatItems.some((it) => it.id === ui.selectedId)) {
-      return model.byId.get(ui.selectedId) ?? null;
+      const item = model.byId.get(ui.selectedId) ?? null;
+
+      return isListed(kept) && !isListed(item) ? kept : item;
     }
 
     // A local thread whose pull request the Hub has read since is that pull request's item now,
@@ -86,7 +93,7 @@ export function hubWork({
         (it) =>
           (it.thread?.id && unifiedItemId("thread", it.thread.id) === ui.selectedId) ||
           (it.plan?.id && unifiedItemId("plan", it.plan.id) === ui.selectedId),
-      ) ?? null
+      ) ?? kept
     );
   }
 
@@ -129,7 +136,7 @@ export function hubWork({
       ui.mergeRefusedByItem,
     ]) {
       for (const id of map.keys()) {
-        if (!model.byId.has(id)) map.delete(id);
+        if (!model.byId.has(id) && id !== ui.keptItem?.id) map.delete(id);
       }
     }
   }

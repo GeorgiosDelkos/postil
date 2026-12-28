@@ -42,8 +42,16 @@ export function hubSelection({
     ui.pinnedWorkKey = null;
   }
 
+  // An item opened, again too, is shown as it stands: not as its page was kept for what was
+  // written in it (`keptWhileWriting`, hub-view.js).
+  function letGoOfKept() {
+    ui.keptItem = null;
+    ui.drawnItem = null;
+  }
+
   function selectUnifiedItem(unified, { resetStage = true, fromUser = false } = {}) {
     if (fromUser) letGoOfPending();
+    letGoOfKept();
 
     const prevId = ui.selectedId;
     ui.selectedId = unified.id;
@@ -71,6 +79,7 @@ export function hubSelection({
   function revealItem(item, stageId = null) {
     const key = itemKey(item);
     const nextId = hubItemId(item);
+    letGoOfKept();
     if (ui.selectedId !== nextId) {
       ui.manualStageByItem.delete(nextId);
     }

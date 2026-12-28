@@ -164,8 +164,10 @@ export function buildReviewAndCiStage({
 
   const isAsked = isReviewAsked(prItem);
 
-  // "done" or "open" once the engineer's own word on it, from its page, is what stands.
-  const engineerSays = standing.source === "you" ? standing.state : null;
+  // "done" or "open" once the engineer's own word on it, from its page, is what stands: not one
+  // on an earlier commit.
+  const isTheirs = standing.source === "you" && standing.state !== "stale";
+  const engineerSays = isTheirs ? standing.state : null;
 
   // What the review found counts until the work is changed: after that it is of before.
   const foundHere = postFix.findings > 0 && !(postFix.done && workAt > postFix.at);
@@ -515,7 +517,12 @@ function askedStands(prItem, standing, hold) {
 // What the Review stage of a pull request that can be merged says of a review not done, as
 // its card does (mark-ready.js, `saysOf`).
 function unreviewedSays(standing) {
-  if (standing.state === "stale") return "Reviewed before the last commits";
+  if (standing.state === "stale") {
+    return standing.source === "you"
+      ? "You reviewed it before the last commits"
+      : "Reviewed before the last commits";
+  }
+
   if (standing.state === "lane") return "Reviewed in the lane only";
   if (standing.state !== "open") return "Not reviewed";
   if (standing.why === "changes") return "Changes requested";

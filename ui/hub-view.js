@@ -11,7 +11,7 @@ import { answerSheet } from "./hub-answer.js";
 import { hubBar } from "./hub-bar.js";
 import { RANGE_KEY, hubHome } from "./hub-home.js";
 import { itemActions } from "./hub-item-actions.js";
-import { itemPage } from "./hub-item-page.js";
+import { itemPage, writesInPage } from "./hub-item-page.js";
 import { laneChoices } from "./hub-lane.js";
 import { launchParts } from "./hub-launch.js";
 import { hubLoading } from "./hub-load.js";
@@ -22,7 +22,7 @@ import { hubShell } from "./hub-shell.js";
 import { stagePages } from "./hub-stage-page.js";
 import { hubState } from "./hub-state.js";
 import { triageParts } from "./hub-triage.js";
-import { hubWork } from "./hub-work.js";
+import { hubWork, isListed } from "./hub-work.js";
 import { issueWriting } from "./hub-writing.js";
 import { isPipelineActive } from "./runs-overview.js";
 import { forgetArmed } from "./second-click.js";
@@ -275,7 +275,7 @@ export function hubView({
   const answerElsewhere = (what) =>
     answers ? (event) => void answers.open(what, event?.currentTarget ?? null) : null;
 
-  const { stageMerge, mergeSays, tellEnded, awaitMerge } = stageMerges({
+  const { stageMerge, mergeSays, tellEnded, tellGone, awaitMerge } = stageMerges({
     ui,
     getActiveRepoPath,
     getThreads,
@@ -401,8 +401,12 @@ export function hubView({
       models.request(settingsView.settings, effortAsk(slots));
     }
 
+    const active = work.activeUnifiedItem(model);
+    const selected = keptWhileWriting(dom, active) ?? active;
+    if (selected !== ui.keptItem) ui.keptItem = null;
     work.pruneItemMaps(model);
-    const selected = work.activeUnifiedItem(model);
+    ui.drawnItem = selected;
+    tellIfGone(ui.keptItem ? null : selected);
     keepSelection(selected);
     if (selected) work.requestThreadsForItem(selected, localPipelineIds);
     if (selected?.hubItem) settleLane(selected.hubItem, settingsView);
@@ -429,6 +433,43 @@ export function hubView({
       renderHome(dom);
       if (orphaned) focusHome(dom);
     }
+  }
+
+  // The item of the open page when GitHub lists it no more while the engineer writes in it: its
+  // page stays until they leave it. Taken away, the keys they go on typing would press what comes
+  // in its place. Null while they write nothing. `active` is what is left of the item, or null:
+  // the work here on it, whose own page has no place for a review, but the box of its agent; or an
+  // issue whose pull request, reviewed on its page, is listed no more.
+  function keptWhileWriting(dom, active) {
+    const item = ui.drawnItem;
+    if (!item || item.id !== ui.selectedId) return null;
+
+    const lostPull = Boolean(item.linkedPrItem && active && !active.linkedPrItem);
+    if (active && !lostPull && (isListed(active) || !isListed(item))) return null;
+
+    const box = document.activeElement;
+    if (!box?.matches("textarea, input") || !dom.itemView.contains(box)) return null;
+    if (active && !writesInPage(dom)) return null;
+
+    // It stays on the stage and the side it shows, with the box, once the box is left too.
+    if (ui.keptItem !== item && ui.shownStage?.id === item.id && writesInPage(dom)) {
+      ui.manualStageByItem.set(item.id, ui.shownStage.stageId);
+      ui.reviewSubModeByItem.set(item.id, "ci");
+    }
+
+    ui.keptItem = item;
+
+    return item;
+  }
+
+  // Says how the item of the open page ended, once, as GitHub lists it no more. The page goes
+  // with it, or stays for the work here on it. One the engineer left is not the selected one.
+  function tellIfGone(selected) {
+    const { id, item } = ui.listedItem ?? {};
+    const listed = selected?.hubItem?.synthetic ? null : (selected?.hubItem ?? null);
+    if (item && !listed && ui.selectedId === id) tellGone(item);
+
+    ui.listedItem = listed && { id: selected.id, item: listed };
   }
 
   // What is kept of the item open, as `selected` has it now, or null once none is.

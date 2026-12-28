@@ -59,6 +59,9 @@ function fixSay(pipe, repoName) {
   };
 }
 
+// The stages of an issue where an agent works on its code before a pull request is open.
+const LANE_WORK = new Set(["implement", "open_pr"]);
+
 export function stagePages({
   ui,
   getRunsMain,
@@ -116,6 +119,7 @@ export function stagePages({
       reviewed: Boolean(reviewStageOf(selected)?.reviewed),
       isBusy: isPipelineActive(prItem.pipeline),
       within: selected.hubItem,
+      isElsewhere: !selected.isActiveRepo,
     });
   }
 
@@ -446,11 +450,11 @@ export function stagePages({
   }
 
   // What leads the Review stage of another repository's pull request while its own pipeline waits
-  // for the engineer: only that repository's page has what a review found and posts it. Null when
+  // for the engineer: only that repository's page posts what a review found. Null when
   // nothing there waits.
   function reviewThere({ selected, stage, pipe }) {
     const why = {
-      submit: "read what the review found and post it",
+      submit: "choose what of the review to post",
       respond: "answer it",
       push: "push its commits",
     }[stage.next];
@@ -492,6 +496,40 @@ export function stagePages({
     return { ...page, nodes: [...page.nodes, ...brief.head, ...brief.rest] };
   }
 
+  // What leads the first stage while finished work waits there to be used: an issue's to be opened
+  // as a pull request, a review to be posted. Work an agent still changes, a follow-up or a review
+  // of it, or asks about, is led to instead. Null when nothing waits, or a fix was picked.
+  function resultAct({ selected, item, pipe, jump }) {
+    if (item.kind === "issue") {
+      const stages = selected.timeline?.stages ?? [];
+      const isDone = pipe?.status === "completed";
+      const work = stages.find(
+        ({ id, state }) =>
+          isDone &&
+          LANE_WORK.has(id) &&
+          (state === "active" || (id === "implement" && state === "attention")),
+      );
+      if (work) return mainPill("See the work", "activity", () => jump(work.id));
+
+      // Failed is the review before the pull request: the work itself is done.
+      const opens = ["attention", "failed"];
+      const waits =
+        isDone && stages.some((each) => each.id === "open_pr" && opens.includes(each.state));
+
+      return waits ? mainPill("Open PR", "pr", () => jump("open_pr"), "cyan") : null;
+    }
+
+    if (ui.prMode === "fix" || reviewStageOf(selected)?.next !== "submit") return null;
+
+    const toReview = () => {
+      // Its Checks side, when that was looked at last, posts nothing.
+      if (selected.isActiveRepo) ui.reviewSubModeByItem.set(selected.id, "embedded");
+      jump("review_ci");
+    };
+
+    return mainPill("Submit review", "shieldCheck", toReview, "cyan");
+  }
+
   // Triage: how much care it needs, then what there is to know, behind an icon each.
   function triagePage(at) {
     const { selected, item, pipe, lane, settingsView, jump } = at;
@@ -517,7 +555,10 @@ export function stagePages({
           redraw();
         }),
       ],
-      acts: [...readiness.acts, ...launchActs(item, pipe, active, lane, options)],
+      acts: [
+        ...readiness.acts,
+        ...launchActs(item, pipe, active, lane, { ...options, result: resultAct(at) }),
+      ],
     };
   }
 

@@ -4,7 +4,7 @@
 
 import { confirmPill, holdButton, pill } from "./cockpit-parts.js";
 import { countText, el, errorText, plainButton } from "./dom.js";
-import { formatAge, ownReviewOf } from "./hub.js";
+import { formatAge, ownReviewOf, pastOwnReviewOf } from "./hub.js";
 import { postText } from "./hub-load.js";
 import { readChoice, saveChoice } from "./storage.js";
 import { uiIcon } from "./ui-icons.js";
@@ -386,7 +386,11 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
       return `${POSTED[own.verdict]}, ${formatAge(own.at)}`;
     }
 
-    return isPosted ? POSTED[posted.verdict] : "";
+    if (isPosted) return POSTED[posted.verdict];
+
+    const past = pastOwnReviewOf(item);
+
+    return past ? `${POSTED[past.verdict]} before the last commits, ${formatAge(past.at)}` : "";
   }
 
   // Whether the engineer wrote something of `item` that is not posted yet.

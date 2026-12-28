@@ -30,8 +30,10 @@ function keepDraft(id, text) {
 }
 
 // `readAgain(item, onRead)` reads the conversations of `item` from GitHub and draws them, whatever
-// they say by then, once `onRead(comments)` ran on what was read.
-export function prAnswers({ readAgain }) {
+// they say by then, once `onRead(comments)` ran on what was read. `foldOf(item, id)` is the key of
+// the control that shows conversation `id` when it is not listed, and `redraw()` draws the page
+// again.
+export function prAnswers({ readAgain, foldOf, redraw }) {
   // By conversation: the reply being written (`text`, shown when `isOpen`), what is being done
   // (`doing`), and why the last thing was not (`error`).
   const states = new Map();
@@ -40,12 +42,28 @@ export function prAnswers({ readAgain }) {
     if (!states.has(id)) states.set(id, { text: "", isOpen: false, doing: null, error: null });
 
     const state = states.get(id);
-    const kept = keptDrafts().get(id) ?? "";
-    // Written further, or posted, in another window.
-    const isOther = kept !== (state.text.trim() ? state.text : "");
-    if (isOther && !state.doing) Object.assign(state, { text: kept, isOpen: Boolean(kept) });
+    const theirs = otherText(id, state);
+    if (theirs !== null) Object.assign(state, { text: theirs, isOpen: Boolean(theirs) });
 
     return state;
+  }
+
+  // What another window made of the reply `state` holds, "" once it posted it, or null when it
+  // is the same here.
+  function otherText(id, state) {
+    const kept = keptDrafts().get(id) ?? "";
+    const isOther = kept !== (state.text.trim() ? state.text : "");
+
+    return isOther && !state.doing ? kept : null;
+  }
+
+  // Whether a reply to `talk`, a conversation, is being written. It only looks: the box on screen
+  // would not show words taken over from another window here, and post them.
+  function isWriting([{ thread }]) {
+    const state = states.get(thread?.id);
+    if (!thread?.canReply || !state) return false;
+
+    return Boolean(otherText(thread.id, state) ?? state.isOpen);
   }
 
   // What can be done in `talk`, a conversation of `item`, or null for one that takes nothing.
@@ -85,19 +103,27 @@ export function prAnswers({ readAgain }) {
       await readAgain(item, (comments) => {
         if (state.error && isDone(comments)) done();
       });
-      if (document.activeElement !== document.body) return;
-
-      const key = CSS.escape(state.error ? used : next);
-      document.querySelector(`[data-focus-key="${key}"]`)?.focus({ preventScroll: true });
+      goOnFrom(state.error ? used : next);
 
       function done() {
         state.error = null;
+        // The reply not posted is kept, but one who resolves the conversation is done with it.
+        if (doing === "settle" && !resolved) state.isOpen = false;
         if (doing !== "reply") return;
 
         // What another window wrote meanwhile stays.
         if (keptDrafts().get(thread.id) === body.body) keepDraft(thread.id, "");
         Object.assign(state, { text: "", isOpen: false });
       }
+    }
+
+    // Gives the keyboard, when nothing has it, to the control `key` names, or to what the
+    // conversation went behind, as one resolved meanwhile does once its reply is posted.
+    function goOnFrom(key) {
+      if (document.activeElement !== document.body) return;
+
+      const keyed = (name) => document.querySelector(`[data-focus-key="${CSS.escape(name)}"]`);
+      (keyed(key) ?? keyed(foldOf(item, thread.id)))?.focus({ preventScroll: true });
     }
 
     function send() {
@@ -133,6 +159,11 @@ export function prAnswers({ readAgain }) {
       show();
       const to = isOpen ? "textarea" : `[data-focus-key="${CSS.escape(keys.reply)}"]`;
       row.querySelector(to).focus({ preventScroll: !isOpen });
+      if (isOpen) return;
+
+      // It may have been listed for its reply alone.
+      redraw();
+      goOnFrom(keys.reply);
     }
 
     function writingBox(sendButton) {
@@ -204,5 +235,5 @@ export function prAnswers({ readAgain }) {
     return row;
   }
 
-  return { answerRow };
+  return { answerRow, isWriting };
 }

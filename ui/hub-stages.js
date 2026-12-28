@@ -8,8 +8,13 @@ import {
   pipelineStatusLabel,
   prNumberOf,
 } from "./runs-overview.js";
-import { buildItemTimeline } from "./timeline-model.js";
-import { isEmbeddablePipeline, issueStageOfPipeline, prMergeKey } from "./pipeline-rules.js";
+import { buildItemTimeline, isFixDropped } from "./timeline-model.js";
+import {
+  isEmbeddablePipeline,
+  isItemLaneDiscarded,
+  issueStageOfPipeline,
+  prMergeKey,
+} from "./pipeline-rules.js";
 import { summarizePostFixReview } from "./review-standing.js";
 
 // Resolves the effective PR record across active-repo `Thread.pullRequest` (which carries
@@ -40,6 +45,8 @@ export function lastRunSummary(item, pipe, selected = null) {
   const linkedOpenPr = item.kind === "issue" && !pr ? (item.linkedPr ?? null) : null;
   const readOnlyPrReview = item.kind === "pullRequest" && !pipe.writablePr;
   const done = pipe.status === "completed";
+  // One whose worktree was freed opens a pull request from its branch.
+  const isKept = threadState === "open" || threadState === "evicted";
   const ended = pipe.status === "failed" || pipe.status === "stopped";
   const readyWritablePr =
     done &&
@@ -67,13 +74,13 @@ export function lastRunSummary(item, pipe, selected = null) {
     // Discarded at its Plan Gate, or its thread ended since (once it finished too, with no
     // pull request): the lanes below start it again.
     says += threadState === "applied" ? ", Applied" : ", Discarded";
-  } else if (done && item.kind === "issue" && threadState === "open") {
+  } else if (done && item.kind === "issue" && isKept) {
     says = "Completed, Ready to Open PR";
   } else if (done && readOnlyPrReview) {
     says = prSubmitted ? "Review Submitted" : "Completed, Ready to Submit Review";
   }
 
-  const readyToOpen = item.kind === "issue" && !pr && !linkedOpenPr && threadState === "open";
+  const readyToOpen = item.kind === "issue" && !pr && !linkedOpenPr && isKept;
   const readyToSubmit = readOnlyPrReview && !prSubmitted && (!pr || pr.state === "open");
   const readyForAction =
     pipe.status === "needsDecision" || readyWritablePr || (done && (readyToOpen || readyToSubmit));
@@ -323,6 +330,53 @@ export function ownFixNoticeOf(item, stage, shown) {
   return { pipelineId: fix.id, text, shown: false, outdated: true, own: true };
 }
 
+// An issue's text without what is no edit of it: a task ticked off, or a line's end.
+const taskOf = (text) =>
+  text
+    .split("\n")
+    .map((line) => line.trimEnd().replace(/^([ \t>]*(?:[-*+]|\d+[.)])[ \t]+)\[[xX]\]/, "$1[ ]"))
+    .join("\n")
+    .trim();
+
+const isEdited = (was, now) => was !== now && taskOf(was ?? "") !== taskOf(now ?? "");
+
+// What the page of issue `item` says over each of its stages but Triage, whose page holds the
+// issue's words: that it was edited, or closed, on GitHub after the work here on it began
+// (`issueWords` of its pipeline keeps what it said then, where that is not the pipeline's own
+// title and body, as with a plan's). `{ text, closed }`, or null, as when that work was dropped, or
+// its pull request merged, which closes the issue.
+export function issueNoticeOf(item, stage) {
+  const pipe = item?.kind === "issue" && item.isActiveRepo ? item.pipeline : null;
+  if (!pipe || !item.hubItem || stage?.id === "triage" || isItemLaneDiscarded(item)) return null;
+
+  const pr = effectiveStagePr(item, pipe);
+  if (pr?.state === "merged") return null;
+
+  if (item.hubItem.closedOnGitHub) {
+    // Its pull request left the list with it: how that ended is still being read.
+    if (pr?.state === "open" && !item.linkedPrItem) return null;
+
+    return { text: "The issue was closed on GitHub after this work began", closed: true };
+  }
+
+  const { issueWords } = pipe;
+  // One made up of the pipeline, and a pipeline that kept no words, tell of no edit.
+  if (item.hubItem.synthetic || !issueWords) return null;
+
+  const isRenamed = isEdited(issueWords.title ?? pipe.title, item.hubItem.title);
+  const isRewritten = isEdited(issueWords.body ?? pipe.body, item.hubItem.body);
+  if (!isRenamed && !isRewritten) return null;
+
+  const what =
+    isRenamed && isRewritten
+      ? "title and description were"
+      : isRenamed
+        ? "title was"
+        : "description was";
+
+  return { text: `The issue's ${what} edited after this work began`, closed: false };
+}
+
 // Whether the embedded side of an issue's Review stage is the work that built it: so it is
 // unless a pipeline of the pull request's own, its review or its fix, is there to show, and
 // while the work's own run waits for an answer. That side is then the way back to the work, and
@@ -388,12 +442,16 @@ function buildPipeOf(item, localPipelineIds) {
 }
 
 // The pipeline the Review stage of `item`, an issue or a pull request, embeds, or null: of an
-// issue whose own run waits for an answer the one that built it, which has the question.
+// issue whose own run waits for an answer the one that built it, which has the question. A fix
+// that was discarded gives way to the review beside it, which may still be posted.
 function reviewPipeOf(item, localPipelineIds) {
   const asking = item.ownRunAsks ? buildPipeOf(item, localPipelineIds) : null;
   if (asking) return asking;
 
-  const own = item.kind === "pr" ? item.pipeline : item.prReviewPipeline;
+  const review = item.prReviewPipeline;
+  if (isFixDropped(item) && isEmbeddablePipeline(review, localPipelineIds)) return review;
+
+  const own = item.kind === "pr" ? item.pipeline : review;
   if (isEmbeddablePipeline(own, localPipelineIds)) return own;
 
   return item.kind === "pr" ? null : buildPipeOf(item, localPipelineIds);

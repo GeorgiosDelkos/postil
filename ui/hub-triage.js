@@ -155,7 +155,7 @@ export function triageParts({
               ? prStageOfPipeline(pipe)
               : pr || linkedOpenPr
                 ? "review_ci"
-                : pipe.status === "completed" && threadState === "open"
+                : pipe.status === "completed" && ["open", "evicted"].includes(threadState)
                   ? "open_pr"
                   : "implement";
           onJumpToStage(targetStage);

@@ -11,6 +11,7 @@ import { plainTitle } from "./line-model.js";
 import { fillInlineMarkdown, fillMarkdown, isLongText, wordsOf } from "./markdown-view.js";
 import { movedSays, noLinesSays, parsePatch } from "./patch.js";
 import { prConversations } from "./pr-comments.js";
+import { reviewFindings, showsFound } from "./pr-found.js";
 import { ownReviews } from "./pr-own-review.js";
 import { viewedFiles } from "./pr-viewed.js";
 import { uiIcon } from "./ui-icons.js";
@@ -92,6 +93,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   const viewed = viewedFiles();
   const conversations = prConversations({ filesOf: diffOf, showFile, redraw });
   const { conversationSection, talksOnLines, lineTalk, talkOf } = conversations;
+  const { foundSection } = reviewFindings({ filesOf: diffOf, showFile, redraw });
   const { ownReviewSection, numberButton, writtenOn, isCommented, isUnposted } = ownReviews({
     redraw,
     headOf,
@@ -154,17 +156,19 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   }
 
   // The brief of `item` in the order it is read: `head`, whether it needs a review and what to
-  // look at, and `rest`, the issues it is for, its own words, what was said of it, its
-  // changes and the engineer's own review.
+  // look at, and `rest`, what Postil's review found, the issues it is for, its own words, what was
+  // said of it, its changes and the engineer's own review.
   // `reviewed` as `verdictOf` takes it, `isBusy` while a run of Postil's is at work on it, and
   // `within` the item whose page this is, an issue's for the pull request it is built in.
-  function briefParts(item, { reviewed = false, isBusy = false, within = null } = {}) {
+  // `isElsewhere` for one of a repository that is not open, whose findings show here alone.
+  function briefParts(item, { reviewed = false, isBusy = false, within = null, isElsewhere } = {}) {
     const isListed = !item.synthetic;
     const isOpen = isListed && !item.endedAs && !item.closedOnGitHub;
 
     return {
       head: isOpen ? [verdictCard(item, reviewed, isBusy)] : [],
       rest: [
+        ...(isOpen && isElsewhere && showsFound(item) ? [foundSection(item)] : []),
         ...issuesSection(item, within),
         aboutSection(item),
         ...(isOpen ? [conversationSection(item), changesSection(item)] : []),
@@ -305,13 +309,15 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     const place = placeIn(read.pull);
     const drawnFor = JSON.stringify([Boolean(read.files), read.error, lookAt, place.asked.size]);
     if (read.section && read.drawnFor === drawnFor) {
-      // Lines whose colours came while another item was open have none yet.
+      const drawn = read.section;
+      // Lines whose colours came while another item was open have none yet. By then a push may
+      // have put the section of other changes in its place.
       requestAnimationFrame(() => {
         showSaid(item);
-        void highlightDiffContainer(read.section);
+        void highlightDiffContainer(drawn);
       });
 
-      return read.section;
+      return drawn;
     }
 
     // Pushed to while it is read, what was open stays open, and the page keeps its height until

@@ -119,6 +119,14 @@ export function hubState() {
     inspMinute: null,
     liveRaf: null,
     timelineClock: null,
+    // What GitHub's list held of the open page's item as last drawn, `{ id, item }`, told of once
+    // the list holds it no more (`tellIfGone`).
+    listedItem: null,
+    // The item of the open page as last drawn, and the one kept so that its page stays, though
+    // nothing lists it any more: the engineer was writing in it, and has not left it since
+    // (`keptWhileWriting`, hub-view.js).
+    drawnItem: null,
+    keptItem: null,
     // The item the clock runs for, as last drawn, and the minute it was drawn in.
     clockItem: null,
     drawnMinute: null,

@@ -17,7 +17,7 @@ use crate::hub::CheckedOut;
 use crate::lane::{self, Lane, WorkKind};
 use crate::repo::Repo;
 use crate::run::pipeline::{
-    ApproveGateRequest, PipelineRun, ReviseGateRequest, StartPipelineRequest,
+    ApproveGateRequest, IssueWords, PipelineRun, ReviseGateRequest, StartPipelineRequest,
 };
 use crate::settings::Settings;
 
@@ -847,6 +847,10 @@ impl Site {
         // The Hub's evaluation of this item, from the Hub's own copy of it: a request cannot
         // say what it is, nor pass off another item's or one the item has outgrown.
         request.evaluation = item.as_ref().and_then(crate::hub::eval::evaluation_note);
+        let words = item
+            .as_ref()
+            .filter(|item| item.kind == WorkKind::Issue)
+            .map(|item| (item.title.clone(), item.body.clone()));
 
         // A run that pushes to a pull request is told its CI failure as the Hub last read it;
         // a request cannot say what it is (`ci_context` is the server's).
@@ -895,6 +899,11 @@ impl Site {
                 request.is_draft = Some(cached.is_draft);
             }
         }
+
+        request.issue_words = words.map(|(title, body)| IssueWords {
+            title: Some(title).filter(|title| *title != request.title),
+            body: Some(body).filter(|body| *body != request.body),
+        });
 
         if !use_memory {
             request.memories.clear();

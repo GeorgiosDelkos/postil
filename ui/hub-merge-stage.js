@@ -71,7 +71,8 @@ export function summarizeMergeCodeReview(
 
   if (submitted) return { value: "Review posted", tone: "attention" };
 
-  const isPast = standing?.state === "stale" || standing?.state === "lane";
+  const isPast =
+    (standing?.state === "stale" && standing.source !== "you") || standing?.state === "lane";
   const here = isPast ? null : reviewLightHere(prHub, standing);
   if (here) return { value: here.label, tone: here.tone, title: here.detail };
 

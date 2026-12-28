@@ -1,6 +1,6 @@
 // Where the review of a pull request stands, from the reviews on record and the runs after them.
 
-import { isReviewAsked, ownReviewOf, reviewNeed } from "./hub.js";
+import { isReviewAsked, ownReviewOf, pastOwnReviewOf, reviewNeed } from "./hub.js";
 import { isLive } from "./run.js";
 import { openFindingsOf, reviewOutcome } from "./run-review.js";
 
@@ -149,6 +149,8 @@ export function reviewStanding({
   if (prItem?.reviewDecision === "CHANGES_REQUESTED") {
     mark("github", posted?.fixSuppressesChangesRequested ? "stale" : "open", 0, "changes");
   }
+
+  if (pastOwnReviewOf(prItem)) mark("you", "stale");
 
   const ownReviews = lane.flatMap(laneReviews);
   if (ownReviews.length > 0) {

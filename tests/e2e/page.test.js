@@ -3508,6 +3508,11 @@ test("with two repositories, the one not open stops its runs in place, asking on
       ...issue(10, "Name the due date", pipeline("R23", null, { status: "needsDecision" })),
       blockedBy: [{ source: "label", reference: "blocked" }],
     },
+    issue(
+      11,
+      "Name the grace days",
+      pipeline("R24", null, { status: "completed", threadState: "evicted" }),
+    ),
   ];
   await page.route(/\/api\/hub(\?|$)/, async (route) => {
     const response = await route.fetch();
@@ -3610,6 +3615,17 @@ test("with two repositories, the one not open stops its runs in place, asking on
     await dock.locator("button.pill:not(.dock-main)", { hasText: start }).waitFor();
     assert.deepEqual(await dock.locator(".dock-main").allTextContents(), ["Answer Decision"]);
   }
+
+  // So does finished work with no pull request yet: it is opened, not built once more.
+  await openLane(page, "issue:/api::11");
+  await stageOf(page, "triage").click();
+  await dock.locator("button.pill:not(.dock-main)", { hasText: "Build" }).waitFor();
+  assert.deepEqual(await dock.locator(".dock-main").allTextContents(), ["Open PR"]);
+  await dock.locator(".dock-main").click();
+  await hub.locator('.spine-stage[data-stage-id="open_pr"][aria-current="step"]').waitFor();
+  await openLane(page, "issue:/api::10");
+  await stageOf(page, "triage").click();
+  await dock.locator(".dock-main", { hasText: "Answer Decision" }).waitFor();
 
   // The blocked one's dock has the most in it, and covers nothing in the smallest window.
   const wide = page.viewportSize();
@@ -4104,6 +4120,7 @@ test("with two repositories, a review and a decision of the one not open say wha
       pullRequest: { url, state: "open", isDraft: false, hasUnpushedCommits: true },
     },
   };
+  let { pipeline } = review;
   await page.route(/\/api\/hub(\/sync)?(\?|$)/, async (route) => {
     const response = await route.fetch();
     await route.fulfill({
@@ -4114,15 +4131,43 @@ test("with two repositories, a review and a decision of the one not open say wha
           { path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 },
           { path: "/api", name: "api", selected: true, exists: true, lastSynced: 1 },
         ],
-        items: [review, posted, deciding, asking, fixing, fixed],
+        items: [{ ...review, pipeline }, posted, deciding, asking, fixing, fixed],
         events: [],
         unreadEvents: 0,
+        // The page reads the Hub again and again while it syncs.
+        syncing: true,
       },
     });
   });
+  let switchStatus = 500;
   await page.route(/\/api\/open$/, (route) =>
-    route.fulfill({ status: 500, body: "no switch here" }),
+    route.fulfill({ status: switchStatus, body: "no switch here" }),
   );
+  let offline = true;
+  let held = null;
+  await page.route(/\/api\/pipelines\?repo=/, async (route) => {
+    if (offline) return route.fulfill({ status: 502, body: "offline" });
+
+    await held?.promise;
+    const findings = [
+      {
+        id: "F1",
+        path: "src/fee.rs",
+        line: 2,
+        text: "Rounded twice <img src=x>",
+        fix: "Round once",
+      },
+      { id: "F2", text: "A better name", settled: true },
+    ];
+
+    return route.fulfill({ json: [{ ...review.pipeline, findings }] });
+  });
+  await page.route(/\/api\/hub\/pull\/diff/, (route) => {
+    const head = "diff --git a/src/fee.rs b/src/fee.rs\n--- a/src/fee.rs\n+++ b/src/fee.rs\n";
+    const diff = `${head}@@ -1,2 +1,2 @@\n one\n-two\n+2\n`;
+
+    return route.fulfill({ json: { diff, cut: 0, head: "a1" } });
+  });
 
   await openHubView(page);
   const hub = page.locator("#hub");
@@ -4158,9 +4203,71 @@ test("with two repositories, a review and a decision of the one not open say wha
   await openLane(page, "pr:/api::19");
   await hub.getByText("PR review ready, 2 findings").first().waitFor();
   assert.equal(await hub.getByText(/PR review clean/).count(), 0);
+
+  // On Triage too the review leads to be posted, not another one, until a fix is picked.
+  await stageOf(page, "triage").click();
+  await hub.locator(".pill:not(.dock-main)", { hasText: "Review PR" }).waitFor();
+  await hub.getByRole("button", { name: "Fix", exact: true }).click();
+  await hub.locator(".dock-main", { hasText: "Fix PR" }).waitFor();
+  await hub.locator(".mode-pills button", { hasText: "Review" }).click();
+  await hub.locator(".dock-main", { hasText: "Submit review" }).click();
+  await hub.locator(".dock-main", { hasText: "Switch to api" }).waitFor();
+
+  // What it found is read here, before a verdict is given: those dealt with before folded, and
+  // one that could not be read says so.
+  const found = hub.locator(".brief-found");
+  await found.getByText("could not be read").waitFor();
+  offline = false;
+  await found.getByRole("button", { name: "Try again" }).click();
+  const first = found.locator(":scope > .brief-thread");
+  await first.getByText("Rounded twice").waitFor();
+  assert.equal(await first.count(), 1);
+  assert.match(await first.innerText(), /F1\s+src\/fee\.rs:2[\s\S]*Suggested fix\s+Round once/);
+  assert.equal(await found.locator("img").count(), 0);
+  await found.getByText("1 finding, Fake", { exact: true }).waitFor();
+  await found.locator("summary", { hasText: "1 finding of the review posted before" }).click();
+  await found.getByText("A better name").waitFor();
+  await first.locator("button.brief-path").click();
+  const pointed = hub.locator(".brief-file[open] .is-pointed");
+  assert.equal(await pointed.getAttribute("data-new"), "2");
+
+  // While the review runs on, what it found before stays until it is read again.
+  held = Promise.withResolvers();
+  const again = page.waitForRequest(/\/api\/pipelines\?repo=/);
+  pipeline = { ...pipeline, status: "running", activeRunId: "R30" };
+  await again;
+  await found.getByText("1 finding, Fake, still at work", { exact: true }).waitFor();
+  assert.equal(await first.count(), 1);
+  assert.equal(await found.getByText("A better name").isVisible(), true);
+  const answered = () => page.waitForResponse(/\/api\/pipelines\?repo=/);
+  const late = answered();
+  held.resolve();
+  await late;
+  const last = answered();
+  ({ pipeline } = review);
+  await last;
+  await found.getByText("1 finding, Fake", { exact: true }).waitFor();
+  // The answer draws the dock again, which a click must not fall into.
+  const settled = () =>
+    page.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+    );
+  await settled();
+
   const asked = page.waitForRequest(/\/api\/open$/);
   await hub.locator(".dock-main", { hasText: "Switch to api" }).click();
   assert.equal(JSON.parse((await asked).postData()).path, "/api");
+
+  // Refused, or asked what becomes of a run: Escape leads back to the page it was asked on.
+  await page.getByText("no switch here").waitFor();
+  await page.keyboard.press("Escape");
+  await first.getByText("Rounded twice").waitFor();
+  switchStatus = 409;
+  await settled();
+  await hub.locator(".dock-main", { hasText: "Switch to api" }).click();
+  await page.getByRole("button", { name: "Keep it running and open" }).waitFor();
+  await page.keyboard.press("Escape");
+  await first.getByText("Rounded twice").waitFor();
 });
 
 // Right after a push the checks GitHub gave are of before it: they are waited for, and no other fix
@@ -12313,11 +12420,12 @@ test("a follow-up typed on a pipeline outlives its thread being read again, and 
   await page.route("**/api/pipelines", (route) => route.fulfill({ json: [done] }));
 
   // The first read answers; those after it are held, as a read again after a run's change is
-  // while it runs.
+  // while it runs, until they are let go.
   const open = { state: "open", mode: "write", branch: "postil/R90", tip: "abc" };
   const held = [];
+  let released = false;
   await page.route(/api\/thread\?id=R90/, (route) =>
-    held.push(route) === 1 ? route.fulfill({ json: open }) : undefined,
+    held.push(route) === 1 || released ? route.fulfill({ json: open }) : undefined,
   );
   await page.reload();
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
@@ -12345,6 +12453,8 @@ test("a follow-up typed on a pipeline outlives its thread being read again, and 
   await page.getByText("Save or clear your draft in Hub before quitting.").waitFor();
   assert.deepEqual(await page.evaluate(() => window.posted), []);
 
+  // The run's end may read the thread once more: that read is answered too.
+  released = true;
   await Promise.all(held.slice(1).map((route) => route.fulfill({ json: open })));
   await box.waitFor();
   assert.equal(await box.inputValue(), "Also rename the guard.");
@@ -12531,6 +12641,23 @@ test("the projects screen lists the projects, and leads back to the open one", a
   await page.locator("#code-pane").waitFor({ state: "visible" });
   assert.equal(await page.locator("#toggle-files").getAttribute("aria-pressed"), "true");
 
+  // Asked for in the Hub, they lead back to it: by Escape, and by the open project's tile.
+  const hub = page.locator("#hub");
+  await page.locator("#toggle-hub").click();
+  await hub.waitFor({ state: "visible" });
+  for (const leave of [() => page.keyboard.press("Escape"), () => tiles.first().click()]) {
+    await page.locator("#repo-name").click();
+    await welcome.waitFor({ state: "visible" });
+    assert.equal(await hub.isVisible(), false);
+    await leave();
+    await hub.waitFor({ state: "visible" });
+    assert.equal(await welcome.isVisible(), false);
+  }
+  await page.locator("#toggle-files").click();
+  await hub.waitFor({ state: "hidden" });
+
+  // With no project opened before there is nowhere to have been.
+  await page.route(/api\/recent$/, (route) => route.fulfill({ json: [] }));
   await page.locator("#repo-name").click();
   await welcome.waitFor({ state: "visible" });
 
@@ -14299,6 +14426,43 @@ test("a pull request an issue's pipeline built and a review read is merged from 
   await page.evaluate(() => window.postil.hubChanged());
   await page.locator("#toast", { hasText: "PR #93 is merged: Round the fees once" }).waitFor();
   await refusal.waitFor({ state: "detached" });
+});
+
+test("the page of an issue closed on GitHub goes home and says so, with a way to it", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  await listIssue(page, repo, { title: "Round the fee" });
+  await page.locator("#toggle-hub").click();
+  await openLane(page, "issue:");
+
+  const closed = {
+    id: "E1",
+    timestamp: 1,
+    repoPath: repo.root,
+    repoName: repo.name,
+    kind: "issue",
+    number: 5,
+    title: "Round the fee",
+    url: "https://github.com/o/r/issues/5",
+    revision: "1",
+    priority: "P2",
+    eventKind: "issueClosed",
+    summary: "Issue closed",
+    read: false,
+  };
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const { root: path, name } = repo;
+    const repos = [{ path, name, selected: true, exists: true, lastSynced: 2 }];
+    const now = { repos, items: [], events: [closed], unreadEvents: 1 };
+    await route.fulfill({ response, json: { ...(await response.json()), ...now } });
+  });
+  await page.evaluate(() => window.postil.hubChanged());
+
+  const says = page.locator("#toast", { hasText: `Issue closed, ${repo.name} #5: Round the fee` });
+  await says.waitFor();
+  await says.getByRole("button", { name: "View on GitHub" }).waitFor();
+  await page.locator("#hub .hub-home").waitFor({ state: "visible" });
 });
 
 test("a pull request no thread of Postil's opened is merged from its Merge stage at the head shown, once, and says there why GitHub refused", async (t) => {
@@ -16655,9 +16819,10 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
     answers.push(sent);
     if (isRefused) return route.fulfill({ status: 502, body: "gh is offline" });
 
+    const { resolved } = said[0];
     said =
       sent.thread === undefined
-        ? [...said, comment("c12", sent.body, ofTheFirst)]
+        ? [...said, comment(`r${answers.length}`, sent.body, { ...ofTheFirst, resolved })]
         : said.map((each) => (each.thread?.id === "T1" ? { ...each, resolved: true } : each));
 
     return route.fulfill({ json: { ok: true } });
@@ -16692,10 +16857,31 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   assert.equal(await asking.getByText("Not done").count(), 0);
   isRefused = false;
 
+  // One a teammate resolves while a reply to it is written stays, the keyboard in that reply; it
+  // is folded once the reply is posted.
+  const settledTalk = talk.locator(".brief-resolved .brief-thread", { hasText: "Why here?" });
+  const resolvedByOther = (resolved) =>
+    said.map((each) => (each.thread?.id === "T1" ? { ...each, resolved } : each));
+  await asking.locator("button", { hasText: "Reply" }).click();
+  await page.keyboard.type("Half ");
+  said = resolvedByOther(true);
+  items = items.map((each) => ({ ...each, updatedAt: "2026-12-26T12:00:00Z" }));
+  await page.evaluate(() => window.postil.hubChanged());
+  await asking.getByText("resolved while you were writing").waitFor();
+  await page.keyboard.type("a reply");
+  assert.equal(await asking.locator("textarea").inputValue(), "Half a reply");
+  assert.equal(await settledTalk.count(), 0);
+  await page.keyboard.press("Meta+Enter");
+  await settledTalk.locator(".is-reply", { hasText: "Half a reply" }).waitFor();
+  assert.equal(await focusKey(), "brief-reply:T1");
+  said = resolvedByOther(false);
+  items = items.map((each) => ({ ...each, updatedAt: "2026-12-26T13:00:00Z" }));
+  await page.evaluate(() => window.postil.hubChanged());
+  await settledTalk.waitFor({ state: "detached" });
+
   // Resolved, it is among those dealt with, where it can be opened again.
   await asking.locator("button", { hasText: "Resolve" }).click();
-  const settled = talk.locator(".brief-resolved .brief-thread", { hasText: "Why here?" });
-  await settled.locator("button", { hasText: "Open again" }).waitFor();
+  await settledTalk.locator("button", { hasText: "Open again" }).waitFor();
   assert.deepEqual(answers.at(-1), { number: 55, thread: "T1", resolved: true });
   await talkedOf.waitFor({ state: "detached" });
 
@@ -16812,6 +16998,56 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   await ci.locator(".brief-said", { hasText: "this?" }).waitFor({ state: "attached" });
   assert.ok(Math.abs((await topOfReview()) - stood) <= 2);
 
+  // Conversations started since come first, and do not push out the one a reply is written in.
+  const readTalkAgain = () =>
+    hub.locator('[data-focus-key="brief-talk-again"]').evaluate((button) => button.click());
+  const saidSoFar = said;
+  said = [comment("d0", "Which one?", { thread: answerable("D0") })];
+  await readTalkAgain();
+  const which = talk.locator(".brief-thread", { hasText: "Which one?" });
+  await which.locator("button", { hasText: "Reply" }).click();
+  await page.keyboard.type("The ");
+  const now = new Date().toISOString();
+  const newer = [1, 2, 3, 4, 5, 6].map((n) => comment(`e${n}`, `New ${n}`, { createdAt: now }));
+  said = [...said, ...newer];
+  await readTalkAgain();
+  await talk.locator("button", { hasText: "Show all 7" }).waitFor();
+  await page.keyboard.type("first");
+  assert.equal(await which.locator("textarea").inputValue(), "The first");
+
+  // What another window wrote there meanwhile is not posted for what this one shows.
+  await page.evaluate(() => localStorage.setItem("postil.replies", '[["D0","Not shown"]]'));
+  await page.evaluate(() => window.postil.hubChanged());
+  await page.waitForTimeout(300);
+  const shownReply = await which.locator("textarea").inputValue();
+  isRefused = true;
+  await which.locator("button", { hasText: "Post reply" }).click();
+  await which.getByText("Not done: gh is offline").waitFor();
+  assert.equal(answers.at(-1).body, shownReply);
+  isRefused = false;
+  await which.locator("textarea").fill("The first");
+
+  // Closed, it goes behind Show all, which has the keyboard then and goes on with the first
+  // conversation that was not listed.
+  await page.keyboard.press("Escape");
+  assert.equal(await which.count(), 0);
+  assert.equal(await focusKey(), "brief-talk-all");
+  await page.keyboard.press("Enter");
+  assert.equal(await page.evaluate(answered), "e6");
+
+  // One resolved while a reply to it is written is folded once that is closed.
+  await which.locator("button", { hasText: "Go on with your reply" }).click();
+  said = said.map((each) => (each.id === "d0" ? { ...each, resolved: true } : each));
+  await readTalkAgain();
+  await which.getByText("resolved while you were writing").waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await talk.locator(":scope > .brief-thread", { hasText: "Which one?" }).count(), 0);
+  assert.equal(await focusKey(), "brief-resolved");
+  said = saidSoFar;
+  await readTalkAgain();
+  await which.waitFor({ state: "detached" });
+  await ci.locator(".brief-own-comment textarea").focus();
+
   // Pushed to while it is typed: it is of an earlier commit, and is typed on in the review. The
   // changes read are of a commit newer still, which what is written next is of.
   shownHead = "d".repeat(40);
@@ -16852,12 +17088,49 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
     "Comment on line 1",
   );
 
+  // Merged by a teammate while words are typed in it, its page stays until it is left.
+  await step("triage").click();
+  const words = own.locator("textarea").last();
+  await words.focus();
+  await page.keyboard.type("One ");
+  const open55 = items;
+  items = items.filter((each) => each.number !== 55);
+  await page.evaluate(() => window.postil.hubChanged());
+  const kept55 = hub.locator('[data-focus-key="kept-notice"]');
+  await kept55.getByText("This pull request is not listed any more").waitFor();
+  await page.keyboard.type("last word");
+  assert.equal(await words.inputValue(), "One last word");
+  assert.equal(await step("triage").getAttribute("aria-current"), "step");
+  await step("merge").click();
+  assert.equal(await step("merge").getAttribute("aria-current"), "step");
+  await kept55.click();
+  await hub.locator(".hub-home").waitFor({ state: "visible" });
+  items = open55;
+  await page.evaluate(() => window.postil.hubChanged());
+  await openLane(page, `pr:${repo.root}::55`);
+  assert.equal(await words.inputValue(), "One last word");
+  assert.equal(await kept55.count(), 0);
+  await words.fill("");
+
   // The issue's own page shows the pull request with the issue's words, but no way to itself.
   await asks.locator("summary").click();
   await asks.locator("button", { hasText: "Open issue #12" }).click();
   await hub.locator(".spine-stage", { hasText: "Build" }).waitFor();
   await asks.locator("strong", { hasText: /^sockets$/ }).waitFor();
   assert.equal(await asks.locator("button").count(), 0);
+
+  // There too a review being written stays, though the pull request alone leaves the Hub.
+  await words.focus();
+  await page.keyboard.type("Half ");
+  items = items.filter((each) => each.number !== 55);
+  await page.evaluate(() => window.postil.hubChanged());
+  await kept55.getByText("This pull request is not listed any more").waitFor();
+  await page.keyboard.type("said");
+  assert.equal(await words.inputValue(), "Half said");
+  await words.fill("");
+  items = open55;
+  await page.evaluate(() => window.postil.hubChanged());
+  await kept55.waitFor({ state: "detached" });
 
   // A trivial one opens on Merge, which leads, past a green Review.
   await openLane(page, `pr:${repo.root}::56`);

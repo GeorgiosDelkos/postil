@@ -774,6 +774,10 @@ const map = diagramView({
   onError: showError,
 });
 
+// Whether the projects on screen were asked for in the Hub, or an open begun there led to them:
+// the way back then leads to it.
+let isFromHub = false;
+
 const welcome = welcomeScreen({
   state,
   welcomeEl,
@@ -781,9 +785,13 @@ const welcome = welcomeScreen({
   guardDraft,
   leaveFocus,
   beforeSwitch: () => files.flushPendingSave(),
-  onBeforeShow: () => hideHub({ persist: false }),
+  onSwitch: showProjects,
+  goBack: leaveProjects,
   onRecentRemoved: (path) => hub.recentRemoved(path),
-  onToggle: () => pressViews(),
+  onToggle() {
+    if (!welcome.isShown()) isFromHub = false;
+    pressViews();
+  },
   projectState: () => {
     const { attentionCount, liveCount } = runsMain.badgeState();
     if (attentionCount > 0) return { tone: "you", text: `${attentionCount} for you` };
@@ -937,8 +945,7 @@ async function openToGoOn(key, pending, { persist = true } = {}) {
 
   welcome.dropQuestion();
   keepPending(key, pending);
-  hideHub({ persist });
-  const outcome = await welcome.requestProject("api/open", pending.repoPath);
+  const outcome = await leaveForProject(pending.repoPath, { persist });
   if (outcome !== true && outcome !== "conflict") dropPending(key);
 }
 
@@ -1045,8 +1052,7 @@ const hub = hubView({
 
     if (guardDraft("opening another project")) return;
 
-    hideHub({ persist: false });
-    void welcome.requestProject("api/open", path);
+    void leaveForProject(path, { persist: false });
   },
   // Refused while a project opens, even for the open one: the server may have opened the
   // next by the time it reads the request.
@@ -1161,10 +1167,7 @@ const finder = palette({
         icon: "grid",
         label: "Switch project",
         key: "⇧⌘O",
-        run() {
-          hideHub({ persist: false });
-          welcome.show();
-        },
+        run: showProjects,
       },
     ].map((entry) => ({ ...entry, quiet: entry.id !== "code" && entry.id !== "settings" }));
     const files = state.projectOpen ? state.repo.files : [];
@@ -1404,6 +1407,33 @@ function hideHub({ persist = true } = {}) {
   pressWorkspace({ persist });
 }
 
+// Shows the projects to switch to, over the Hub or the workspace.
+function showProjects() {
+  // While an open is under way the Hub is hidden already, and `leaveForProject` knows of it.
+  if (!welcome.isShown()) isFromHub = hub.isShown() || (state.switching && isFromHub);
+  hideHub({ persist: false });
+  welcome.show();
+}
+
+// Leaves the Hub or the workspace for the project at `path`. An open that is refused, or asks
+// what becomes of a run, says so on the projects, whose way back leads to where it was asked for.
+// `persist` is `hideHub`'s; resolves as `requestProject` does.
+async function leaveForProject(path, { persist = true } = {}) {
+  if (!welcome.isShown()) isFromHub = hub.isShown();
+  hideHub({ persist });
+  const outcome = await welcome.requestProject("api/open", path);
+  if (!welcome.isShown()) isFromHub = false;
+
+  return outcome;
+}
+
+// Escape on the projects, or a pick of the open one: back to what they were asked for over.
+// Without a project open, only the Hub is there to go back to.
+function leaveProjects() {
+  if (isFromHub) showHub();
+  else if (state.projectOpen) welcome.hide();
+}
+
 // The changes cover the code, and with it a note being written on it: an empty one is closed,
 // and one with text holds them back. Returns whether it does.
 function composerHolds(action) {
@@ -1630,6 +1660,7 @@ pageKeys({
     hideHub,
     showFiles,
     showCode,
+    leaveProjects,
     leaveFocus,
     setTrayOpen,
     inWorkspace,
@@ -1979,8 +2010,7 @@ window.postil = {
     menu.close();
     if (welcome.refuseWhileOpening()) return;
 
-    hideHub();
-    welcome.requestProject("api/open", path);
+    void leaveForProject(path);
   },
   addHubFolder: (path) => {
     menu.close();
@@ -1992,10 +2022,8 @@ window.postil = {
     menu.close();
     if (command === "open-folder") {
       welcome.chooseFolder();
-    } else if (command === "switch-project") {
-      hideHub({ persist: false });
-      welcome.show();
-    } else if (command === "go-to-file") goToFile();
+    } else if (command === "switch-project") showProjects();
+    else if (command === "go-to-file") goToFile();
     else if (command === "settings") {
       wizard.close();
       settings.open();

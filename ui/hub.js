@@ -842,6 +842,15 @@ export function ownReviewOf(item) {
   return own?.headOid && own.headOid === item.headOid ? own : null;
 }
 
+// The same of an earlier commit of it: what they said, and new commits came since. Null while it
+// settles, as its head is not known then.
+export function pastOwnReviewOf(item) {
+  const own = item?.ownReview ?? null;
+  if (item?.settling || !own?.headOid || !item.headOid) return null;
+
+  return own.headOid === item.headOid ? null : own;
+}
+
 // Whether someone waits for the engineer's own review of pull request `item`, asked by name. A
 // draft is not to be reviewed yet.
 export const isReviewAsked = (item) => Boolean(item?.reviewAsked && !item.isDraft);

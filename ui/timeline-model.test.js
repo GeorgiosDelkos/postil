@@ -1350,6 +1350,14 @@ test("a pull request nobody reviewed leads to its review, or to the merge when i
     "You approved it, GitHub asks for another approval",
   );
 
+  // Of an earlier commit: it is to be looked at again, unless what is there now is trivial.
+  const past = { ...ownReview, headOid: "old" };
+  const movedOn = evaluated(true, { ownReview: past });
+  assert.equal(says(movedOn)[2], "review");
+  assert.match(reviewSays(movedOn), /^You reviewed it before the last commits, review it/);
+  assert.equal(says(evaluated(false, { ownReview: past }))[2], "merge");
+  assert.doesNotMatch(reviewSays(evaluated(true, { ownReview: past, settling: true })), /^You/);
+
   // With a review of Postil's under way or not posted, it says so too.
   const withReview = (extra) => {
     const reader = { id: "R9", kind: "pullRequest", status: "completed", stages: [], ...extra };
