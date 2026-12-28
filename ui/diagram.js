@@ -78,9 +78,9 @@ export function curveAt([a, c, d, b], t) {
   return { x: at("x"), y: at("y") };
 }
 
-// Wraps `text` onto at most `maxLines` lines, each with room for `room` lowercase letters (`roomOf`:
-// wide ones take more), breaking on spaces when possible and ellipsising the final line when text
-// overflows, and a word cut to fit a line.
+// Wraps `text` onto at most `maxLines` lines, each with room for `room` lowercase letters
+// (`roomOf`: wide ones take more), breaking on spaces when possible. A word too long for a line is
+// cut, and the last line ends in an ellipsis when text is left over.
 export function wrapLines(text, room, maxLines = 2) {
   const clean = String(text ?? "")
     .trim()

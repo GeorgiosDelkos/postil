@@ -8,8 +8,8 @@ import { closeButton, el, plainButton } from "./dom.js";
 // The most connections listed: the node's dialog has them all.
 const MAX_LINKS = 6;
 
-// `view` is the map's state (diagram-view.js) and `body` holds the drawn diagram, over which the
-// card stands. The callbacks:
+// `view` is the map's state (diagram-view.js), over whose drawn diagram the card stands. The
+// callbacks:
 // - `showCode(box)` shows the code of a laid out node, or a touched one's changes;
 // - `openNode(node)` opens its dialog, and `openDiagram(id)` the diagram inside it;
 // - `select(id)` selects another node, whose card this becomes;
@@ -18,7 +18,6 @@ const MAX_LINKS = 6;
 // - `onClosed()` follows its ×, which had the focus.
 export function diagramPeek({
   view,
-  body,
   showCode,
   openNode,
   openDiagram,
@@ -38,9 +37,7 @@ export function diagramPeek({
     card.className = `map-peek kind-${box.node.kind}`;
     card.replaceChildren(head(box.node), ...about(box.node), actions(box));
 
-    // WebKit's Tab passes a button that does not ask for it.
-    for (const button of card.querySelectorAll("button")) button.tabIndex = 0;
-    // The next stop after the diagram.
+    // The next stop of Tab after the diagram.
     if (!card.isConnected) view.drawn.svg.after(card);
   }
 
