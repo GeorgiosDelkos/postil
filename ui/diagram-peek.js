@@ -37,7 +37,11 @@ export function diagramPeek({
     shownId = id;
     card.className = `map-peek kind-${box.node.kind}`;
     card.replaceChildren(head(box.node), ...about(box.node), actions(box));
-    if (!card.isConnected) body.append(card);
+
+    // WebKit's Tab passes a button that does not ask for it.
+    for (const button of card.querySelectorAll("button")) button.tabIndex = 0;
+    // The next stop after the diagram.
+    if (!card.isConnected) view.drawn.svg.after(card);
   }
 
   function close() {

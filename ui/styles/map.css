@@ -67,6 +67,12 @@
     grid-row: 5;
   }
 
+  /* The name of what is shown stays whole before its counts do. */
+  .map-full .map-crumbs {
+    flex: 1 0 auto;
+    max-width: 75%;
+  }
+
   .map-full .map-top {
     flex: none;
   }
@@ -461,11 +467,7 @@
   display: flex;
   overflow: hidden;
   outline: none;
-  background: color-mix(in srgb, var(--canvas) 45%, var(--surface));
-}
-
-.map-body:has(.map-canvas) {
-  cursor: grab;
+  background-color: color-mix(in srgb, var(--canvas) 45%, var(--surface));
   /* The map's light from above, over a ruled page of dots. */
   background-image:
     radial-gradient(
@@ -481,6 +483,10 @@
   background-size:
     auto,
     24px 24px;
+}
+
+.map-body:has(.map-canvas) {
+  cursor: grab;
 }
 
 .map-body.panning {
