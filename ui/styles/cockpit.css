@@ -1,7 +1,7 @@
 /* The cockpit: the top bar, the timeline, one item's stages, the dock, the sheets and the
    palette. One grid of 8: rows are 48 px, controls 32, both bars 56. Four colours say the
    state, the same in every part: amber waits for you, sage is at work, green is done, red is
-   broken. Primary actions match the timeline heads in light blue, cyan and magenta. */
+   broken. A primary action wears the ink of what it makes (docs/design.md, "The colour map"). */
 
 .tone-you {
   --c: var(--attention);
@@ -23,16 +23,50 @@
   --c: var(--text-muted);
 }
 
-.tone-blue {
+/* What only informs, or waits by itself. */
+.tone-info {
   --c: var(--info);
 }
 
-.tone-cyan {
-  --c: var(--cyan);
+/* The inks, where a thing's kind is all its colour says: a button wears what it makes. */
+.tone-run {
+  --c: var(--run);
 }
 
-.tone-magenta {
+.tone-issue {
+  --c: var(--issue);
+}
+
+.tone-code {
+  --c: var(--code);
+}
+
+.tone-review {
+  --c: var(--review);
+}
+
+.tone-plan {
+  --c: var(--plan);
+}
+
+.tone-map {
   --c: var(--map);
+}
+
+.tone-note {
+  --c: var(--note);
+}
+
+.tone-memory {
+  --c: var(--hippius);
+}
+
+.tone-auto {
+  --c: var(--auto);
+}
+
+.tone-change {
+  --c: var(--added);
 }
 
 .num {
@@ -125,9 +159,12 @@
    the panes' tabs, what waits behind an item's icons, the finder and the menus. An action's icon
    has no kind and stays grey, and a state's colour is never set here. */
 [data-kind="timeline"],
-[data-kind="issue"],
 [data-kind="run"] {
-  --kind: var(--cyan);
+  --kind: var(--run);
+}
+
+[data-kind="issue"] {
+  --kind: var(--issue);
 }
 
 [data-kind="code"],
@@ -151,9 +188,21 @@
   --kind: var(--hippius);
 }
 
-[data-kind="plan"],
+[data-kind="plan"] {
+  --kind: var(--plan);
+}
+
+[data-kind="review"] {
+  --kind: var(--review);
+}
+
+/* A verb among the kinds: steel, so that it is told apart and names nothing. */
 [data-kind="search"] {
   --kind: var(--info);
+}
+
+[data-kind="auto"] {
+  --kind: var(--auto);
 }
 
 :is(.top-views, .sidebar-modes, .tray-tabs, .sheet-middle, .peeks, .detail-tabs, .palette-row)
@@ -322,22 +371,10 @@
   color: var(--c);
 }
 
-/* Primary dock and sheet actions match the timeline heads: tinted dark surface, coloured
-   ring and soft halo, in cool action colours so they stay distinct from status lights. */
-.pill.is-main {
-  --c: var(--info);
-}
-
-.pill.is-main.tone-blue {
-  --c: var(--info);
-}
-
-.pill.is-main.tone-cyan {
-  --c: var(--cyan);
-}
-
-.pill.is-main.tone-magenta {
-  --c: var(--map);
+/* A primary dock or sheet action: tinted dark surface, a ring and a soft halo, in the ink of
+   what it makes (its `tone-` class), and near white when it makes nothing that has a kind. */
+:where(.pill.is-main) {
+  --c: var(--text-strong);
 }
 
 .pill.is-main,
@@ -393,7 +430,10 @@
   min-height: 56px;
   padding: 0 12px;
   border-radius: 28px;
-  background: var(--raised);
+  /* Glass: what scrolls under the dock shows through it, blurred. */
+  background: color-mix(in srgb, var(--raised) 72%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(1.5);
+  backdrop-filter: blur(20px) saturate(1.5);
   box-shadow:
     inset 0 0 0 1px var(--border-strong),
     var(--shadow-small);
@@ -548,12 +588,36 @@
   height: 560px;
   margin-left: -550px;
   border-radius: 50%;
-  background: radial-gradient(
-    closest-side,
-    color-mix(in srgb, var(--c) 18%, transparent),
-    transparent
-  );
+  background:
+    var(--grain),
+    radial-gradient(closest-side, color-mix(in srgb, var(--c) 18%, transparent), transparent);
+  /* The grain ends where the light does. */
+  mask-image: radial-gradient(closest-side, var(--text), transparent);
   pointer-events: none;
+}
+
+/* The light of the other views, in the ink of each: violet over the code, orchid over the map.
+   It shows where the canvas does, behind the top bar and the rail. */
+body:not(.hub-mode, .welcome-mode)::before {
+  --c: var(--code);
+  content: "";
+  position: fixed;
+  z-index: -1;
+  top: -340px;
+  left: 50%;
+  width: 1100px;
+  height: 560px;
+  margin-left: -550px;
+  border-radius: 50%;
+  background:
+    var(--grain),
+    radial-gradient(closest-side, color-mix(in srgb, var(--c) 13%, transparent), transparent);
+  mask-image: radial-gradient(closest-side, var(--text), transparent);
+  pointer-events: none;
+}
+
+body.map-alone::before {
+  --c: var(--map);
 }
 
 /* ---- Timeline -------------------------------------------------------------------------- */
@@ -697,6 +761,12 @@
   min-height: 0;
   margin: 0 -14px;
   padding: 0 14px 96px;
+  /* The lanes dissolve before the dock that floats over their foot, and none is cut by it. */
+  mask-image: linear-gradient(
+    to bottom,
+    var(--text) calc(100% - 88px),
+    transparent calc(100% - 20px)
+  );
   scrollbar-width: none;
 }
 
@@ -779,6 +849,12 @@
   place-items: center;
   height: 32px;
   color: var(--text-muted);
+}
+
+/* The lane's icon is in the ink of what the lane is; its head, at Now, in the light of how it
+   stands. */
+.line-kind > .ui-icon[data-kind] {
+  color: var(--kind);
 }
 
 .line-title {
@@ -1025,6 +1101,16 @@
   box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
+/* A stage's icon is in the ink of what the stage makes, its ring in the light of how it stands.
+   The stages still to come on a lane are many, so theirs is the ink at half strength. */
+.spine-head > .ui-icon[data-kind] {
+  color: var(--kind);
+}
+
+.line-next > .ui-icon[data-kind] {
+  color: color-mix(in srgb, var(--kind) 55%, var(--text-muted));
+}
+
 .line-head.tone-you,
 .line-head.tone-fail,
 .line-head.tone-work,
@@ -1160,6 +1246,35 @@ a.line-blocked:hover {
   width: 16px;
   height: 16px;
   color: var(--text-strong);
+}
+
+/* On a lane, the agent at work wears its own colour as a ring round its logo, and nowhere
+   else: the logo itself stays the text's. */
+.line-act .agent-logo[data-agent] {
+  margin: 0 5px;
+  border-radius: 999px;
+  outline: 1.5px solid var(--agent, var(--border-strong));
+  outline-offset: 3px;
+}
+
+[data-agent="claude"] {
+  --agent: var(--agent-claude);
+}
+
+[data-agent="codex"] {
+  --agent: var(--agent-codex);
+}
+
+[data-agent="antigravity"] {
+  --agent: var(--agent-antigravity);
+}
+
+[data-agent="grok"] {
+  --agent: var(--agent-grok);
+}
+
+[data-agent="opencode"] {
+  --agent: var(--agent-opencode);
 }
 
 .line-all-clear {
@@ -1378,6 +1493,11 @@ a.line-blocked:hover {
   height: 100%;
   overflow-y: auto;
   padding: 0 0 96px;
+  mask-image: linear-gradient(
+    to bottom,
+    var(--text) calc(100% - 88px),
+    transparent calc(100% - 20px)
+  );
 }
 
 .hub-stage-wb-embedded {
@@ -2399,7 +2519,7 @@ button.sheet-row:hover {
   overflow: hidden;
   border: 0;
   background: none;
-  color: var(--info);
+  color: var(--code);
   font: var(--code-font-size)/24px var(--font-mono);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3322,15 +3442,16 @@ button.sheet-row:hover {
   box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
-/* Leading the dock, as the review of a draft does, it wears the main pill's ring. */
+/* Leading the dock, as the review of a draft does, it wears the main pill's ring, in a
+   review's ink. */
 .dock .split-button.is-main .button {
-  background: color-mix(in srgb, var(--cyan) var(--glow-fill), var(--surface));
-  box-shadow: inset 0 0 0 1.5px var(--cyan);
-  color: var(--cyan);
+  background: color-mix(in srgb, var(--review) var(--glow-fill), var(--surface));
+  box-shadow: inset 0 0 0 1.5px var(--review);
+  color: var(--review);
 }
 
 .dock .split-button.is-main .button:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--cyan) var(--glow-fill-hover), var(--surface));
+  background: color-mix(in srgb, var(--review) var(--glow-fill-hover), var(--surface));
 }
 
 .dock .split-button.is-main > .button:first-child {
@@ -3793,7 +3914,6 @@ body.welcome-mode > .hub {
    projects as a table of contents on the right. `--day` is the hour's colour (welcome.js). */
 .welcome {
   --day: var(--accent);
-  --serif: "New York", ui-serif, "Iowan Old Style", "Palatino", Georgia, serif;
   grid-row: 2;
   display: grid;
   align-content: safe center;
@@ -4503,4 +4623,233 @@ body:has(dialog:modal) .toast {
 .hover-hint kbd {
   flex: none;
   color: var(--text-muted);
+}
+
+/* ---- Touch ----------------------------------------------------------------------------- */
+
+/* A control dims under the pointer and comes back (docs/design.md, "Motion"). It keeps its
+   size: one that shrank would let go of a click at its edge. */
+.pill,
+.button,
+.icon-button,
+.repo-pill {
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    box-shadow 200ms ease,
+    color 120ms ease,
+    opacity 120ms ease,
+    filter 240ms ease;
+}
+
+:is(.pill, .button, .icon-button, .repo-pill):active:not(:disabled) {
+  filter: brightness(0.84);
+  transition-duration: 120ms, 120ms, 200ms, 120ms, 120ms, 60ms;
+}
+
+/* In a group where one of several is lit, the wash slides from the one to the next
+   (motion.js): a node of its own while it moves, over the group's ground and under its
+   buttons. */
+.segmented,
+.top-views,
+.sidebar-modes,
+.tray-tabs {
+  position: relative;
+  isolation: isolate;
+}
+
+.slide-thumb {
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+}
+
+/* A count that changed rolls in (motion.js), which a line box cannot. */
+.rolls {
+  display: inline-block;
+}
+
+/* What was sent leaves its card and lands in the tab that shows its run (motion.js). */
+.send-ghost {
+  position: fixed;
+  z-index: 50;
+  border: 1px solid var(--note);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--note) 14%, transparent);
+  box-shadow: 0 0 24px color-mix(in srgb, var(--note) 40%, transparent);
+  pointer-events: none;
+}
+
+.takes-hit {
+  animation: takes-hit 460ms cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+
+@keyframes takes-hit {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--run) 70%, transparent);
+  }
+
+  35% {
+    scale: 1.18;
+  }
+
+  100% {
+    box-shadow: 0 0 0 12px transparent;
+  }
+}
+
+/* ---- Settling -------------------------------------------------------------------------- */
+
+/* Work that ends has one moment (line-view.js, spine-view.js), in the light of how it ended:
+   a light runs down a lane that is done, and a stage's ring blooms. What broke also shakes. */
+.line-lane.is-settling {
+  background-image: linear-gradient(
+    100deg,
+    transparent 25%,
+    color-mix(in srgb, var(--c) 30%, transparent) 50%,
+    transparent 75%
+  );
+  background-size: 60% 100%;
+  background-repeat: no-repeat;
+  animation: lane-settle 900ms cubic-bezier(0.3, 0, 0.2, 1) both;
+}
+
+.line-lane.is-settling.tone-fail {
+  animation:
+    lane-settle 900ms cubic-bezier(0.3, 0, 0.2, 1) both,
+    settle-shake 320ms ease-in-out;
+}
+
+@keyframes lane-settle {
+  from {
+    background-position: -150% 0;
+  }
+
+  to {
+    background-position: 250% 0;
+  }
+}
+
+.spine-head.is-settling {
+  animation: settle-bloom 720ms ease-out;
+}
+
+.spine-stage.tone-fail .spine-head.is-settling {
+  animation:
+    settle-bloom 720ms ease-out,
+    settle-shake 320ms ease-in-out;
+}
+
+@keyframes settle-bloom {
+  from {
+    box-shadow:
+      inset 0 0 0 1.5px var(--c),
+      0 0 0 0 color-mix(in srgb, var(--c) 60%, transparent);
+  }
+
+  to {
+    box-shadow:
+      inset 0 0 0 1.5px color-mix(in srgb, var(--c) 70%, transparent),
+      0 0 0 16px transparent;
+  }
+}
+
+@keyframes settle-shake {
+  20% {
+    translate: -2px 0;
+  }
+
+  50% {
+    translate: 2px 0;
+  }
+
+  80% {
+    translate: -1px 0;
+  }
+}
+
+/* ---- Light under the pointer ----------------------------------------------------------- */
+
+/* A card's ground is a little lighter where the pointer is (motion.js sets `--px` and `--py`,
+   from the card's own corner). After the cards' own hover and as strong, whose `background`
+   would take it away. */
+.note:hover,
+.note-item > .note:hover,
+.line-lane:hover,
+.project-tile:is(:hover, :focus-visible):not(:disabled) {
+  background-image: radial-gradient(
+    180px circle at var(--px, -400px) var(--py, -400px),
+    var(--pointer-light),
+    transparent
+  );
+}
+
+/* The welcome screen's dots are lit around the pointer, in the hour's colour: the same grid
+   again, from the screen's own corner (`--bx`, `--by`), seen only near the pointer. */
+.welcome {
+  isolation: isolate;
+}
+
+.welcome::after {
+  content: "";
+  position: fixed;
+  z-index: -1;
+  inset: var(--by, 0) 0 0 var(--bx, 0);
+  background: radial-gradient(
+      circle,
+      color-mix(in srgb, var(--day) 60%, var(--text-strong)) 1px,
+      transparent 1.5px
+    )
+    0 0 / 24px 24px;
+  mask-image: radial-gradient(
+    170px circle at var(--px, -400px) var(--py, -400px),
+    var(--text),
+    transparent
+  );
+  pointer-events: none;
+}
+
+/* ---- Sheets ---------------------------------------------------------------------------- */
+
+/* A sheet under settings, a form or the wizard steps back, so two sheets read as two. */
+:is(.sheet, .note-dialog)[open] {
+  transition:
+    scale 180ms ease,
+    filter 180ms ease;
+}
+
+:is(.sheet, .note-dialog)[open]:has(~ :is(.settings, .wizard, #form-sheet, #update-sheet)[open]) {
+  scale: 0.97;
+  filter: brightness(0.72);
+}
+
+/* ---- Under a header -------------------------------------------------------------------- */
+
+/* A pane's header casts a shadow once something has scrolled under it, and none before. */
+@supports (animation-timeline: scroll()) {
+  .code-column,
+  .sidebar,
+  .tray {
+    timeline-scope: --under-header;
+  }
+
+  #code,
+  #files,
+  #notes {
+    scroll-timeline: --under-header block;
+  }
+
+  :is(.code-column, .sidebar, .tray) > .pane-header {
+    position: relative;
+    z-index: 1;
+    animation: header-shadow linear both;
+    animation-timeline: --under-header;
+    animation-range: 0 32px;
+  }
+}
+
+@keyframes header-shadow {
+  to {
+    box-shadow: 0 10px 14px -12px var(--header-shadow);
+  }
 }

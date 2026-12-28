@@ -322,6 +322,24 @@ body.hub-mode > .divider {
   color: var(--text-muted);
 }
 
+/* How pressing an item is, more or less of one light and never a hue of its own: the most
+   pressing filled, the next outlined, the least dim. */
+.hub-label-chip.is-p0 {
+  border-color: transparent;
+  background: var(--removed);
+  color: var(--canvas);
+  font-weight: 600;
+}
+
+.hub-label-chip.is-p1 {
+  border-color: color-mix(in srgb, var(--attention) 50%, transparent);
+  color: var(--attention);
+}
+
+.hub-label-chip.is-p3 {
+  opacity: 0.6;
+}
+
 .hub-subhead {
   margin: 0;
   line-height: 1.25;

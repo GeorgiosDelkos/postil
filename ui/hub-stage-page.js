@@ -1,7 +1,7 @@
 // What the stage shown of an item draws when neither the Work nor the Plan view is mounted in it:
 // its cards, and the dock under them with what can be done there.
 
-import { iconButton, mainPill, peekRow } from "./cockpit-parts.js";
+import { demote, iconButton, mainPill, peekRow } from "./cockpit-parts.js";
 import {
   availableEmbeddedKeyForStage,
   endedBeforeElsewhere,
@@ -266,6 +266,7 @@ export function stagePages({
         title: number ? `Built in PR #${number}` : "A pull request is open",
         hint: "Its checks and its review are in the next stage.",
         primaryLabel: "Review and CI",
+        primaryTone: "review",
         onPrimary: () => jump("review_ci"),
         secondaryLabel: "Triage",
         onSecondary: () => jump("triage"),
@@ -277,6 +278,7 @@ export function stagePages({
       title: "Nothing built yet",
       hint: "Pick a lane in Triage and start it there.",
       primaryLabel: "Pick a lane",
+      primaryTone: "run",
       onPrimary: () => jump("triage"),
     });
   }
@@ -288,6 +290,7 @@ export function stagePages({
       icon: "bolt",
       ...fixSay(pipe, selected.repoName),
       primaryLabel: pipe ? `Switch to ${selected.repoName}` : "Review and CI",
+      primaryTone: pipe ? null : "review",
       onPrimary: pipe ? switchRepo : () => jump("review_ci"),
     });
     card.nodes.push(...decisionBanner(pipe));
@@ -313,6 +316,7 @@ export function stagePages({
           ? `${written(`${prHub.headRef || "branch"} → ${prHub.baseRef || "main"}`)} · +${prHub.additions} −${prHub.deletions} (${filesLabel(prHub.changedFiles)})`
           : "Its checks and its review are in the next stage.",
         primaryLabel: "Review and CI",
+        primaryTone: "review",
         onPrimary: () => jump("review_ci"),
         secondaryLabel: prHub ? `Open PR #${prHub.number}` : null,
         onSecondary: prHub ? () => revealItem(prHub) : null,
@@ -346,6 +350,7 @@ export function stagePages({
       title: "No pull request yet",
       hint: "When the work is done, its draft is opened from here.",
       primaryLabel: left ? "See the work" : "Pick a lane",
+      primaryTone: "run",
       onPrimary: () => jump(left ? "implement" : "triage"),
     });
   }
@@ -394,10 +399,12 @@ export function stagePages({
 
     const prHub = selected.kind === "pr" ? item : selected.linkedPrItem;
     if (!prHub) {
-      let [primaryLabel, to] = ["Pick a lane", "triage"];
+      let [primaryLabel, primaryTone, to] = ["Pick a lane", "run", "triage"];
       if (laneLeft(at)) {
         const isDone = pipe.status === "completed";
-        [primaryLabel, to] = isDone ? ["Open PR", "open_pr"] : ["See the work", "implement"];
+        [primaryLabel, primaryTone, to] = isDone
+          ? ["Open PR", "code", "open_pr"]
+          : ["See the work", "run", "implement"];
       }
 
       return buildStageFallbackCard({
@@ -405,6 +412,7 @@ export function stagePages({
         title: "Nothing to review yet",
         hint: "Checks and reviews show here once a pull request is open.",
         primaryLabel,
+        primaryTone,
         onPrimary: () => jump(to),
       });
     }
@@ -426,7 +434,7 @@ export function stagePages({
     const picksFix = ui.prMode === "fix" && stage.next !== "push";
     const there = active || lead || picksFix ? null : reviewThere(at);
     if (lead || there) {
-      for (const act of starts) act.classList.remove("is-main", "dock-main", "tone-cyan");
+      for (const act of starts) demote(act);
     }
 
     const brief = briefOfPull(prHub, selected);
@@ -466,11 +474,8 @@ export function stagePages({
     if (selected.isActiveRepo || !pipe?.id || !why) return null;
 
     const { repoPath, repoName } = selected;
-    const go = mainPill(
-      `Switch to ${repoName}`,
-      "arrowRight",
-      () => goToPipeline(repoPath, pipe.id, null),
-      "cyan",
+    const go = mainPill(`Switch to ${repoName}`, "arrowRight", () =>
+      goToPipeline(repoPath, pipe.id, null),
     );
     go.title = `Pipeline ${pipe.id} is there. Switch to that repository to ${why}.`;
 
@@ -514,14 +519,14 @@ export function stagePages({
           LANE_WORK.has(id) &&
           (state === "active" || (id === "implement" && state === "attention")),
       );
-      if (work) return mainPill("See the work", "activity", () => jump(work.id));
+      if (work) return mainPill("See the work", "activity", () => jump(work.id), "run");
 
       // Failed is the review before the pull request: the work itself is done.
       const opens = ["attention", "failed"];
       const waits =
         isDone && stages.some((each) => each.id === "open_pr" && opens.includes(each.state));
 
-      return waits ? mainPill("Open PR", "pr", () => jump("open_pr"), "cyan") : null;
+      return waits ? mainPill("Open PR", "pr", () => jump("open_pr"), "code") : null;
     }
 
     if (ui.prMode === "fix" || reviewStageOf(selected)?.next !== "submit") return null;
@@ -532,7 +537,7 @@ export function stagePages({
       jump("review_ci");
     };
 
-    return mainPill("Submit review", "shieldCheck", toReview, "cyan");
+    return mainPill("Submit review", "shieldCheck", toReview, "review");
   }
 
   // Triage: how much care it needs, then what there is to know, behind an icon each.

@@ -2,6 +2,7 @@
 
 import { el, plainButton, statusIcon } from "./dom.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
+import { streamTail } from "./motion.js";
 import { foldRun } from "./run-fold.js";
 import { CHECK_MARKS, CHECK_WORDS, evidence } from "./run-checks.js";
 import { iconKind, isLive, statusLine, statusWord, stepKey, toolMark, toolRow } from "./run.js";
@@ -145,6 +146,7 @@ export function buildTurnSection({
 
       let current = node;
       let raf = null;
+      let tail = placeholder ? null : streamTail(node);
       streamed.push(() => {
         const now = replyShown(runs.byId(turn.id) ?? turn);
         if (now === reply) return;
@@ -163,9 +165,11 @@ export function buildTurnSection({
               current.replaceWith(prose);
               current = prose;
               placeholder = false;
+              tail = streamTail(prose);
             }
 
             fillMarkdown(current, reply);
+            tail();
           });
         });
       });

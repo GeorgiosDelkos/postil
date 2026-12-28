@@ -21,6 +21,7 @@ export function notesList(notes, cards, { canSend, openSend, selectNote, sendAlo
   if (canSend && waiting > 0) {
     const send = pill("Send", () => openSend(), {
       main: true,
+      tone: "run",
       icon: "arrowUp",
       key: "notes-send",
     });

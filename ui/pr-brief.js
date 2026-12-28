@@ -39,7 +39,7 @@ const SIGNS = { add: "+", del: "−" };
 const STATUS = {
   added: ["plus", "done", "Added"],
   deleted: ["minus", "fail", "Deleted"],
-  modified: ["pencil", "blue", "Changed"],
+  modified: ["pencil", "info", "Changed"],
 };
 
 // What the head of the brief says of pull request `item`: `{ tone, icon, title, why, busy }`.

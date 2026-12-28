@@ -409,7 +409,7 @@ export function launchParts({
 
   // Leads to the lane `pipe` of issue `item`, where the decision it waits for is answered.
   function decisionAct(item, pipe, { onJumpToStage, isActiveRepo }) {
-    const button = plainButton("pill dock-main is-main tone-cyan");
+    const button = plainButton("pill dock-main is-main tone-you");
     button.append(uiIcon("alertCircle"), el("span", "", "Answer Decision"));
     button.addEventListener("click", () => {
       if (isActiveRepo && onJumpToStage) onJumpToStage("implement");
@@ -420,7 +420,7 @@ export function launchParts({
   }
 
   function runActs(item, pipe, { onJumpToStage, isActiveRepo }) {
-    const goBtn = plainButton("pill dock-main is-main");
+    const goBtn = plainButton("pill dock-main is-main tone-run");
     goBtn.append(
       uiIcon(pipe.status === "awaitingGate" ? "plan" : "activity"),
       el(
@@ -468,12 +468,12 @@ export function launchParts({
       acts.push(pipeBtn);
     }
     if (linkedPrHubItem) {
-      const openPrBtn = plainButton("pill dock-main is-main tone-cyan");
+      const openPrBtn = plainButton("pill dock-main is-main tone-code");
       openPrBtn.append(uiIcon("pr"), el("span", "", `Open ${prLabel}`));
       openPrBtn.addEventListener("click", () => revealItem(linkedPrHubItem));
       acts.push(openPrBtn);
     } else if (webUrl(issuePr.url)) {
-      const ghPrLink = el("a", "pill dock-main is-main tone-cyan");
+      const ghPrLink = el("a", "pill dock-main is-main tone-code");
       ghPrLink.href = webUrl(issuePr.url);
       ghPrLink.rel = "noopener noreferrer";
       ghPrLink.append(uiIcon("externalLink"), el("span", "", `View ${prLabel}`));
@@ -510,7 +510,7 @@ export function launchParts({
         : blocked
           ? "Start anyway"
           : "Implement";
-    const startBtn = el("button", leads && !blocked ? "pill dock-main is-main" : "pill");
+    const startBtn = el("button", leads && !blocked ? "pill dock-main is-main tone-run" : "pill");
     if (blocked) startBtn.title = `${blocked.title}: not recommended to start`;
     startBtn.type = "button";
     startBtn.disabled = ui.launching || (Boolean(ui.stagePreviewError) && !ui.customStages);

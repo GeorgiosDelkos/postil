@@ -15,7 +15,7 @@ export function followUpForm({ store, root, latest, busyThread, onSentBehind, on
   input.rows = 3;
   input.setAttribute("aria-label", "Follow-up");
   const why = el("span", "note-dialog-why");
-  const button = el("button", "button primary");
+  const button = el("button", "button primary tone-run");
   button.type = "submit";
   const dictation = attachDictation(input);
   const actions = el("div", "follow-up-actions");

@@ -3,6 +3,7 @@
 // notes stand beside their lines (notes-margin.js) until the engineer asks for all of them.
 
 import { $, el, keepFocus, plainButton } from "./dom.js";
+import { roll } from "./motion.js";
 import { noteCards } from "./note-cards.js";
 import { onLines } from "./note-place.js";
 import { notesMargin } from "./notes-margin.js";
@@ -99,9 +100,10 @@ export function notesTray({
     allButton.setAttribute("aria-pressed", String(listAll));
     code.placeComposer();
     const count = state.notes.length;
-    $("note-count").textContent = state.send
-      ? step.countWords()
-      : `${count} ${count === 1 ? "note" : "notes"}`;
+    roll(
+      $("note-count"),
+      state.send ? step.countWords() : `${count} ${count === 1 ? "note" : "notes"}`,
+    );
     step.renderBar();
     drawNoteDetail();
 
@@ -138,6 +140,7 @@ export function notesTray({
     const elsewhere = state.notes.length - here.length;
     const last = Math.max(0, state.file.lines.length - 1);
     const lineOf = (note) => (onLines(note) ? Math.min(note.lines.start - 1, last) : 0);
+    const lastLineOf = (note) => (onLines(note) ? Math.min(note.lines.end - 1, last) : 0);
     const key = JSON.stringify([
       "margin",
       state.file.path,
@@ -161,7 +164,11 @@ export function notesTray({
     }
 
     margin.show(
-      here.map((note) => ({ line: lineOf(note), node: noteItem(note, cardById.get(note.id)) })),
+      here.map((note) => ({
+        line: lineOf(note),
+        last: lastLineOf(note),
+        node: noteItem(note, cardById.get(note.id)),
+      })),
       foot,
     );
   }

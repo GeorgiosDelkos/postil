@@ -2,6 +2,7 @@
 // between them. tree.js has its rules, and file-rows.js its rows.
 
 import { isFolderRow, rowOf, rowSelector } from "./file-rows.js";
+import { once } from "./motion.js";
 import { ancestors, folderCounts, visibleRows } from "./tree.js";
 
 // The height of a row in pixels, as app.css has it (`.file, .dir { height: var(--control-lg) }`),
@@ -9,6 +10,10 @@ import { ancestors, folderCounts, visibleRows } from "./tree.js";
 const ROW_HEIGHT = 32;
 const OVERSCAN = 20;
 const PADDING_BOTTOM = 8;
+
+// Rows new to a tree already drawn arrive one after another (`.arriving` in app.css), each
+// `--i` steps after the first, and those past `MAX_STAGGER` with it.
+const MAX_STAGGER = 10;
 
 // `treeRow(item, totals)` draws a row (file-rows.js), and `setFolderOpen(path, open)` opens or
 // closes a folder and draws the list again.
@@ -20,6 +25,8 @@ export function fileTree({ state, filesEl, treeRow, setFolderOpen }) {
   let items = [];
   let indexByPath = new Map();
   let totals = new Map();
+  // The repository whose tree is drawn: another one's rows are not new to this tree.
+  let root = null;
   // The rows drawn, `[first, last)`.
   let drawn = { first: 0, last: 0 };
   // One row is in the Tab order, and the arrow keys move between rows (the ARIA tree pattern):
@@ -40,12 +47,18 @@ export function fileTree({ state, filesEl, treeRow, setFolderOpen }) {
     shown = true;
     filesEl.setAttribute("role", "tree");
     totals = folderCounts(state.noteCountByPath);
+    const known = indexByPath;
     items = visibleRows(state.tree, state.expanded);
     indexByPath = new Map(items.map(({ path }, index) => [path, index]));
+    // A folder just opened, or a file just made: not the first tree, nor another project's.
+    const sameRoot = root === (state.repo?.root ?? null);
+    root = state.repo?.root ?? null;
+    const added = items.filter(({ path }) => !known.has(path)).map(({ path }) => path);
+    const arriving = new Set(sameRoot && known.size > 0 ? added : []);
     tabStopPath =
       [focusedPath(), state.file?.path, tabStopPath].find(has) ?? items[0]?.path ?? null;
 
-    drawWindow({ force: true });
+    drawWindow({ force: true, arriving });
   }
 
   // The list shows something else: nothing of the tree is left to scroll or to take the arrow
@@ -61,8 +74,8 @@ export function fileTree({ state, filesEl, treeRow, setFolderOpen }) {
   }
 
   // Draws the rows in view and those around them, unless they are drawn already (`force` draws
-  // them all the same).
-  function drawWindow({ force = false } = {}) {
+  // them all the same). The rows of the paths in `arriving` come in one after another.
+  function drawWindow({ force = false, arriving = new Set() } = {}) {
     if (!shown) return;
 
     const count = items.length;
@@ -99,9 +112,15 @@ export function fileTree({ state, filesEl, treeRow, setFolderOpen }) {
     if (focused && !isDrawn(focused)) focused = tabStopPath;
 
     tabStopRow = null;
+    let step = 0;
     const fragment = document.createDocumentFragment();
     for (const item of items.slice(first, last)) {
       const row = treeRow(item, totals);
+      if (arriving.has(item.path)) {
+        row.classList.add("arriving");
+        once(row, "arriving");
+        row.style.setProperty("--i", String(Math.min(step++, MAX_STAGGER)));
+      }
       const isTabStop = item.path === tabStopPath;
       row.tabIndex = isTabStop ? 0 : -1;
       if (isTabStop) tabStopRow = row;

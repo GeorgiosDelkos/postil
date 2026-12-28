@@ -111,6 +111,7 @@ export function planGate({
         }).then(gone),
       {
         main: true,
+        tone: "done",
         icon: "check",
         disabled: ui.gateBusy,
         key: `gate-approve:${pipeline.id}`,

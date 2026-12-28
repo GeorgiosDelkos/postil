@@ -4,6 +4,7 @@
 // `.run-message` and `.hub-prose`, and a single line's marks under `.md-inline`.
 
 import { appendSeen, el, seenCode } from "./dom.js";
+import { streamTail } from "./motion.js";
 import { codeNode } from "./markdown-code.js";
 import { inline, inlinePlainText } from "./markdown-inline.js";
 import {
@@ -207,6 +208,8 @@ export function fillInlineMarkdown(node, text, { files = true, links = true } = 
 // with. It is drawn once a frame at most, and only while the view is on the page.
 export function markdownStream(view, shown, read) {
   let frame = null;
+  const tail = streamTail(view);
+
   return () => {
     const now = read();
     if (now === null || now === shown) return;
@@ -216,7 +219,10 @@ export function markdownStream(view, shown, read) {
 
     frame = requestAnimationFrame(() => {
       frame = null;
-      if (view.isConnected) fillMarkdown(view, shown);
+      if (!view.isConnected) return;
+
+      fillMarkdown(view, shown);
+      tail();
     });
   };
 }

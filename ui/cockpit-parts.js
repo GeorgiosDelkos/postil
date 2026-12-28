@@ -86,6 +86,28 @@ export function mainPill(label, icon, run, tone = null) {
   return button;
 }
 
+// The classes a main pill wears for what it makes or answers (ui/styles/cockpit.css).
+const MAIN_TONES = [
+  "tone-run",
+  "tone-issue",
+  "tone-code",
+  "tone-review",
+  "tone-plan",
+  "tone-map",
+  "tone-note",
+  "tone-memory",
+  "tone-auto",
+  "tone-change",
+  "tone-done",
+  "tone-you",
+];
+
+// Makes `button` no longer the one thing to do next: it keeps its place and loses the main
+// pill's ring, and with it the ink of what it makes.
+export function demote(button) {
+  button.classList.remove("is-main", "dock-main", ...MAIN_TONES);
+}
+
 // A pill that asks once more before it acts: its second click, or a hold, runs `act`.
 // `options` are `pill`'s, and `armKey`, as `holdButton` takes it, and `confirmAfter`, how long
 // a second click does not yet confirm (second-click.js, `actOnSecondClick`). `ask()` is what it

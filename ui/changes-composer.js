@@ -100,7 +100,7 @@ export function changesComposer({
       : "Write a note on this line… (⌘↵ to save)";
     const toFile = plainButton("button", "Open in file");
     const cancel = plainButton("button", "Cancel");
-    const saveIt = plainButton("button primary", `Save ${kind}`);
+    const saveIt = plainButton("button primary tone-note", `Save ${kind}`);
 
     // One save at a time: ⌘↵ pressed twice must not write the note twice. Nor is the box let
     // go of meanwhile: the note it saves would go to the file a second time, or not be drawn.

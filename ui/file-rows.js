@@ -72,6 +72,8 @@ export function fileRows(state) {
     // Files get an empty chevron slot, so names line up with their folder's siblings.
     if (!isFolder) row.prepend(el("span", "chevron"), icon(fileIcon(item.name)));
     row.style.paddingLeft = `${INDENT_BASE + INDENT * item.depth}px`;
+    // For the guide lines of the levels above it (`[role="tree"] > .file` in app.css).
+    row.style.setProperty("--depth", String(item.depth));
     row.setAttribute("role", "treeitem");
     row.setAttribute("aria-level", String(item.depth + 1));
 

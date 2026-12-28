@@ -36,7 +36,7 @@ export function reviewEditor({
 
   const cancelButton = plainButton("button", "Cancel");
   cancelButton.addEventListener("click", onCancel);
-  const saveButton = plainButton("button primary", saveLabel);
+  const saveButton = plainButton("button primary tone-review", saveLabel);
   saveButton.disabled = busy || !text.trim();
   saveButton.addEventListener("click", save);
 

@@ -93,23 +93,52 @@ steel accent `#a7b4c6`). We take the principles, not the pixels.
 Rules for this app:
 
 - **One accent, used rarely.** Sage (`#9cc4b2` in Dusk, `#3d7a62` in its light twin) for focus,
-  selection, work under way and the active tab. The primary button is not the accent: it is
-  off-white with dark text in Dusk (`--primary`), ink with white text in the light theme. Amber
-  is reserved for notes and for a thread that needs the engineer; a leaf green (`--added`) marks
-  added lines and work done, a soft red removed lines and destructive actions. No two roles
-  share a color: the accent, `--added` and the type color (`--syntax-type`, cyan) differ, so a
-  map's kinds, the lanes and a run's states stay apart. The map has a second rare accent,
-  `--map`, a muted orchid: `#d9a0c9` in Dusk and `#a0457f` in the light theme, with a wash of
-  the same color at 10% and 8% for the lines a node stands for (`docs/review-assist.md`, "The
-  link shown in the code").
-- **A colour names a kind of thing** (asked for by the owner on 2026-12-25). Where icons stand
-  side by side to be told apart (the three views, the tabs of the side panes, what waits behind
-  an item's icons, the dock, the finder, the menus), each takes the colour of what it stands
-  for: cyan for the timeline, issues and runs, violet (`--code`) for code and pull requests,
-  orchid for the map, amber for notes, green for changes, Hippius's blue for memory, blue for
-  plans and search. The one that is open has a wash of its colour. An icon of an action stays
-  grey, and a state keeps its own colour (`ICON_KIND` in `ui/ui-icons.js`, `--kind` in
-  `ui/styles/cockpit.css`).
+  selection, work under way and the active tab. A leaf green (`--added`) marks added lines and
+  work done, a soft red removed lines and destructive actions. No two roles share a color: the
+  accent, `--added` and the type color (`--syntax-type`) differ, so a map's kinds, the lanes
+  and a run's states stay apart (`ui/app-css.test.js` checks every role against every other).
+  The map's orchid, `--map`, has a wash of the same color at 10% and 8% for the lines a node
+  stands for (`docs/review-assist.md`, "The link shown in the code").
+- **The colour map** (asked for by the owner on 2026-12-28, over "a colour names a kind of
+  thing" of 2026-12-25). Five rules:
+  1. *Ink says what a thing is, light says how it stands.* An icon takes the hue of its kind
+     (`ICON_KIND` in `ui/ui-icons.js`, `STAGE_KIND` in `ui/line-model.js`, `--kind` in
+     `ui/styles/cockpit.css`); a ring, a lamp, a glow and a fill take the hue of its state (the
+     `tone-` classes that set `--c`). The two never trade places: a stage's icon is in the ink
+     of what the stage makes and its ring in the colour of its state, and a stage that is done
+     shows the check alone.
+  2. *One hue, one meaning.* The lights: orange (`--attention`) waits for the engineer, sage
+     is work under way, green is done, red has failed, and steel (`--info`) only informs or
+     waits by itself. The inks: gold (`--note`) for a note, cyan (`--run`) for a run and the
+     timeline of runs, sky (`--issue`) for an issue, violet (`--code`) for code and a pull
+     request, rose (`--review`) for a review, teal (`--plan`) for a plan, orchid (`--map`) for
+     the map, Hippius's blue for memory, yellow (`--auto`) for what Autopilot started, and
+     green for changes, shared with "done" on purpose, since an added line is green.
+     `--attention` is hotter than a note's gold so that the two are never read as one.
+  3. *Strengths by formula.* A hue's border, wash and glow are mixed from its one variable, so
+     a third theme stays a new list of hues.
+  4. *Grey is for rest and for verbs.* What has no state, and the icon of an action, are
+     grey. Search, a verb that stands among the kinds in the file pane's modes, is steel.
+  5. *A button wears what it makes.* A primary button (`.pill.is-main`, `.button.primary`)
+     takes the `tone-` class of what it makes: Send makes a run, Review a review, Open PR and
+     Merge are of the pull request, Analyze makes the map, a note's Save is gold, Apply is
+     green. One that answers what waits for the engineer is orange, and one that makes nothing
+     with a kind (Done, Add repository, Switch to) is near white.
+
+  The icon that is open has a wash of its colour. Three things have a colour that is neither
+  a kind nor a state, and it is used for nothing else: a repository's (`--repo-1` to
+  `--repo-5`, a stripe and its lanes' numbers), an agent's (`--agent-…`, only a ring round its
+  logo on a lane), and the map's nodes (a component orchid, a store teal, an external service
+  steel and dashed). A quantity is never a new hue but more or less of one: of the priorities,
+  P0 is filled red, P1 outlined orange, P3 dim.
+- **Lit from above, on paper.** A pane, the dock, a sheet and a menu have a one-pixel
+  highlight on their top edge (`--edge-light`, in every shadow token), and the canvas has a
+  faint grain (`--grain`), which also takes the banding out of the glows. The dock is glass:
+  what scrolls under it shows through, blurred, and a long list dissolves before it reaches
+  the dock. Each view lights the top of its canvas in its own ink. A pane's header casts a
+  shadow only once something has scrolled under it.
+- **The empty code pane has the welcome screen's voice**: its mark and its serif, the files
+  opened last (`ui/app-mru.js`), and the keys that lead to a file.
 - **Cards on a canvas.** Three rounded panes with hairline borders and 8 px gaps. No toolbars, no
   icon rows, no status bar full of counters.
 - **One scale, one size per kind of thing** (asked for by the owner on 2026-11-28, set again on
@@ -498,6 +527,19 @@ Motion: every animation is short and ends still.
 | Dialog, toast, the changes view and the prompt preview coming in | 120 ms | ease-out |
 | Keyboard scroll (`j`, `k`, page keys, jump to note) | 120 ms | critically damped spring |
 | Trackpad scroll | none added: follow the OS deltas exactly | |
+| A control dimming when pressed, and coming back | 60 ms down, 240 ms back | ease |
+| The lit wash sliding to the view, tab or segment chosen | 280 ms | spring |
+| A folder's rows arriving, one after another | 200 ms, 16 ms apart | ease-out |
+| A count rolling to its new value | 320 ms | ease-out |
+| A note's thread to its lines, while the pointer is on its card | 420 ms, then one spark | ease-out |
+| Sent notes flying to the Run tab, which takes the hit | 420 ms | ease-in-out |
+| Work that ended: a light down its lane, a bloom on its stage, a shake if it broke | 900 ms at most | ease-out |
+| A piece of a reply under way coming up | 260 ms | ease-out |
+
+The one-shot motions are in `ui/motion.js` and `ui/note-thread.js`. Two things move for as long
+as work is under way and stop with it: the lights of a live lane, and the caret at the end of a
+reply being written. The pointer lights what is under it, a card's ground and the welcome
+screen's dots, in a white that is no state's colour; that draws only while the pointer moves.
 
 The window draws only when something changed. An idle window draws zero frames. Every animation
 is off when macOS's Reduce Motion is on (`prefers-reduced-motion`). The side panes ease only

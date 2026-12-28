@@ -88,7 +88,11 @@ export function triageParts({
     const facts = el("div", "about-facts");
     if (item.closedOnGitHub || item.endedAs)
       facts.append(el("span", "hub-label-chip", closedWords(item)));
-    facts.append(el("span", "hub-label-chip", item.priority));
+    const priority = el("span", "hub-label-chip", item.priority);
+    // `is-p0` to `is-p3` (hub.css); any other word GitHub's labels gave has no light.
+    if (/^P[0-3]$/.test(item.priority ?? ""))
+      priority.classList.add(`is-${item.priority.toLowerCase()}`);
+    facts.append(priority);
     // A label that names the priority ("p1") would say it twice.
     const isPriority = (label) => label.toLowerCase() === item.priority?.toLowerCase();
     for (const label of (item.labels ?? []).filter((each) => !isPriority(each))) {

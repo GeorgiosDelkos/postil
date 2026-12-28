@@ -5,6 +5,7 @@
 // (run-panel.js), which takes the front whenever the agent needs the engineer.
 
 import { $, el, errorText, keepFocus } from "./dom.js";
+import { flyTo, placesOf, roll } from "./motion.js";
 import { isAsk, isResolved, sendable, waitsToSend } from "./run.js";
 import { promptParts, uncommittedWarning } from "./send-prompt.js";
 import { showError } from "./toast.js";
@@ -112,7 +113,7 @@ export function sendStep({
     if (!ticked.delete(id)) ticked.add(id);
     const box = notesEl.querySelector(`input.note-tick[data-note-id="${CSS.escape(id)}"]`);
     if (box) box.checked = ticked.has(id);
-    $("note-count").textContent = countWords();
+    roll($("note-count"), countWords());
     renderBar();
     void showPrompt();
   }
@@ -323,6 +324,8 @@ export function sendStep({
     renderBar();
 
     // Send is usable again whatever happened.
+    const ticked = notesEl.querySelectorAll(".note-item:has(input.note-tick:checked) > .note");
+    const places = placesOf(ticked);
     const started = await startRun(tickedIds(), agent);
     step.sending = false;
     if (state.send === step) renderBar();
@@ -332,6 +335,8 @@ export function sendStep({
 
     close();
     showTab("run");
+    // What was sent goes where its run now shows.
+    flyTo(places, $("tab-run"));
   }
 
   // The notes sent alone whose run has not been taken yet: a second click before the tray

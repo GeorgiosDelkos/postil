@@ -104,7 +104,13 @@ export function planDock({
   }
 
   function mainAct(label, icon, run, options = {}) {
-    const button = pill(label, run, { main: true, icon, key: "dock-main", ...options });
+    const button = pill(label, run, {
+      main: true,
+      tone: "plan",
+      icon,
+      key: "dock-main",
+      ...options,
+    });
     button.classList.add("dock-main");
     return button;
   }

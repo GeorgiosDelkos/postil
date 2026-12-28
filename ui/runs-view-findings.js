@@ -190,7 +190,7 @@ export function buildFindingsSectionView(
         stats.append(toggleAllBtn);
       }
 
-      fixAllBtn = plainButton("button primary work-finding-btn");
+      fixAllBtn = plainButton("button primary tone-run work-finding-btn");
       fixAllBtn.title = fixTarget.canFollowUp
         ? "Send selected findings to the agent on this branch to fix"
         : "Create notes for selected findings and start a fix run";

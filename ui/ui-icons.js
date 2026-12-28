@@ -212,6 +212,7 @@ export const ICON_KIND = {
   code: "code",
   file: "code",
   search: "search",
+  shieldCheck: "review",
 };
 
 const UI_ICON_TEMPLATE_CACHE = new Map();
@@ -262,6 +263,8 @@ export function agentLogoIcon(name) {
 
   const svg = icon(id);
   svg.setAttribute("class", "agent-logo");
+  // Which agent's, for the ring in its own colour (`[data-agent]` in cockpit.css).
+  svg.setAttribute("data-agent", id.replace(/^agent-/, ""));
 
   return svg;
 }

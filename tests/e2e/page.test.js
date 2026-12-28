@@ -12911,7 +12911,7 @@ test("the projects screen greets by name, shows the project's light, and leads b
   // Focus mode hides the file list, and the work takes its place: no file is to be picked on the
   // left there.
   await page.locator("#toggle-files").click();
-  const empty = page.locator("#code-empty");
+  const empty = page.locator("#code-empty .code-empty-hint");
   assert.equal(await empty.innerText(), "Pick a file on the left.");
   await page.locator("#toggle-files").click();
   assert.equal(

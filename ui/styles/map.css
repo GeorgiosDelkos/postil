@@ -584,7 +584,7 @@
 }
 
 .map-legend-item.kind-component .map-legend-swatch {
-  background: var(--accent);
+  background: var(--map);
 }
 
 .map-legend-item.kind-store .map-legend-swatch {
@@ -592,8 +592,8 @@
 }
 
 .map-legend-item.kind-external .map-legend-swatch {
-  background: color-mix(in srgb, var(--syntax-keyword) 20%, transparent);
-  border: 1.25px dashed var(--syntax-keyword);
+  background: color-mix(in srgb, var(--info) 20%, transparent);
+  border: 1.25px dashed var(--info);
 }
 
 .map-legend-item.kind-boundary .map-legend-swatch {
@@ -810,18 +810,18 @@
 }
 
 .map-node-accent {
-  fill: color-mix(in srgb, var(--accent) 72%, var(--border));
+  fill: color-mix(in srgb, var(--map) 72%, var(--border));
   transition: fill 120ms ease;
 }
 
 .map-node-icon-bg {
-  fill: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  fill: color-mix(in srgb, var(--map) 12%, var(--surface));
   transition: fill 120ms ease;
 }
 
 .map-node-icon {
   fill: none;
-  stroke: var(--accent);
+  stroke: var(--map);
   stroke-width: 1.35;
   stroke-linecap: round;
   stroke-linejoin: round;
@@ -846,23 +846,23 @@
   stroke: var(--syntax-type);
 }
 
-/* External services: soft dashed border, slightly recessed surface, muted lavender icon. */
+/* External services: soft dashed border, slightly recessed surface, steel icon. */
 .map-node.kind-external .map-node-box {
   fill: color-mix(in srgb, var(--surface) 74%, var(--raised));
-  stroke: color-mix(in srgb, var(--syntax-keyword) 32%, var(--border));
+  stroke: color-mix(in srgb, var(--info) 32%, var(--border));
   stroke-dasharray: 4 3;
 }
 
 .map-node.kind-external .map-node-accent {
-  fill: color-mix(in srgb, var(--syntax-keyword) 70%, var(--border));
+  fill: color-mix(in srgb, var(--info) 70%, var(--border));
 }
 
 .map-node.kind-external .map-node-icon-bg {
-  fill: color-mix(in srgb, var(--syntax-keyword) 12%, var(--surface));
+  fill: color-mix(in srgb, var(--info) 12%, var(--surface));
 }
 
 .map-node.kind-external .map-node-icon {
-  stroke: var(--syntax-keyword);
+  stroke: var(--info);
 }
 
 /* Childless boundary drawn as a card. */

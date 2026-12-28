@@ -99,7 +99,7 @@ export function noteFooter({
   // Sends to the default agent, whichever agent ran the note before.
   function sendButton(note, run) {
     const to = agent();
-    const button = plainButton("button primary note-dialog-send");
+    const button = plainButton("button primary tone-run note-dialog-send");
     button.disabled = !canSend(note);
     const words = run && !isLive(run) ? "Send again" : "Send";
     button.append(to ? `${words} to ${to}` : words, el("kbd", "", "⌘↵"));

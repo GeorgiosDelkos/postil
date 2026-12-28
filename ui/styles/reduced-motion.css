@@ -56,6 +56,25 @@
     transition: none;
   }
 
+  .note-thread path,
+  .thread-halo,
+  .thread-knot,
+  .note-thread.is-on path:not(.thread-spark),
+  .note-thread.is-on .thread-halo,
+  .note-thread.is-on .thread-knot,
+  .note-item.threaded > .note {
+    transition: none;
+  }
+
+  /* With no motion to carry it off the lane, the light would stand on it. */
+  .line-lane.is-settling {
+    background-image: none;
+  }
+
+  :is(.pill, .button, .icon-button, .repo-pill):active:not(:disabled) {
+    filter: none;
+  }
+
   .run-progress.indeterminate .run-progress-fill {
     left: 0;
     width: 100%;
@@ -69,5 +88,20 @@
     transition: none;
     height: 6px;
     border-radius: 50%;
+  }
+
+  .arriving,
+  .takes-hit,
+  .line-lane.is-settling,
+  .line-lane.is-settling.tone-fail,
+  .spine-head.is-settling,
+  .spine-stage.tone-fail .spine-head.is-settling,
+  .stream-piece,
+  .stream-caret {
+    animation: none;
+  }
+
+  :is(.sheet, .note-dialog)[open] {
+    transition: none;
   }
 }

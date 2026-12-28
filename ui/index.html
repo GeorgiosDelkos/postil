@@ -231,10 +231,20 @@
             <div class="code-rows" id="code-rows"></div>
             <article class="code-markdown hub-prose" id="code-markdown" hidden></article>
             <div class="empty" id="code-empty">
-              <span class="beside-files">Pick a file on the left.</span>
-              <span class="beside-work">Go to a file with ⌘P, or click Code again to list the files.</span>
-              <span class="in-focus">Go to a file with ⌘P, or leave focus mode with ⌘\.</span>
+              <span class="orb tone-code code-empty-mark" aria-hidden="true">¶</span>
+              <p class="code-empty-title">Nothing open.</p>
+              <p class="code-empty-hint">
+                <span class="beside-files">Pick a file on the left.</span>
+                <span class="beside-work">Go to a file with ⌘P, or click Code again to list the files.</span>
+                <span class="in-focus">Go to a file with ⌘P, or leave focus mode with ⌘\.</span>
+              </p>
               <span class="problem"></span>
+              <div class="code-empty-recent" id="code-empty-recent" aria-label="Opened last" hidden></div>
+              <p class="code-empty-keys">
+                <span><kbd>⌘P</kbd> go to a file</span>
+                <span><kbd>⌘E</kbd> opened last</span>
+                <span><kbd>⌘K</kbd> find or do anything</span>
+              </p>
             </div>
           </div>
           <div
@@ -333,12 +343,12 @@
         <div class="send-bar" id="send-bar" hidden>
           <button
             type="button"
-            class="pill is-main tone-cyan dock-main send"
+            class="pill is-main tone-run dock-main send"
             id="send-button"
           ></button>
           <button
             type="button"
-            class="pill is-main tone-cyan agent-picker"
+            class="pill is-main tone-run agent-picker"
             id="agent-picker"
             aria-haspopup="menu"
             aria-label="Choose the agent"

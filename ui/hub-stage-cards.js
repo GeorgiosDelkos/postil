@@ -32,6 +32,7 @@ function planElsewhereCard(item, waits, { onSwitchRepo, onReviewGate, onStop }) 
       title: `The plan waits in ${repoName}`,
       hint: `Pipeline ${id} runs there. Read and approve the plan here, or switch to it.`,
       primaryLabel: "Read the plan",
+      primaryTone: "plan",
       onPrimary: onReviewGate,
       secondaryLabel: toSwitch,
       onSecondary: onSwitchRepo,
@@ -140,6 +141,7 @@ export function buildEndedBeforeCard(item, stage, at, { onJump }) {
     ...says,
     hint: `Pipeline ${pipe.id} ${pipe.status} in ${item.repoName} at ${name}, before this stage. ${then}`,
     primaryLabel: retries ? name : "Pick a lane",
+    primaryTone: "run",
     onPrimary: () => onJump(retries ? at : "triage"),
   });
 }
@@ -174,8 +176,8 @@ export function buildEndedElsewhereCard(item, { onRetry, onSwitchRepo, onTriage 
   }
 
   const lead = retries
-    ? mainPill("Retry", "refresh", onRetry, "cyan")
-    : mainPill("Pick a lane", "arrowRight", onTriage, "cyan");
+    ? mainPill("Retry", "refresh", onRetry)
+    : mainPill("Pick a lane", "arrowRight", onTriage, "run");
 
   return { nodes, acts: [switchPill(item, onSwitchRepo), lead] };
 }
@@ -207,8 +209,8 @@ export function buildWaitsElsewhereCard(item, onSwitchRepo, onAnswer = null, onS
   head.title = `${who} waits for you. ${where}`;
 
   const acts = onAnswer
-    ? [switchPill(item, onSwitchRepo), mainPill("Answer", "alertCircle", onAnswer, "cyan")]
-    : [mainPill(`Switch to ${repoName}`, "arrowRight", onSwitchRepo, "cyan")];
+    ? [switchPill(item, onSwitchRepo), mainPill("Answer", "alertCircle", onAnswer, "you")]
+    : [mainPill(`Switch to ${repoName}`, "arrowRight", onSwitchRepo)];
 
   return withStop({ nodes: [head], acts }, item, onStop);
 }
@@ -236,6 +238,7 @@ export function buildPlanBridgeStage(
     title: "No plan",
     hint,
     primaryLabel: hasOpenPr || closed ? null : "Make a plan",
+    primaryTone: "plan",
     onPrimary: () => onPlanIssue(item.hubItem),
   });
 }
@@ -249,6 +252,7 @@ export function buildStageFallbackCard({
   sub = null,
   hint,
   primaryLabel = null,
+  primaryTone = null,
   onPrimary = null,
   secondaryLabel = null,
   onSecondary = null,
@@ -257,7 +261,9 @@ export function buildStageFallbackCard({
   if (hint) head.title = hint;
   const acts = [];
   if (secondaryLabel && onSecondary) acts.push(pill(secondaryLabel, onSecondary));
-  if (primaryLabel && onPrimary) acts.push(mainPill(primaryLabel, "arrowRight", onPrimary));
+  if (primaryLabel && onPrimary) {
+    acts.push(mainPill(primaryLabel, "arrowRight", onPrimary, primaryTone));
+  }
 
   return { nodes: [head], acts };
 }

@@ -331,7 +331,7 @@ export function threadWork({
       pill("Open PR", () => void busyWhile(root.id, () => runs.openPullRequest(root.id)), {
         key: `pr:${root.id}`,
         main: isMain,
-        tone: isMain ? "cyan" : null,
+        tone: isMain ? "code" : null,
         disabled,
         icon: "pr",
       });
@@ -405,7 +405,7 @@ export function threadWork({
           : onPr("Push", "api/thread/pr/push", {
               key: `push:${root.id}`,
               main: next === "push",
-              tone: next === "push" ? "cyan" : null,
+              tone: next === "push" ? "code" : null,
               icon: "cloud",
             }),
         ready:
@@ -427,7 +427,7 @@ export function threadWork({
               key: `merge:${root.id}`,
               ...confirmOf.threadMerge(root.id, { head: pr?.lastPushed }),
               main: next === "merge" && !held,
-              tone: next === "merge" && !held ? "cyan" : null,
+              tone: next === "merge" && !held ? "code" : null,
               disabled,
               icon: "gitMerge",
               ask: () => mergeQuestion(pr && hubItemOf(pr)),
@@ -523,7 +523,7 @@ export function threadWork({
         pill(
           "Resolve conflicts",
           () => void runThreadPrAction(root.id, "api/thread/resolve-conflicts", body),
-          { main: true, disabled, icon: "bolt", key: `resolve:${root.id}` },
+          { main: true, tone: "run", disabled, icon: "bolt", key: `resolve:${root.id}` },
         ),
       );
     }
@@ -545,7 +545,7 @@ export function threadWork({
     const threeWay = pill(
       "Merge both",
       () => void applyThreadWithConflictRecovery(threadId, { threeWay: true }),
-      { main: true, disabled },
+      { main: true, tone: "change", disabled },
     );
     threeWay.title = "Apply with a three-way merge; what conflicts is marked in the files";
     const dismiss = pill("Dismiss", () => {
@@ -643,7 +643,7 @@ export function threadWork({
       const fix = pill(
         "Fix with an agent",
         () => void runThreadPrAction(root.id, "api/thread/fix-ci", body),
-        { main: true, tone: "magenta", disabled, icon: "bolt", key: `fix-ci:${root.id}` },
+        { main: true, tone: "run", disabled, icon: "bolt", key: `fix-ci:${root.id}` },
       );
 
       return [...shown, fix];
@@ -671,7 +671,7 @@ export function threadWork({
         const route = "api/thread/address-comments";
         void runThreadPrAction(root.id, route, body, () => extras.selectedComments.clear());
       },
-      { main: true, tone: "magenta", icon: "bolt", key: `address:${root.id}` },
+      { main: true, tone: "run", icon: "bolt", key: `address:${root.id}` },
     );
     const syncAddress = () => {
       address.disabled = disabled || chosen().length === 0;

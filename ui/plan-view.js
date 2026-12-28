@@ -398,7 +398,7 @@ export function planView({
         };
         const disabled = ui.startingTurn.has(plan.id);
         end.push(
-          pill("Retry", retry, { tone: "magenta", icon: "refresh", key: "plan-retry", disabled }),
+          pill("Retry", retry, { tone: "plan", icon: "refresh", key: "plan-retry", disabled }),
         );
       }
     }

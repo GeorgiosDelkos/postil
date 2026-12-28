@@ -13,7 +13,7 @@ export function noteEditor(note, { editNote, onStop, isOpen }) {
   input.rows = 3;
   input.setAttribute("aria-label", `The text of ${note.id}`);
   const cancel = plainButton("button", "Cancel");
-  const save = el("button", "button primary");
+  const save = el("button", "button primary tone-note");
   save.type = "submit";
   save.append("Save", el("kbd", "", "⌘↵"));
   const why = el("span", "note-dialog-why");

@@ -113,7 +113,11 @@ export function noteEdit({ state, editNote, selectNote, onError, onRedraw }) {
     const actions = el("div", "plan-gate-actions");
     actions.append(
       pill("Cancel", stop, { disabled: saving }),
-      pill(saving ? "Saving…" : "Save", () => void save(note), { main: true, disabled: saving }),
+      pill(saving ? "Saving…" : "Save", () => void save(note), {
+        main: true,
+        tone: "note",
+        disabled: saving,
+      }),
     );
     const editor = el("div", "reviews-note-editor");
     editor.append(box, actions);

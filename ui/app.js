@@ -58,6 +58,7 @@ import { isConfigured, memoryBar, showsLoading } from "./memory-bar.js";
 import { memoryDialog } from "./memory-dialog.js";
 import { fileMemories, memoryMarks } from "./memory-marks.js";
 import { memoryTab } from "./memory-tab.js";
+import { pointerLight, slideThumbs } from "./motion.js";
 import { pollMemory, replyProblem, tiedPath } from "./memory.js";
 import { noteDialog } from "./note-dialog.js";
 import { fullPlace, onRepo } from "./note-place.js";
@@ -1627,6 +1628,7 @@ function followRun(run, previous, { liveEnded } = {}) {
 // ---- MRU Recent-Files Switcher (Cmd-E) ----------------------------------------------------
 const mru = createMruSwitcher({
   dialogEl: $("mru-dialog"),
+  offerEl: $("code-empty-recent"),
   state,
   openFile: (path) => openAtLine(path),
   beforeOpen: () => {
@@ -1638,6 +1640,8 @@ const mru = createMruSwitcher({
 
 toastOverDialogs();
 hints({ root: document.body, hintEl: $("hover-hint") });
+slideThumbs();
+pointerLight();
 
 // ---- Input --------------------------------------------------------------------------------
 
@@ -1990,6 +1994,7 @@ function showRepo(repo) {
   const warning = $("repo-warning");
   warning.hidden = !repo.warning;
   if (repo.warning) warning.textContent = repo.warning;
+  mru.offer();
 }
 
 // What the Rust process calls into the page:

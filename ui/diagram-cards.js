@@ -52,7 +52,7 @@ export function emptyCard({ analyzer, kindName, uncommitted, busy, analyze }) {
     card.append(el("p", "map-empty-note", `It does not see your ${changes}.`));
   }
 
-  const button = plainButton("button primary map-analyze", "Analyze");
+  const button = plainButton("button primary tone-map map-analyze", "Analyze");
   button.disabled = busy;
   button.addEventListener("click", analyze);
   card.append(button);

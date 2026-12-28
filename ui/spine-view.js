@@ -3,8 +3,9 @@
 // breathes does not start over with every update of a run.
 
 import { el, plainButton } from "./dom.js";
+import { once } from "./motion.js";
 import { uiIcon } from "./ui-icons.js";
-import { STAGE_ICON } from "./line-model.js";
+import { STAGE_ICON, STAGE_KIND } from "./line-model.js";
 
 const SHORT = {
   triage: "Triage",
@@ -30,6 +31,18 @@ const TONE = {
   upcoming: "rest",
   skipped: "rest",
 };
+
+// The states a stage ends in.
+const SETTLED = new Set(["done", "failed"]);
+
+// Starts the moment of `head` from its beginning.
+function settle(head) {
+  head.classList.remove("is-settling");
+  // Read, so the class put back starts its motion again.
+  void head.offsetWidth;
+  head.classList.add("is-settling");
+  once(head, "is-settling");
+}
 
 export function stageName(stage) {
   return SHORT[stage?.id] ?? stage?.title ?? "";
@@ -84,7 +97,10 @@ export function spineView({ host, onSelect }) {
       const node = shown.nodes[index];
       const { button } = node;
       const here = stage.id === current?.id;
-      if (button.dataset.state !== stage.state) button.dataset.state = stage.state;
+      const was = button.dataset.state;
+      if (was !== stage.state) button.dataset.state = stage.state;
+      // A stage seen at work that ends has its one moment (`.is-settling` in cockpit.css).
+      if (same && was !== stage.state && SETTLED.has(stage.state)) settle(node.head);
       const className = `spine-stage tone-${stage.tone ?? TONE[stage.state] ?? "rest"}`;
       if (button.className !== className) button.className = className;
       if (here) button.setAttribute("aria-current", "step");
@@ -95,7 +111,9 @@ export function spineView({ host, onSelect }) {
       const icon = stage.state === "done" ? "check" : (STAGE_ICON[stage.id] ?? "issue");
       if (node.icon !== icon) {
         node.icon = icon;
-        node.head.replaceChildren(uiIcon(icon));
+        // A stage that is done shows its state alone, the check; any other its own kind.
+        const kind = icon === "check" ? undefined : STAGE_KIND[stage.id];
+        node.head.replaceChildren(uiIcon(icon, "", kind));
       }
     });
     tell(current);
