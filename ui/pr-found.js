@@ -1,5 +1,5 @@
-// What a review made in another repository found, on the page of its pull request (pr-brief.js):
-// the open project's findings are in its Work view, which holds no other repository's.
+// What a review found, on the page of its pull request (pr-brief.js), beside the verdict given
+// there. The findings of the open project's reviews are at hand, and another repository's are read.
 
 import { pill } from "./cockpit-parts.js";
 import { countText, el, errorText, plainButton } from "./dom.js";
@@ -12,11 +12,14 @@ import { written } from "./unseen.js";
 // The reviews whose findings are kept, the last read first to stay.
 const READS_KEPT = 12;
 
+// How many findings `pipeline` holds: of another repository's, only the number is told.
+const countOf = ({ findings, findingsCount }) => findings?.length ?? findingsCount ?? 0;
+
 // Whether the page of `item`, a pull request, shows what the review `item.pipeline` found. One
 // posted is on GitHub, among what was said there.
 export function showsFound({ pipeline }) {
   return Boolean(
-    pipeline?.findingsCount > 0 && !pipeline.writablePr && !pipeline.prReviewSubmitted,
+    pipeline && countOf(pipeline) > 0 && !pipeline.writablePr && !pipeline.prReviewSubmitted,
   );
 }
 
@@ -27,7 +30,7 @@ export function reviewFindings({ filesOf, showFile, redraw }) {
   const reads = new Map();
 
   function readOf(item) {
-    const { id, status, activeRunId, findingsCount } = item.pipeline;
+    const { id, status, activeRunId, findingsCount, findings } = item.pipeline;
     const key = JSON.stringify([item.repoPath, id]);
     if (!reads.has(key)) {
       reads.set(key, { version: null, findings: null, error: null, section: null, drawnFor: null });
@@ -35,6 +38,9 @@ export function reviewFindings({ filesOf, showFile, redraw }) {
     }
 
     const known = reads.get(key);
+    // A version no read has: one under way for the same review is then let go.
+    if (findings) return Object.assign(known, { version: "at hand", findings, error: null });
+
     const version = JSON.stringify([status, activeRunId, findingsCount]);
     if (known.version !== version) {
       Object.assign(known, { version, error: null });
@@ -111,7 +117,7 @@ export function reviewFindings({ filesOf, showFile, redraw }) {
   // so it stands only until they are read.
   function headWords({ pipeline }, { findings, error }) {
     const agents = [...new Set((pipeline.stages ?? []).map(({ agent }) => agent).filter(Boolean))];
-    const count = findings ? findings.filter(isNew).length : pipeline.findingsCount;
+    const count = findings ? findings.filter(isNew).length : countOf(pipeline);
     const says = [
       countText(count, "finding"),
       agents.join(", "),
@@ -152,8 +158,8 @@ export function reviewFindings({ filesOf, showFile, redraw }) {
 
   // One finding: where it is, what is wrong and the fix proposed. A judge that only reads leaves
   // no word on a finding: what it rejects is taken away (`StageKind::ReviewJudge`,
-  // src/run/pipeline.rs). A path the words name is no button, as the repository is not the open
-  // one.
+  // src/run/pipeline.rs). A path the words name is no button, as the repository may not be
+  // the open one.
   function findingBox(item, finding) {
     const { id, text, fix } = finding;
     const box = el("article", "brief-thread");

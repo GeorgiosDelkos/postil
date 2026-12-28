@@ -111,6 +111,14 @@ export function stagePages({
     fillItemDock(dom.wbFooter, selected, acts.length > 0 ? acts : [nextButton()]);
   }
 
+  // The review of the pull request of `selected` made in the open project, or null. A fix after it
+  // does not hide what it found.
+  function reviewOf({ kind, isActiveRepo, pipeline, prReviewPipeline }) {
+    const made = [prReviewPipeline, kind === "pr" ? pipeline : null];
+
+    return (isActiveRepo && made.find((pipe) => pipe && !pipe.writablePr)) || null;
+  }
+
   // What the reviewer of pull request `prItem`, the one of `selected`, is told (pr-brief.js).
   function briefOfPull(prItem, selected) {
     if (prItem?.kind !== "pullRequest") return { head: [], rest: [] };
@@ -119,7 +127,7 @@ export function stagePages({
       reviewed: Boolean(reviewStageOf(selected)?.reviewed),
       isBusy: isPipelineActive(prItem.pipeline),
       within: selected.hubItem,
-      isElsewhere: !selected.isActiveRepo,
+      review: reviewOf(selected) ?? prItem.pipeline,
     });
   }
 
