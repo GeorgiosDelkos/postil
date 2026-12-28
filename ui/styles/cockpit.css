@@ -2652,6 +2652,19 @@ button.sheet-row:hover {
   color: var(--text-muted);
 }
 
+/* Since when the changes shown are, and the choice of all of them. */
+.brief-since {
+  flex-wrap: wrap;
+}
+
+.brief-since code {
+  font-family: var(--font-mono);
+}
+
+.brief-since .segmented {
+  flex: none;
+}
+
 .brief-about .about-facts {
   padding: 0 16px 12px;
   border-bottom: 1px solid var(--border);
