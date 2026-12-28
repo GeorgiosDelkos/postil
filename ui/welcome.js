@@ -23,7 +23,8 @@ const ARRIVE_MS = 900;
 // starts to open, and the open waits for what it returns; `codeEl` takes the focus when the
 // screen hides; `onToggle()` runs as it shows or hides; `onQuestionDropped(path)` runs when the
 // run question about opening `path` is left unanswered; `projectState()` says how the open
-// project stands, `{ tone, text }`.
+// project stands, `{ tone, text }`. `onSwitch()` shows this screen when the project's name is
+// clicked, and `goBack()` leaves it for what it was shown over, when `canGoBack()`.
 
 export function welcomeScreen({
   state,
@@ -32,7 +33,9 @@ export function welcomeScreen({
   guardDraft,
   leaveFocus,
   beforeSwitch,
-  onBeforeShow = () => {},
+  onSwitch = null,
+  goBack = null,
+  canGoBack = () => state.projectOpen,
   onQuestionDropped = () => {},
   onRecentRemoved = () => {},
   onToggle = () => {},
@@ -52,7 +55,8 @@ export function welcomeScreen({
     projectState,
     openProject: (path) => requestProject("api/open", path),
     chooseFolder,
-    goBack: () => hideWelcome(),
+    goBack: goBack ?? (() => hideWelcome()),
+    canGoBack,
     onRead: drawGreeting,
     onRemoved: onRecentRemoved,
   });
@@ -282,11 +286,8 @@ export function welcomeScreen({
   }
 
   $("welcome-quote").addEventListener("click", () => void refreshQuote({ fresh: true }));
-  const openSwitcher = () => {
-    onBeforeShow();
-    showWelcome();
-  };
-  $("repo-name").addEventListener("click", openSwitcher);
+  const openSwitcher = onSwitch ?? showWelcome;
+  $("repo-name").addEventListener("click", () => openSwitcher());
   document.querySelector?.(".repo-pill")?.addEventListener("click", (event) => {
     if (event.target.closest("#repo-name")) return;
     openSwitcher();

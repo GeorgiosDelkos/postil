@@ -774,6 +774,9 @@ const map = diagramView({
   onError: showError,
 });
 
+// Whether the projects on screen were asked for in the Hub, which the way back then leads to.
+let isFromHub = false;
+
 const welcome = welcomeScreen({
   state,
   welcomeEl,
@@ -781,9 +784,14 @@ const welcome = welcomeScreen({
   guardDraft,
   leaveFocus,
   beforeSwitch: () => files.flushPendingSave(),
-  onBeforeShow: () => hideHub({ persist: false }),
+  onSwitch: showProjects,
+  goBack: leaveProjects,
+  canGoBack: () => isFromHub || state.projectOpen,
   onRecentRemoved: (path) => hub.recentRemoved(path),
-  onToggle: () => pressViews(),
+  onToggle() {
+    if (!welcome.isShown()) isFromHub = false;
+    pressViews();
+  },
   loadQuote: async ({ fresh = false } = {}) => {
     const res = await fetch(fresh ? "api/welcome/quote?fresh=1" : "api/welcome/quote");
     return res.ok ? res.json() : null;
@@ -1165,10 +1173,7 @@ const finder = palette({
         icon: "grid",
         label: "Switch project",
         key: "⇧⌘O",
-        run() {
-          hideHub({ persist: false });
-          welcome.show();
-        },
+        run: showProjects,
       },
     ].map((entry) => ({ ...entry, quiet: entry.id !== "code" && entry.id !== "settings" }));
     const files = state.projectOpen ? state.repo.files : [];
@@ -1408,6 +1413,20 @@ function hideHub({ persist = true } = {}) {
   pressWorkspace({ persist });
 }
 
+// Shows the projects to switch to, over the Hub or the workspace.
+function showProjects() {
+  if (!welcome.isShown()) isFromHub = hub.isShown();
+  hideHub({ persist: false });
+  welcome.show();
+}
+
+// Escape on the projects, or a pick of the open one: back to what they were asked for over.
+// Without a project open, only the Hub is there to go back to.
+function leaveProjects() {
+  if (isFromHub) showHub();
+  else if (state.projectOpen) welcome.hide();
+}
+
 // The changes cover the code, and with it a note being written on it: an empty one is closed,
 // and one with text holds them back. Returns whether it does.
 function composerHolds(action) {
@@ -1634,6 +1653,7 @@ pageKeys({
     hideHub,
     showFiles,
     showCode,
+    leaveProjects,
     leaveFocus,
     setTrayOpen,
     inWorkspace,
@@ -1996,10 +2016,8 @@ window.postil = {
     menu.close();
     if (command === "open-folder") {
       welcome.chooseFolder();
-    } else if (command === "switch-project") {
-      hideHub({ persist: false });
-      welcome.show();
-    } else if (command === "go-to-file") goToFile();
+    } else if (command === "switch-project") showProjects();
+    else if (command === "go-to-file") goToFile();
     else if (command === "settings") {
       wizard.close();
       settings.open();

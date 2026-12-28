@@ -50,6 +50,13 @@ export function commentLink({ url, author }) {
   return link;
 }
 
+const madeAt = ({ createdAt }) => Date.parse(createdAt) || 0;
+const lastAt = (talk) => Math.max(...talk.map(madeAt));
+// The conversation last written in first.
+const byLastWritten = (a, b) => lastAt(b) - lastAt(a);
+
+const threadOf = ([{ thread }]) => thread?.id;
+
 // The `comments` of a pull request by conversation, `{ open, resolved }`: each a list of its
 // comments in the order they were made, the conversation last written in first. One that says
 // nothing to a reader (a bot's notes to itself) is left out.
@@ -63,12 +70,9 @@ export function conversationsOf(comments) {
       else talks.set(key, [comment]);
     }
 
-    const madeAt = ({ createdAt }) => Date.parse(createdAt) || 0;
-    const lastAt = (talk) => Math.max(...talk.map(madeAt));
-
     return [...talks.values()]
       .filter((talk) => talk.some(({ body }) => wordsOf(body)))
-      .toSorted((a, b) => lastAt(b) - lastAt(a));
+      .toSorted(byLastWritten);
   };
   const { open, resolved } = commentThreads(comments);
 
@@ -115,7 +119,7 @@ function ageOf({ createdAt }) {
 export function prConversations({ filesOf, showFile, redraw }) {
   // By pull request: the comments last read, and what the reviewer opened of them.
   const reads = new Map();
-  const { answerRow } = prAnswers({ readAgain: readWhatIsNew });
+  const { answerRow, isWriting } = prAnswers({ readAgain: readWhatIsNew, foldOf, redraw });
 
   // The comments of `item`, read again whenever GitHub says it changed, and when they are old;
   // until the new ones are here, those read before.
@@ -134,6 +138,11 @@ export function prConversations({ filesOf, showFile, redraw }) {
         isAll: false,
         isResolvedOpen: false,
         unfolded: new Set(),
+        // The ids of the conversations listed, and of those in the opened fold of the resolved
+        // ones; and the conversations listed for the reply being written in them alone.
+        listed: new Set(),
+        inFold: new Set(),
+        held: [],
         section: null,
         drawnFor: null,
         onLines: NO_TALKS,
@@ -181,8 +190,12 @@ export function prConversations({ filesOf, showFile, redraw }) {
   function conversationSection(item) {
     const read = commentsOf(item);
     const { files, error } = filesOf(item);
-    const drawnFor = JSON.stringify([read.got, read.error, read.isAll, Boolean(files), error]);
-    if (read.section && read.drawnFor === drawnFor) {
+    const drawnFor = () => {
+      const held = read.held.filter(isWriting).map(threadOf);
+
+      return JSON.stringify([read.got, read.error, read.isAll, Boolean(files), error, held]);
+    };
+    if (read.section && read.drawnFor === drawnFor()) {
       for (const age of read.section.querySelectorAll("time")) {
         age.textContent = formatAge(age.dateTime);
       }
@@ -198,17 +211,34 @@ export function prConversations({ filesOf, showFile, redraw }) {
 
     if (read.talk) section.append(...reviewRows(read.talk));
 
-    const shown = read.isAll ? talks.open : talks.open.slice(0, THREADS_SHOWN);
-    section.append(...shown.map((talk) => talkBox(item, read, talk)));
-    if (talks.open.length > shown.length) {
+    // One listed stays so while a reply to it is written, whatever others do meanwhile: resolve
+    // it, or start conversations that come before it.
+    const { listed, inFold } = read;
+    const first = read.isAll ? talks.open : talks.open.slice(0, THREADS_SHOWN);
+    const rest = talks.open.filter((talk) => !first.includes(talk));
+    const settled = talks.resolved.filter((talk) => listed.has(threadOf(talk)) && isWriting(talk));
+    // One in the fold is listed once it is opened again.
+    const pushedOut = rest.filter(
+      (talk) => (listed.has(threadOf(talk)) || inFold.has(threadOf(talk))) && isWriting(talk),
+    );
+    const shown = [...first, ...pushedOut, ...settled].toSorted(byLastWritten);
+    section.append(
+      ...shown.map((talk) => (settled.includes(talk) ? settledBox : talkBox)(item, read, talk)),
+    );
+    Object.assign(read, {
+      listed: new Set(shown.map(threadOf)),
+      inFold: new Set(),
+      held: [...pushedOut, ...settled],
+    });
+    const hidden = rest.filter((talk) => !pushedOut.includes(talk));
+    if (hidden.length > 0) {
       const all = pill(
         `Show all ${talks.open.length}`,
         () => {
           read.isAll = true;
           redraw();
           // The keyboard goes on with the first conversation that was not shown.
-          const next = read.section.querySelectorAll(".brief-thread")[THREADS_SHOWN];
-          next?.querySelector("button, a")?.focus({ preventScroll: true });
+          boxOf(read, hidden[0][0].id)?.querySelector("button, a")?.focus({ preventScroll: true });
         },
         { key: "brief-talk-all" },
       );
@@ -217,9 +247,10 @@ export function prConversations({ filesOf, showFile, redraw }) {
       section.append(line);
     }
 
-    if (talks.resolved.length > 0) section.append(resolvedBox(item, read, talks.resolved));
+    const folded = talks.resolved.filter((talk) => !settled.includes(talk));
+    if (folded.length > 0) section.append(resolvedBox(item, read, folded));
 
-    Object.assign(read, { section, drawnFor });
+    Object.assign(read, { section, drawnFor: drawnFor() });
 
     return section;
   }
@@ -325,10 +356,20 @@ export function prConversations({ filesOf, showFile, redraw }) {
       if (box.open && box.children.length === 1) {
         box.append(...talks.map((talk) => talkBox(item, read, talk)));
       }
+      read.inFold = new Set(box.open ? talks.map(threadOf) : []);
     };
     box.open = read.isResolvedOpen;
     draw();
     box.addEventListener("toggle", draw);
+
+    return box;
+  }
+
+  // A conversation resolved while a reply to it is written.
+  function settledBox(item, read, talk) {
+    const box = talkBox(item, read, talk);
+    const says = "This conversation was resolved while you were writing. You can still reply.";
+    box.querySelector(".brief-answer").before(el("div", "brief-quiet", says));
 
     return box;
   }
@@ -398,15 +439,25 @@ export function prConversations({ filesOf, showFile, redraw }) {
     return box;
   }
 
+  // What shows conversation `id` of `item` when it is not listed.
+  function foldOf(item, id) {
+    const comments = knownOf(item)?.talk?.comments ?? [];
+    const isResolved = comments.some(({ thread, resolved }) => resolved && thread?.id === id);
+
+    return isResolved ? "brief-resolved" : "brief-talk-all";
+  }
+
+  // The box of the conversation whose first comment is `id`, or null while it is not drawn.
+  const boxOf = (read, id) => read.section.querySelector(`[data-talk="${CSS.escape(id)}"]`);
+
   // Brings the conversation whose first comment is `id` into view, the keyboard with it.
   function showTalk(read, id) {
-    const find = () => read.section.querySelector(`[data-talk="${CSS.escape(id)}"]`);
-    if (!find()) {
+    if (!boxOf(read, id)) {
       read.isAll = true;
       redraw();
     }
 
-    const box = find();
+    const box = boxOf(read, id);
     const answer = box?.querySelector(".brief-answer button") ?? box?.querySelector("button, a");
     answer?.focus({ preventScroll: true });
     box?.scrollIntoView({ block: "center" });

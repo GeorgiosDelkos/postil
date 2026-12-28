@@ -13,7 +13,7 @@ const PRESSED_BY_SPACE = 'button, a, summary, [role]:not([role="list"], [role="l
 export function pageKeys({ state, codeEl, views, go }) {
   const { code, changes, files, tray, runs, runsMain, map, hub, plan, welcome } = views;
   const { finder, mru, pathNote } = views;
-  const { goToTimeline, goToCode, goToMap, hideHub, showFiles, showCode } = go;
+  const { goToTimeline, goToCode, goToMap, hideHub, showFiles, showCode, leaveProjects } = go;
   const { inWorkspace, inFocus, isMapAlone, isTrayOpen, leaveFocus, setTrayOpen } = go;
 
   window.addEventListener("keydown", (event) => {
@@ -29,7 +29,7 @@ export function pageKeys({ state, codeEl, views, go }) {
       event.preventDefault();
       goThere();
     } else if (welcome.isShown()) {
-      if (event.key === "Escape" && state.projectOpen) welcome.hide();
+      if (event.key === "Escape") leaveProjects();
       else welcome.key(event);
     } else if (event.metaKey && event.altKey && event.code === "KeyB") {
       event.preventDefault();

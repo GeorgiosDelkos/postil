@@ -256,8 +256,9 @@ Rules for this app:
   it was asked: only once the Hub's own record of its merges holds it (`mergedHere`,
   `tellMerged`), as one that left the list may have been closed. The page of a pull request or an
   issue that ended elsewhere goes home too, and the signal says how it ended, with View on GitHub
-  (`tellGone`). With words of the engineer's own
-  review not posted, a Merge asks "Your review is not posted · merge" in place of "Confirm merge",
+  (`tellGone`), but for one the engineer is writing in: it stays until they leave it, under a row
+  that says so (`keptWhileWriting`, ui/hub-view.js), as the keys they go on typing would press
+  what comes in its place. With words of the engineer's own review not posted, a Merge asks "Your review is not posted · merge" in place of "Confirm merge",
   and a hold asks it too (`asks`, ui/second-click.js). The Merge stage's line follows the same rule: "Regular merge commit · deletes the local
   branch & retires item" where that work merges it, in the open project or in place in another
   (#341), "Regular merge commit" where it is merged by its number.
@@ -335,7 +336,9 @@ Rules for this app:
   the repository, not asked to review again), whose review is awaited, the open
   conversations first, the last written in on top, and the resolved ones folded, each with its
   file, which a click opens at its line, and one on a line with Reply and Resolve, or Open again,
-  where GitHub allows them (`ui/pr-answer.js`; `POST /api/pr/reply` and `/api/pr/resolve`); its changes, a row a file with the diff under it (all
+  where GitHub allows them (`ui/pr-answer.js`; `POST /api/pr/reply` and `/api/pr/resolve`),
+  one a reply is being written in staying listed when others resolve it or start newer ones; its
+  changes, a row a file with the diff under it (all
   open for up to 80 lines, else each at a click, and a place to look at opens its file; a renamed
   file says where it was, one whose mode changed both modes), whose row stays in sight while its
   diff is read and says when what it adds holds characters that are not drawn, whose names every

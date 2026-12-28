@@ -9,7 +9,8 @@ const NUMBERED = 9;
 
 // `state` is the page's state (`projectOpen`, `repo`, `switching`), and `projectState()` says
 // how the open project stands, `{ tone, text }`. `openProject(path)`, `chooseFolder()` and
-// `goBack()`, to the open project, run from the lines. `onRead()` runs as the list is read or
+// `goBack()`, to what the list was shown over, run from the lines, and `canGoBack()` says whether
+// there is any of that. `onRead()` runs as the list is read or
 // changed, before it is drawn, and `onRemoved(path)` once a project was removed from it.
 export function projectList({
   state,
@@ -18,6 +19,7 @@ export function projectList({
   openProject,
   chooseFolder,
   goBack,
+  canGoBack,
   onRead,
   onRemoved,
 }) {
@@ -48,7 +50,7 @@ export function projectList({
     const first = known && lines.length === 1;
     welcomeEl.classList.toggle("is-first", first);
     $("welcome-label").textContent = first ? "Begin" : "Projects";
-    $("welcome-keys").replaceChildren(...keyHints(first, Boolean(here)));
+    $("welcome-keys").replaceChildren(...keyHints(first, canGoBack()));
 
     const focusAt = focused < 0 && nothingFocused() ? restoreFocusAt : focused;
     if (focusAt >= 0) focusLine(lines[Math.min(focusAt, lines.length - 1)]);
@@ -268,11 +270,11 @@ function folderOf(path) {
 }
 
 // What the keys do here, under the contents.
-function keyHints(first, open) {
+function keyHints(first, goesBack) {
   if (first) return [keyHint(["⌘O"], "or drop a folder anywhere on the window")];
 
   const hints = [keyHint(["1–9"], "open"), keyHint(["↑", "↓"], "move")];
-  if (open) hints.push(keyHint(["esc"], "back"));
+  if (goesBack) hints.push(keyHint(["esc"], "back"));
 
   return hints;
 }
