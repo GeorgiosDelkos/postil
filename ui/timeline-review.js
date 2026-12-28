@@ -56,7 +56,9 @@ export function buildReviewAndCiStage({
     pr?.state === "open" && (!prNumber || Number(prNumberOf(pr.url)) === prNumber);
   // Commits made on a head the pull request has moved on from are no push (`unpushedState`;
   // `hasUnpushedCommits` of another repository's pipeline says so already).
-  const commits = threadMatchesPr ? unpushedState(pr, thread?.tip, prItem) : "none";
+  // Nor are those of a thread that was discarded.
+  const hasWork = threadMatchesPr && thread?.state !== "discarded";
+  const commits = hasWork ? unpushedState(pr, thread?.tip, prItem) : "none";
   const ahead = Boolean(prOpen && (commits === "push" || pr?.hasUnpushedCommits));
 
   // Another pipeline's fix that may still be pushed; one out of date leads nothing.

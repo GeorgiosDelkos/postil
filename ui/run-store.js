@@ -652,7 +652,8 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
   // record the server did not change (another project's pull request, a read of GitHub older
   // than the thread's, no full fetch yet) is not read over and over.
   // It also asks GitHub about those the list of the open project (`openPath`) lacks
-  // (`askIfMissed`), as a thread read later does.
+  // (`askIfMissed`), as a thread read later does, and about those held as closed that the Hub
+  // lists, as often.
   function followPullRequests(hub, openPath = null) {
     const syncedAt = new Map((hub?.repos ?? []).map((repo) => [repo.path, repo.lastSynced ?? 0]));
     const drafts = new Map();
@@ -668,9 +669,19 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
     let forgot = false;
     for (const [id, record] of threads) {
       const pr = record?.pullRequest;
-      if (!pr?.url || pr.state !== "open") continue;
+      if (!pr?.url || pr.state === "merged") continue;
 
       const read = drafts.get(address(pr.url));
+      if (pr.state === "closed") {
+        // Listed, so reopened since. GitHub is asked, as the list may be of before it closed.
+        if (read && followed.get(id) !== read.sync) {
+          followed.set(id, read.sync);
+          askPullRequest(id);
+        }
+
+        continue;
+      }
+
       askIfMissed(id);
       if (!read || read.draft === (pr.isDraft !== false)) continue;
       if (followed.get(id) === read.sync) continue;

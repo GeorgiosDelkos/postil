@@ -3,7 +3,7 @@
 
 import { issueLinkedPrNumbers, sameRepoPath } from "./hub.js";
 import { buildUnifiedHubModel, unifiedItemId } from "./hub-model.js";
-import { prArrivals, pushesLanded } from "./hub-stages.js";
+import { commitsSettled, prArrivals } from "./hub-stages.js";
 
 // The getters and `requestThread`, `requestRun` are the Hub's own (`hubView`).
 export function hubWork({
@@ -136,7 +136,8 @@ export function hubWork({
 
   // A pull request that opens for an issue takes it to its Review stage: a stage the engineer
   // held it at, and the side of Review they chose, are of before there was one. So are the
-  // Fix stage and that side once what was fixed is pushed: what comes next is on the Review stage.
+  // Fix stage and that side once what was fixed is pushed, or dropped: what comes next is on the
+  // Review stage.
   function followPrs(model, localPipelineIds) {
     if (!ui.data) return;
 
@@ -153,7 +154,7 @@ export function hubWork({
 
     // Not from under a follow-up being written: what holds the page then holds it on.
     const writes = Boolean(getRunsMain?.()?.hasDraft?.());
-    for (const id of pushesLanded(ui.unpushedByItem, model.byId.values())) {
+    for (const id of commitsSettled(ui.unpushedByItem, model.byId.values())) {
       if (writes) continue;
       if (ui.manualStageByItem.get(id) === "fix") ui.manualStageByItem.delete(id);
       ui.reviewSubModeByItem.delete(id);

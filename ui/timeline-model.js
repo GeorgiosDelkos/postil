@@ -4,7 +4,7 @@
 // Free of the DOM, so `node --test` tests every state directly.
 
 import { countText } from "./dom.js";
-import { authorOf, closedWords, formatAge, laneLabel } from "./hub.js";
+import { authorOf, closedWords, formatAge, laneLabel, unpushedState } from "./hub.js";
 import { blockerOf } from "./blocked.js";
 import { whoRuns } from "./effort.js";
 import {
@@ -14,7 +14,7 @@ import {
   splitRemainder,
 } from "./plan-helpers.js";
 import { isLive } from "./run.js";
-import { autopilotAsksWhy, prNumberOf } from "./runs-overview.js";
+import { autopilotAsksWhy, isPipelineActive, prNumberOf } from "./runs-overview.js";
 import { endReason, runFailure } from "./run-reply.js";
 import { summarizePostFixReview } from "./review-standing.js";
 import {
@@ -448,6 +448,17 @@ function buildIssueTimeline(item, nowMs, { discarded = null } = {}) {
 // Track B — Standalone / Child Pull Request Lifecycle (PR Context -> Review & CI -> Merge)
 // ---------------------------------------------------------------------------
 
+// Whether the fix of `item`, a pull request still open, was discarded with work GitHub never got:
+// it stopped or failed, or its commits were not pushed. The pull request stands as before it.
+function isFixDropped({ pipeline, thread, hubItem }) {
+  if (!pipeline?.writablePr || effectiveThreadState(thread, pipeline) !== "discarded") return false;
+
+  const pr = effectivePullRequest(thread, pipeline);
+  if (isPipelineActive(pipeline) || !pullRequestFacts(hubItem, pr).open) return false;
+
+  return pipeline.status !== "completed" || unpushedState(pr, thread?.tip, hubItem) !== "none";
+}
+
 function buildPrTimeline(item, nowMs) {
   const prItem = item.hubItem ?? null;
   const pipeline = item.pipeline ?? null;
@@ -455,6 +466,7 @@ function buildPrTimeline(item, nowMs) {
   const liveRun = item.liveRun ?? null;
   const postFix = summarizePostFixReview(item.postFixReview);
   const isWritableFix = Boolean(pipeline?.writablePr);
+  const isDropped = isFixDropped(item);
 
   const branches =
     prItem?.headRef && prItem?.baseRef ? `${prItem.headRef} → ${prItem.baseRef}` : "";
@@ -488,13 +500,17 @@ function buildPrTimeline(item, nowMs) {
       fixStage.headline = failed ? "Planning failed" : "Planning stopped";
     }
 
+    if (isDropped) {
+      Object.assign(fixStage, { state: "skipped", headline: "Fix discarded", preview: "" });
+    }
+
     stages.push(fixStage);
   }
 
   const reviewCi = buildReviewAndCiStage({
     prItem,
     prPipeline: isWritableFix ? item.prReviewPipeline : pipeline,
-    ownerPipeline: isWritableFix ? pipeline : null,
+    ownerPipeline: isWritableFix && !isDropped ? pipeline : null,
     submittedPrReview:
       item.submittedPrReview ??
       item.prReviewPipeline?.prReviewSubmitted ??

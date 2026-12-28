@@ -975,6 +975,36 @@ test("GitHub is asked once for an open pull request the open project's list lack
   assert.deepEqual(await follow({ lastSynced: 4 }), [["api/thread/pr/state", "R1"]]);
 });
 
+test("GitHub is asked at each sync about a closed pull request the Hub lists", async (t) => {
+  const url = "https://github.com/o/r/pull/24";
+  const threads = { R1: { pullRequest: { url, state: "closed" } } };
+  const { posts } = fakeServer(t, { threads });
+  const { store } = quietStore();
+  store.thread("R1");
+  await settle();
+
+  const asked = async (lastSynced) => {
+    posts.length = 0;
+    const repos = [{ path: "/r", selected: true, lastSynced }];
+    const items = [{ kind: "pullRequest", repoPath: "/r", url, isDraft: false }];
+    store.followPullRequests({ repos, items }, "/r");
+    await settle();
+    store.thread("R1");
+    await settle();
+
+    return posts.map(({ url: route, body }) => [route, body.thread]);
+  };
+  const ask = [["api/thread/pr/state", "R1"]];
+
+  assert.deepEqual(await asked(1), ask);
+  assert.deepEqual(await asked(1), [], "not at each draw");
+
+  threads.R1 = { pullRequest: { url, state: "open", isDraft: false } };
+  assert.deepEqual(await asked(2), ask);
+  assert.equal(store.thread("R1").pullRequest.state, "open");
+  assert.deepEqual(await asked(3), []);
+});
+
 test("a thread read after the Hub's list is checked against it too", async (t) => {
   const pullRequest = { url: "https://github.com/o/r/pull/22", state: "open", isDraft: false };
   const { posts } = fakeServer(t, { threads: { R1: { pullRequest } } });
