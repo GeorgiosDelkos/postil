@@ -6,7 +6,6 @@ import { countText, el, errorText, plainButton } from "./dom.js";
 import { fetchJson } from "./hub-load.js";
 import { labeledMarkdown, markdownView } from "./markdown-view.js";
 import { findingPlace, isPipelineActive } from "./runs-overview.js";
-import { isOpenFinding } from "./runs-view-findings.js";
 import { uiIcon } from "./ui-icons.js";
 import { written } from "./unseen.js";
 
@@ -23,58 +22,72 @@ export function showsFound({ pipeline }) {
 
 // `filesOf` and `showFile` are as `prConversations` takes them.
 export function reviewFindings({ filesOf, showFile, redraw }) {
-  // By review and how far it got: `{ findings, error }`, both null while they are read.
+  // By review. `version` is how far the review had got when it was last read: once it moves on
+  // it is read again, and what was read before is shown until then.
   const reads = new Map();
 
   function readOf(item) {
     const { id, status, activeRunId, findingsCount } = item.pipeline;
-    const key = JSON.stringify([item.repoPath, id, status, activeRunId, findingsCount]);
+    const key = JSON.stringify([item.repoPath, id]);
     if (!reads.has(key)) {
-      reads.set(key, { findings: null, error: null, section: null, drawnFor: null });
+      reads.set(key, { version: null, findings: null, error: null, section: null, drawnFor: null });
       if (reads.size > READS_KEPT) reads.delete(reads.keys().next().value);
-      void read(item, reads.get(key));
     }
 
-    return reads.get(key);
+    const known = reads.get(key);
+    const version = JSON.stringify([status, activeRunId, findingsCount]);
+    if (known.version !== version) {
+      Object.assign(known, { version, error: null });
+      void read(item, known);
+    }
+
+    return known;
   }
 
   async function read(item, into) {
+    const { version } = into;
+    const got = { error: null };
     try {
       const all = await fetchJson(`api/pipelines?repo=${encodeURIComponent(item.repoPath)}`);
       const review = all.find(({ id }) => id === item.pipeline.id);
       if (!review) throw new Error(`${item.pipeline.id} is not there any more`);
 
-      into.findings = review.findings ?? [];
+      got.findings = review.findings ?? [];
     } catch (error) {
-      into.error = errorText(error);
+      got.error = errorText(error);
     }
+    // The review moved on meanwhile: the read begun then says more.
+    if (into.version !== version) return;
 
+    Object.assign(into, got);
     redraw();
   }
 
-  // The findings of `item`, those that still wait first and the settled ones folded. The section
-  // stays the same node while it shows the same, so what is selected or open in it stays so.
+  // The findings of `item`, folded when the engineer dealt with them already: those of a review
+  // posted before it ran again (`settled`). The section stays the same node while it shows the
+  // same, so what is selected or open in it stays so.
   function foundSection(item) {
     const known = readOf(item);
     const { files, error } = filesOf(item);
     const isOld = isOfOlderCommit(item);
-    const drawnFor = JSON.stringify([Boolean(known.findings), known.error, isOld, !files, error]);
+    const says = headWords(item, known);
+    const drawnFor = JSON.stringify([known.findings, known.error, says, isOld, !files, error]);
     if (known.section && known.drawnFor === drawnFor) return known.section;
 
     const wasOpen = Boolean(known.section?.querySelector("details[open]"));
     const section = el("section", "brief-talk brief-found");
-    section.append(sectionHead(item, known, isOld));
+    section.append(sectionHead(says, isOld));
     if (known.error) section.append(errorLine(item, known));
 
     const findings = known.findings ?? [];
-    const settled = findings.filter((finding) => !isOpenFinding(finding));
-    section.append(...findings.filter(isOpenFinding).map((each) => findingBox(item, each)));
+    const settled = findings.filter((finding) => finding.settled);
+    section.append(...findings.filter(isNew).map((each) => findingBox(item, each)));
     if (settled.length > 0) {
       const box = el("details", "brief-resolved");
       const head = el(
         "summary",
         "",
-        `${countText(settled.length, "finding")} settled by the judge`,
+        `${countText(settled.length, "finding")} of the review posted before`,
       );
       head.dataset.focusKey = "found-settled";
       box.append(head, ...settled.map((each) => findingBox(item, each)));
@@ -87,24 +100,34 @@ export function reviewFindings({ filesOf, showFile, redraw }) {
     return section;
   }
 
+  const isNew = (finding) => !finding.settled;
+
   // Whether the pull request moved on after its review began: not known right after a push, whose
   // head the Hub may not have read yet.
   const isOfOlderCommit = ({ pipeline, headOid, settling }) =>
     Boolean(!settling && pipeline.headOid && headOid && pipeline.headOid !== headOid);
 
-  function sectionHead({ pipeline }, { findings, error }, isOld) {
+  // How many it found, by whom and how far it is. The server's count holds the settled ones too,
+  // so it stands only until they are read.
+  function headWords({ pipeline }, { findings, error }) {
     const agents = [...new Set((pipeline.stages ?? []).map(({ agent }) => agent).filter(Boolean))];
+    const count = findings ? findings.filter(isNew).length : pipeline.findingsCount;
     const says = [
-      countText(pipeline.findingsCount, "finding"),
+      countText(count, "finding"),
       agents.join(", "),
       isPipelineActive(pipeline) ? "still at work" : "",
       findings || error ? "" : "reading…",
     ];
+
+    return says.filter(Boolean).join(" · ");
+  }
+
+  function sectionHead(says, isOld) {
     const head = el("header", "brief-section-head");
     head.append(
       uiIcon("shieldCheck"),
       el("strong", "", "What the review found"),
-      el("span", "brief-quiet", says.filter(Boolean).join(" · ")),
+      el("span", "brief-quiet", says),
     );
     if (isOld) head.append(el("span", "tone-attention", "on an earlier commit"));
 
@@ -127,21 +150,20 @@ export function reviewFindings({ filesOf, showFile, redraw }) {
     return line;
   }
 
-  // One finding: where it is, what is wrong, what the judge said of it, and the fix proposed. Of
-  // a repository that may not be the open one: a path its words name is no button.
+  // One finding: where it is, what is wrong and the fix proposed. A judge that only reads leaves
+  // no word on a finding: what it rejects is taken away (`StageKind::ReviewJudge`,
+  // src/run/pipeline.rs). A path the words name is no button, as the repository is not the open
+  // one.
   function findingBox(item, finding) {
-    const { id, text, fix, verdict } = finding;
+    const { id, text, fix } = finding;
     const box = el("article", "brief-thread");
     const head = el("div", "brief-comment-head");
     head.append(el("strong", "", id), placeOf(item, finding));
-    if (verdict?.word) head.append(el("span", "brief-quiet", verdict.word));
 
     const body = el("div", "brief-comment");
     body.append(head, markdownView(text, "md-small", { files: false }));
     if (fix?.trim())
       body.append(labeledMarkdown("Suggested fix", fix, "md-small", { files: false }));
-    if (verdict?.text)
-      body.append(labeledMarkdown("Judge", verdict.text, "md-small", { files: false }));
     box.append(body);
 
     return box;

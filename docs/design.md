@@ -330,7 +330,8 @@ Rules for this app:
   Triage, Review and Merge stages, and an issue's Review and Merge stages for the one it is
   built in, show in this order: whether it needs a review and why, with what it changes and
   where to look first; for one of a repository that is not open, what Postil's review found and did
-  not post yet, each finding with its place, the judge's word and the fix proposed
+  not post yet, each finding with its place and the fix proposed, those of a
+  review posted before it ran again folded
   (`ui/pr-found.js`, from `GET /api/pipelines?repo=<path>`), as the open project's Work view shows
   its own; the open issues it closes or is linked to, each with its own words at a
   click; its own labels, branches, author and words, a long text folded, before the changes they
@@ -1519,7 +1520,7 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   `/api/lane/gate/discard`) reaches only the open project or a repository the Hub follows, by
   the path given and by its root: any other folder, a subdirectory of a followed repository
   included, is refused with 403 (`Error::NotWatched`) before any runner is made. A start, a
-  retry, a gate or a read of its pipelines (the plan sheet's) makes the repository's
+  retry, a gate or a read of its pipelines (the plan sheet's, or what a review found) makes the repository's
   background runner when none is live, as a gate waits in the pipelines file across a restart,
   and so does a merge, which a runner does; an answer or a run's read never does, as no run of
   it can wait then, nor a thread's read, which reads the threads file when no runner is live,
