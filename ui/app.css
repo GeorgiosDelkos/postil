@@ -24,6 +24,9 @@
   --pill-bg: #1b1c1f;
   --pill-active: #33343a;
   --border: rgb(255 255 255 / 5%);
+  /* The squares under a picture, where it is see-through. */
+  --checker-dim: #a6a7ab;
+  --checker-lit: #c4c5c9;
   --border-strong: rgb(255 255 255 / 10%);
   /* Shadows: floating panes, panels (composer, dialogs, toast), right-click menus, small
      floating controls (focus pill), and switch knobs. */
@@ -151,6 +154,8 @@
 
 @media (prefers-color-scheme: light) {
   :root {
+    --checker-dim: #d8d9dc;
+    --checker-lit: #f4f4f5;
     color-scheme: light;
 
     --canvas: #f2f1ee;
