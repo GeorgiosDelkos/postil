@@ -7,6 +7,7 @@ import {
   endedBeforeElsewhere,
   endedElsewhere,
   itemHasPr,
+  lastRunSummary,
   reviewStageOf,
   reviewStandingOf,
 } from "./hub-stages.js";
@@ -494,6 +495,21 @@ export function stagePages({
   }
 
   // Triage: how much care it needs, then what there is to know, behind an icon each.
+  // What leads the first stage while finished work waits there to be used: an issue's to be opened
+  // as a pull request, a review to be posted. Null when none does, or a fix was picked.
+  function resultAct({ selected, item, pipe, jump }) {
+    if (item.kind === "issue") {
+      const waits =
+        pipe?.status === "completed" && lastRunSummary(item, pipe, selected).readyForAction;
+
+      return waits ? mainPill("Open PR", "pr", () => jump("open_pr"), "cyan") : null;
+    }
+
+    const waits = ui.prMode !== "fix" && reviewStageOf(selected)?.next === "submit";
+
+    return waits ? mainPill("Submit review", "shieldCheck", () => jump("review_ci"), "cyan") : null;
+  }
+
   function triagePage(at) {
     const { selected, item, pipe, lane, settingsView, jump } = at;
     const active = isPipelineActive(pipe) || selected.isAnswered;
@@ -518,7 +534,10 @@ export function stagePages({
           redraw();
         }),
       ],
-      acts: [...readiness.acts, ...launchActs(item, pipe, active, lane, options)],
+      acts: [
+        ...readiness.acts,
+        ...launchActs(item, pipe, active, lane, { ...options, result: resultAct(at) }),
+      ],
     };
   }
 
