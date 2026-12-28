@@ -49,11 +49,13 @@ function readinessOf(prItem, reviewHere = null) {
     tone,
     title: [value, detail].filter(Boolean).join(", "),
   });
+  // Each icon names the thing alone: a check mark would say that failed tests passed, and sparkles
+  // are what Postil suggests.
   const lights = lamps([
     lamp("Review", "shieldCheck", readiness.review),
     lamp("Checks", "activity", readiness.failures),
-    lamp("Tests", "check", readiness.tests),
-    lamp("E2E", "sparkles", readiness.e2e),
+    lamp("Tests", "flask", readiness.tests),
+    lamp("E2E", "route", readiness.e2e),
   ]);
 
   const { sortedChecks } = readiness;
