@@ -1170,7 +1170,7 @@ const finder = palette({
         run: goToTimeline,
       },
       { id: "code", icon: "code", label: "Code", key: "⌘2", run: () => goToCode() },
-      { id: "map", icon: "layers", kind: "map", label: "Map", key: "⌘3", run: () => goToMap() },
+      { id: "map", icon: "map", kind: "map", label: "Map", key: "⌘3", run: () => goToMap() },
       { id: "settings", icon: "sliders", label: "Settings", key: "⌘,", run: () => settings.open() },
       { id: "usage", icon: "activity", label: "Usage", key: "⇧⌘U", run: () => usage.open() },
       { id: "setup", icon: "rocket", label: "Set up agents", run: () => wizard.open() },
