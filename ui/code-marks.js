@@ -86,7 +86,9 @@ export function drawNoteMark(row, mark) {
   const chip = markButton("note-chip", label, label);
   chip.classList.toggle("resolved", resolved);
   // A question, which changes nothing, is the outline alone (`.is-ask` in app.css).
-  chip.classList.toggle("is-ask", mark.note?.intent === "ask");
+  const isAsk = mark.note?.intent === "ask";
+  chip.classList.toggle("is-ask", isAsk);
+  if (isAsk) chip.setAttribute("aria-label", `Question. ${label}`);
   row.append(chip);
   if (others.length > 0) row.append(moreNode("note-chip-more", others.length, "note"));
 }

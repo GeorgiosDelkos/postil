@@ -545,7 +545,8 @@ The one-shot motions are in `ui/motion.js`. A card of the tray and its lines of 
 tied by light alone, with nothing drawn between them: the note's or memory's card the pointer
 is on lights up together with its lines (`ui/card-light.js`). WebKit cannot hold a
 closed dialog on screen while it fades, so a sheet that closes leaves a picture of itself, a
-copy nothing can reach, which fades where the sheet stood (`sheetsLeave`); a page under
+copy nothing can reach, which fades where the sheet stood (`sheetsLeave`), unless another
+sheet is open or opens meanwhile, which would cover it; a page under
 automation gets none, as the app's other first-run parts do not show there. Two things move for as long
 as work is under way and stop with it: the lights of a live lane, and the caret at the end of a
 reply being written. The pointer lights what is under it, a card's ground and the welcome

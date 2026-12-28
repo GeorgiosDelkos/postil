@@ -252,6 +252,10 @@ fn is_too_deep_python(text: &str) -> bool {
 /// here, once its `scanner.c` is read: what it keeps between tokens must fit in 1024 bytes
 /// whatever the text, or tree-sitter aborts the process. The TypeScript queries, its `tags.scm`
 /// too, only add to the JavaScript ones, so those rows list both.
+/// The grammar's own query calls a Rust number a built-in constant, as it does `true`: this
+/// tells the number from it, as the other languages' queries do.
+const RUST_NUMBERS: &str = "\n[(integer_literal) (float_literal)] @number\n";
+
 const GRAMMARS: &[Grammar] = &[
     Grammar {
         extensions: &["rs"],
@@ -259,7 +263,7 @@ const GRAMMARS: &[Grammar] = &[
         build: highlights!(
             tree_sitter_rust::LANGUAGE,
             "rust",
-            [tree_sitter_rust::HIGHLIGHTS_QUERY],
+            [tree_sitter_rust::HIGHLIGHTS_QUERY, RUST_NUMBERS],
             []
         ),
         tags: Some(tags!(
@@ -955,6 +959,17 @@ mod tests {
 
         let js = highlighter.lines("a.js", "const a = 12;\n").unwrap();
         assert!(js[0].contains(&("nu", "12")), "{:?}", &js[0]);
+
+        // Rust's own query calls a number a built-in constant, as it does `true`.
+        let numbers = highlighter
+            .lines(
+                "n.rs",
+                "const A: f32 = 1.5 + 2 as f32;\nconst B: bool = true;\n",
+            )
+            .unwrap();
+        assert!(numbers[0].contains(&("nu", "1.5")), "{:?}", &numbers[0]);
+        assert!(numbers[0].contains(&("nu", "2")), "{:?}", &numbers[0]);
+        assert!(numbers[1].contains(&("o", "true")), "{:?}", &numbers[1]);
     }
 
     #[test]

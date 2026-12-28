@@ -330,6 +330,10 @@ export function flyTo(places, target) {
 const SHEETS = ".sheet, .settings, .note-dialog, .wizard";
 const LEAVE_MS = 150;
 
+// A sheet of more parts than this, a long run's, closes with no picture: copying it would hold
+// the close back.
+const MOST_PARTS = 1500;
+
 // The sheets on their way out.
 const leaving = new WeakSet();
 
@@ -341,6 +345,15 @@ export function sheetsLeave() {
   // A page under automation asks the document for a sheet's parts the moment it has closed,
   // and would find the picture's: there a sheet closes as it always did.
   if (navigator.webdriver) return;
+
+  // A dialog is drawn over the whole page, a picture still fading too, whose shade would lie
+  // under the dialog's own: a sheet opened as another leaves takes the picture away.
+  const showModal = HTMLDialogElement.prototype.showModal;
+  HTMLDialogElement.prototype.showModal = function showOverNoPicture(...given) {
+    for (const ghost of document.querySelectorAll(".sheet-ghost")) ghost.remove();
+
+    return showModal.apply(this, given);
+  };
 
   const close = HTMLDialogElement.prototype.close;
   HTMLDialogElement.prototype.close = function closeAndLeave(...given) {
@@ -369,8 +382,13 @@ export function sheetsLeave() {
 function leave(dialog) {
   if (!dialog.open || !dialog.matches(SHEETS) || leaving.has(dialog) || still()) return;
 
+  // Under a dialog that stays open the picture would not show, and its shade would darken the
+  // page a second time; so would the shade of a second picture, when every sheet closes at once.
+  const others = [...document.querySelectorAll("dialog[open]")].some((open) => open !== dialog);
+  if (others || document.querySelector(".sheet-ghost")) return;
+
   const box = dialog.getBoundingClientRect();
-  if (box.width === 0) return;
+  if (box.width === 0 || dialog.getElementsByTagName("*").length > MOST_PARTS) return;
 
   const ghost = el("div", `${dialog.className} sheet-ghost`);
   ghost.setAttribute("open", "");
