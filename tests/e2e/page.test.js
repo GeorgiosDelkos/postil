@@ -12337,11 +12337,12 @@ test("a follow-up typed on a pipeline outlives its thread being read again, and 
   await page.route("**/api/pipelines", (route) => route.fulfill({ json: [done] }));
 
   // The first read answers; those after it are held, as a read again after a run's change is
-  // while it runs.
+  // while it runs, until they are let go.
   const open = { state: "open", mode: "write", branch: "postil/R90", tip: "abc" };
   const held = [];
+  let released = false;
   await page.route(/api\/thread\?id=R90/, (route) =>
-    held.push(route) === 1 ? route.fulfill({ json: open }) : undefined,
+    held.push(route) === 1 || released ? route.fulfill({ json: open }) : undefined,
   );
   await page.reload();
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
@@ -12369,6 +12370,8 @@ test("a follow-up typed on a pipeline outlives its thread being read again, and 
   await page.getByText("Save or clear your draft in Hub before quitting.").waitFor();
   assert.deepEqual(await page.evaluate(() => window.posted), []);
 
+  // The run's end may read the thread once more: that read is answered too.
+  released = true;
   await Promise.all(held.slice(1).map((route) => route.fulfill({ json: open })));
   await box.waitFor();
   assert.equal(await box.inputValue(), "Also rename the guard.");
