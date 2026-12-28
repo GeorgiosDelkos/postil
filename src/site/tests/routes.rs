@@ -102,6 +102,11 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
         "GET ?repo=<path>&number=<pull request>&from=<commit>&head=<commit>",
     ),
     (
+        "/api/hub/issue/comments",
+        &[Method::GET],
+        "GET ?repo=<path>&number=<issue>",
+    ),
+    (
         "/api/hub/issues",
         &[Method::POST],
         "POST {\"repo\": ..., \"context\": ..., \"labels\": [...]}",

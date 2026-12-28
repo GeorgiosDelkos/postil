@@ -1,5 +1,5 @@
-// What others said of a pull request on GitHub, for the one who reviews it: the conversations of
-// its page (pr-brief.js), and what the work view (runs-view-thread.js) shows of a comment too.
+// What others said of a pull request or an issue on GitHub, for the one who reviews it: the
+// conversations of its page (pr-brief.js, hub-triage.js), and what the work view (runs-view-thread.js) shows of a comment too.
 
 import { pill } from "./cockpit-parts.js";
 import { countText, el, errorText, plainButton, webUrl } from "./dom.js";
@@ -51,6 +51,7 @@ export function commentLink({ url, author }) {
 }
 
 const madeAt = ({ createdAt }) => Date.parse(createdAt) || 0;
+const isIssue = ({ kind }) => kind === "issue";
 const lastAt = (talk) => Math.max(...talk.map(madeAt));
 // The conversation last written in first.
 const byLastWritten = (a, b) => lastAt(b) - lastAt(a);
@@ -70,8 +71,10 @@ export function conversationsOf(comments) {
       else talks.set(key, [comment]);
     }
 
+    // GitHub gives them in the order they were made, which tells those of one second apart.
     return [...talks.values()]
       .filter((talk) => talk.some(({ body }) => wordsOf(body)))
+      .toReversed()
       .toSorted(byLastWritten);
   };
   const { open, resolved } = commentThreads(comments);
@@ -169,7 +172,8 @@ export function prConversations({ filesOf, showFile, redraw }) {
     let error = null;
     try {
       const query = `repo=${encodeURIComponent(item.repoPath)}&number=${item.number}`;
-      talk = await fetchJson(`api/hub/pull/comments?${query}`);
+      const kind = isIssue(item) ? "issue" : "pull";
+      talk = await fetchJson(`api/hub/${kind}/comments?${query}`);
     } catch (failure) {
       error = errorText(failure);
     }
@@ -222,6 +226,8 @@ export function prConversations({ filesOf, showFile, redraw }) {
       (talk) => (listed.has(threadOf(talk)) || inFold.has(threadOf(talk))) && isWriting(talk),
     );
     const shown = [...first, ...pushedOut, ...settled].toSorted(byLastWritten);
+    // An issue's comments follow from each other: they read down, the newest last.
+    if (isIssue(item)) shown.reverse();
     section.append(
       ...shown.map((talk) => (settled.includes(talk) ? settledBox : talkBox)(item, read, talk)),
     );
@@ -238,13 +244,15 @@ export function prConversations({ filesOf, showFile, redraw }) {
           read.isAll = true;
           redraw();
           // The keyboard goes on with the first conversation that was not shown.
-          boxOf(read, hidden[0][0].id)?.querySelector("button, a")?.focus({ preventScroll: true });
+          const next = isIssue(item) ? hidden.at(-1) : hidden[0];
+          boxOf(read, next[0].id)?.querySelector("button, a")?.focus({ preventScroll: true });
         },
         { key: "brief-talk-all" },
       );
       const line = el("div", "brief-talk-more");
       line.append(all);
-      section.append(line);
+      if (isIssue(item)) section.querySelector(".brief-thread").before(line);
+      else section.append(line);
     }
 
     const folded = talks.resolved.filter((talk) => !settled.includes(talk));
@@ -257,7 +265,8 @@ export function prConversations({ filesOf, showFile, redraw }) {
 
   function sectionHead(item, read, { open, resolved }) {
     const counts = [
-      open.length > 0 ? `${open.length} open` : "",
+      open.length > 0 && isIssue(item) ? countText(open.length, "comment") : "",
+      open.length > 0 && !isIssue(item) ? `${open.length} open` : "",
       resolved.length > 0 ? `${resolved.length} resolved` : "",
     ];
     const known = counts.filter(Boolean).join(", ") || "No comments yet";

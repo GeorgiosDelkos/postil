@@ -14,6 +14,7 @@ import {
   issueHasReadyPr,
   itemKey,
 } from "./hub.js";
+import { prConversations } from "./pr-comments.js";
 import { canRetryPipeline } from "./runs-overview.js";
 import { prStageOfPipeline } from "./pipeline-rules.js";
 
@@ -31,7 +32,11 @@ export function triageParts({
   revealItem,
   openCloseIssueDialog,
   reEvaluate,
+  redraw,
 }) {
+  const noChanges = { files: null, error: null };
+  const { conversationSection } = prConversations({ filesOf: () => noChanges, redraw });
+
   // What there is to know before the work starts.
   function triagePeeks(item, pipe, activePipe) {
     const about = {
@@ -110,7 +115,7 @@ export function triageParts({
     return facts;
   }
 
-  // An issue's facts and words.
+  // An issue's facts and words, and what was said of it since.
   function buildAbout(item) {
     const about = el("div", "about");
     const body = el("div", "hub-insp-desc hub-prose");
@@ -121,6 +126,8 @@ export function triageParts({
     }
 
     about.append(factsOf(item), body);
+    // One the Hub does not list is not read.
+    if (!item.synthetic && !item.closedOnGitHub) about.append(conversationSection(item));
 
     return about;
   }

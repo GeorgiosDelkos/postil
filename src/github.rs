@@ -1730,6 +1730,33 @@ fn json_pages(printed: &str) -> Option<Vec<Value>> {
     Some(items)
 }
 
+/// The comments of issue `number`, in the order they were made.
+///
+/// # Errors
+///
+/// [`Error::GitHub`] when `gh` fails or returns unreadable JSON.
+pub(crate) fn issue_comments(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    number: u64,
+) -> Result<Vec<GhPrComment>> {
+    let num = number.to_string();
+    let args = ["issue", "view", &num, "--json", "comments"];
+    let printed = run(program, dir, search_path, &args, None)?;
+    let val: Value = serde_json::from_str(&printed).map_err(|error| Error::GitHub {
+        command: "gh issue view".to_owned(),
+        message: format!("invalid JSON: {error}"),
+    })?;
+
+    Ok(conversation_comments(
+        val.get("comments"),
+        "ic",
+        "createdAt",
+        Some("url"),
+    ))
+}
+
 fn fetch_conversation_pr_comments(
     program: &Path,
     dir: &Path,
@@ -1754,8 +1781,8 @@ fn parse_conversation_pr_comments(val: &Value) -> Vec<GhPrComment> {
     out
 }
 
-/// The comments (or reviews) of `items`, as `gh pr view` lists them, that say something: one
-/// without an id is given `<prefix>-<index>`, its time is read from `date_key`, and its address
+/// The comments (or reviews) of `items`, as `gh pr view` lists them, that say something and were
+/// not hidden on GitHub (spam, or out of date): one without an id is given `<prefix>-<index>`, its time is read from `date_key`, and its address
 /// from `url_key`, for those that have one.
 fn conversation_comments(
     items: Option<&Value>,
@@ -1771,7 +1798,8 @@ fn conversation_comments(
         .enumerate()
         .filter_map(|(idx, item)| {
             let body = item.get("body").and_then(Value::as_str)?.trim();
-            (!body.is_empty()).then(|| GhPrComment {
+            let is_shown = !body.is_empty() && !flag(item, "isMinimized");
+            is_shown.then(|| GhPrComment {
                 id: item
                     .get("id")
                     .and_then(Value::as_str)

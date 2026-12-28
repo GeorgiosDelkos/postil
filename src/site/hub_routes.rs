@@ -358,6 +358,12 @@ impl Site {
                 "GET ?repo=<path>&number=<pull request>",
                 || self.hub_pull_comments(query),
             ),
+            "/api/hub/issue/comments" => on(
+                method,
+                &Method::GET,
+                "GET ?repo=<path>&number=<issue>",
+                || self.hub_issue_comments(query),
+            ),
             "/api/hub/pull/check-log" => on(
                 method,
                 &Method::GET,
@@ -600,6 +606,20 @@ impl Site {
         Ok(to_json(&talk))
     }
 
+    /// Replies to `GET /api/hub/issue/comments?repo=<path>&number=<n>`: what was said on GitHub of
+    /// an open issue of any repository the Hub lists, as [`Self::hub_pull_comments`] gives it.
+    fn hub_issue_comments(&self, query: &str) -> Result<Vec<u8>> {
+        let item = self.asked_item(query, WorkKind::Issue)?;
+        let (gh, search_path) = self.gh()?;
+        let root = Path::new(&item.repo_path);
+        let comments = crate::github::issue_comments(&gh, root, &search_path, item.number)?;
+
+        Ok(to_json(&crate::github::GhPrTalk {
+            comments,
+            ..Default::default()
+        }))
+    }
+
     /// Replies to `GET /api/hub/pull/check-log?repo=<path>&number=<n>&job=<id>`: the log of one
     /// of the pull request's checks, a GitHub Actions job, without the runner's cleanup.
     fn hub_pull_check_log(&self, query: &str) -> Result<Vec<u8>> {
@@ -627,14 +647,21 @@ impl Site {
 
     /// The pull request of the Hub that `query` names, as `repo=<path>&number=<n>`.
     fn asked_pull(&self, query: &str) -> Result<crate::hub::HubItem> {
+        self.asked_item(query, WorkKind::PullRequest)
+    }
+
+    /// The item of `kind` of the Hub that `query` names, as `repo=<path>&number=<n>`.
+    fn asked_item(&self, query: &str, kind: WorkKind) -> Result<crate::hub::HubItem> {
         let repo_path = filled(query, "repo", "<path>")?;
         let number = parse_pr_number_query(query)?;
+        let what = match kind {
+            WorkKind::Issue => "issue",
+            WorkKind::PullRequest => "pull request",
+        };
 
         self.hub
-            .find_item(&repo_path, WorkKind::PullRequest, number)
-            .ok_or_else(|| {
-                Error::BadRequest(format!("pull request #{number} not found in {repo_path}"))
-            })
+            .find_item(&repo_path, kind, number)
+            .ok_or_else(|| Error::BadRequest(format!("{what} #{number} not found in {repo_path}")))
     }
 
     fn hub_close_issue(&self, body: &[u8]) -> Result<Vec<u8>> {

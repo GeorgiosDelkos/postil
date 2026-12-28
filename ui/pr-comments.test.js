@@ -24,6 +24,9 @@ test("comments are read by conversation, the last written in first", () => {
 
   assert.deepEqual(ids(open), [["orphan"], ["a", "a2"], ["b"]]);
   assert.deepEqual(ids(resolved), [["done", "done2"]]);
+
+  const atOnce = conversationsOf([at("a", "01"), at("b", "01")]);
+  assert.deepEqual(ids(atOnce.open), [["b"], ["a"]]);
 });
 
 test("only an approval that counts for what is there now is green", () => {

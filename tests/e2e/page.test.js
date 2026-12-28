@@ -11184,6 +11184,84 @@ test("the timeline has a lane per open issue, and an issue shows its Markdown an
   assert.equal(await page.evaluate(() => window.__xss ?? null), null, "script tag never ran");
 });
 
+test("an issue's page reads its conversation down, the newest comments first shown", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const ago = new Date(Date.now() - 3_600_000).toISOString();
+  const item = {
+    repoPath: repo.root,
+    repoName: repo.name,
+    kind: "issue",
+    number: 41,
+    title: "Saving loses a page",
+    body: "It does.",
+    url: "https://github.com/o/r/issues/41",
+    labels: [],
+    assignees: [],
+    author: "ann",
+    createdAt: ago,
+    updatedAt: ago,
+    priority: "P2",
+    priorityScore: 50,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+  };
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const real = await response.json();
+    const seen = { path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 };
+    await route.fulfill({
+      response,
+      json: { ...real, ghAvailable: true, repos: [seen], items: [item], events: [] },
+    });
+  });
+  await page.route(/\/api\/hub\/evaluate/, (route) => route.fulfill({ json: item }));
+  const comments = [1, 2, 3, 4, 5, 6, 7].map((n) => ({
+    id: `c${n}`,
+    author: "bob",
+    association: "MEMBER",
+    body: `Comment **${n}**`,
+    createdAt: new Date(Date.now() - (60 - n) * 60_000).toISOString(),
+    url: `https://github.com/o/r/issues/41#issuecomment-${n}`,
+  }));
+  let isDown = true;
+  await page.route(/\/api\/hub\/issue\/comments/, (route) =>
+    isDown
+      ? route.fulfill({ status: 502, json: { error: "no network" } })
+      : route.fulfill({
+          json: { head: "", comments, reviews: [], awaited: [], awaitedOthers: 0 },
+        }),
+  );
+
+  await openHubView(page);
+  await openLane(page, `issue:${repo.root}::41`);
+  const talk = page.locator("#hub .about .brief-talk");
+  await talk.getByText("What was said could not be read", { exact: false }).waitFor();
+  isDown = false;
+  await talk.getByRole("button", { name: "Try again" }).click();
+  await talk.getByText("7 comments").waitFor();
+
+  const said = () => talk.locator(".brief-thread .run-message").allInnerTexts();
+  const lines = (from) => comments.slice(from).map((_, at) => `Comment ${from + at + 1}`);
+  assert.deepEqual(
+    (await said()).map((text) => text.trim()),
+    lines(2),
+  );
+
+  await talk.getByRole("button", { name: "Show all 7" }).click();
+  await talk.getByText("Comment 1").waitFor();
+  assert.deepEqual(
+    (await said()).map((text) => text.trim()),
+    lines(0),
+  );
+  assert.equal(await talk.getByRole("button", { name: "Show all 7" }).count(), 0);
+});
+
 test("a long branch is cut before the project name in the rail's pill", async (t) => {
   const { page } = await openProject(t, "plain");
   const name = page.locator("#repo-name");
