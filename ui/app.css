@@ -27,10 +27,20 @@
   --border-strong: rgb(255 255 255 / 10%);
   /* Shadows: floating panes, panels (composer, dialogs, toast), right-click menus, small
      floating controls (focus pill), and switch knobs. */
-  --pane-shadow: 0 0 0 1px rgb(255 255 255 / 2%), 0 1px 2px rgb(0 0 0 / 20%);
-  --shadow: 0 30px 80px rgb(0 0 0 / 55%);
-  --shadow-menu: 0 0 0 1px rgb(255 255 255 / 6%), 0 18px 40px rgb(0 0 0 / 45%);
-  --shadow-small: 0 14px 34px rgb(0 0 0 / 45%);
+  --pane-shadow:
+    inset 0 1px 0 var(--edge-light), 0 0 0 1px rgb(255 255 255 / 2%), 0 1px 2px rgb(0 0 0 / 20%);
+  --shadow: inset 0 1px 0 var(--edge-light), 0 30px 80px rgb(0 0 0 / 55%);
+  --shadow-menu:
+    inset 0 1px 0 var(--edge-light), 0 0 0 1px rgb(255 255 255 / 6%), 0 18px 40px rgb(0 0 0 / 45%);
+  --shadow-small: inset 0 1px 0 var(--edge-light), 0 14px 34px rgb(0 0 0 / 45%);
+  /* The light from above on the top edge of what floats, a part of each shadow above. */
+  --edge-light: rgb(255 255 255 / 6%);
+  /* What a card's ground takes on under the pointer: no colour of its own, so never a state. */
+  --pointer-light: rgb(255 255 255 / 5%);
+  --header-shadow: rgb(0 0 0 / 60%);
+  /* Paper grain, drawn once and never moving: over the canvas, and over the light of a view,
+     whose gradient it keeps from showing bands. */
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 .07 0 0 0 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
   --knob-shadow: 0 1px 3px rgb(0 0 0 / 35%);
   /* What dims the page behind a dialog. */
   --scrim: rgb(8 8 10 / 55%);
@@ -49,8 +59,14 @@
   --selection: rgb(156 196 178 / 13%);
   /* The ring of a thing under way, as `--attention-border` rings one waiting. */
   --accent-border: rgb(156 196 178 / 36%);
-  --note: #d9a66b;
-  --note-wash: rgb(217 166 107 / 10%);
+  --note: #e0ad68;
+  --note-wash: rgb(224 173 104 / 10%);
+  /* The thread from a note's card to its lines (ui/note-thread.js): its hot core, the glow
+     about it, the wide aura, and the two wisps beside it. */
+  --thread-core: #fff3df;
+  --thread-glow: #ffb964;
+  --thread-aura: #ff9d5c;
+  --thread-wisp: #ffd2f0;
 
   /* Lines a run added and removed, and a run that needs the engineer. */
   --added: #a8c98c;
@@ -58,13 +74,21 @@
   --removed: #d98c8c;
   --removed-wash: rgb(217 140 140 / 9%);
   --removed-border: rgb(217 140 140 / 34%);
-  --info: #7ab8e8;
-  /* Hippius's own blue, a step lighter than on its light pages. */
+  /* What only informs, and what waits by itself (queued, scheduled): steel, the one hue that is
+     neither a kind nor a call for the engineer. */
+  --info: #8fa3bf;
+  --info-wash: rgb(143 163 191 / 10%);
+  --info-border: rgb(143 163 191 / 34%);
+  /* The inks, each the colour of one kind of thing (docs/design.md, "The colour map"): a run and
+     the timeline of runs, an issue, a plan, a review, what Autopilot started, team memory
+     (Hippius's own blue, a step lighter than on its light pages), and code and pull requests (a
+     violet of its own, bluer than a keyword's). A note's and the map's stand with their washes. */
+  --run: #6ed0dc;
+  --issue: #7ab8e8;
+  --plan: #5fcfb6;
+  --review: #ee8fae;
+  --auto: #e6d06a;
   --hippius: #5d87e5;
-  --info-wash: rgb(122 184 232 / 10%);
-  --info-border: rgb(122 184 232 / 34%);
-  --cyan: #6ed0dc;
-  /* The Code view and pull requests: a violet of its own, bluer than a keyword's. */
   --code: #9b8cf0;
   --map: #d9a0c9;
   --map-wash: rgb(217 160 201 / 10%);
@@ -76,8 +100,19 @@
   --repo-3: #a99fdb;
   --repo-4: #c39ccb;
   --repo-5: #cf9cb6;
-  --attention: #e59956;
-  --attention-border: rgb(229 153 86 / 36%);
+  --repo-6: #8fc4b9;
+  --repo-7: #b8b48e;
+  --repo-8: #c7a58f;
+  /* An agent's own colour, as a ring round its logo and nowhere else: Claude's is its maker's
+     clay, the others are the nearest the palette has to their marks. */
+  --agent-claude: #d97757;
+  --agent-codex: #c9c7c1;
+  --agent-antigravity: #7ab8e8;
+  --agent-grok: #b9b2f5;
+  --agent-opencode: #c9d6a3;
+  /* Hotter than a note's gold, so that what waits for the engineer is never read as a note. */
+  --attention: #f08a4b;
+  --attention-border: rgb(240 138 75 / 36%);
 
   --glow-fill: 16%;
   --glow-fill-hover: 24%;
@@ -92,6 +127,8 @@
 
   /* Monospace stack for code, diffs, line numbers, and aligned tables. */
   --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  /* The voice of the welcome screen and of the empty code pane. */
+  --serif: "New York", ui-serif, "Iowan Old Style", "Palatino", Georgia, serif;
 
   /* How far every disabled control fades. */
   --disabled-opacity: 0.45;
@@ -163,10 +200,17 @@
     --pill-active: #ffffff;
     --border: rgb(40 36 30 / 8%);
     --border-strong: rgb(40 36 30 / 15%);
-    --pane-shadow: 0 0 0 1px rgb(40 36 30 / 4%), 0 6px 20px rgb(40 36 30 / 5%);
-    --shadow: 0 24px 60px rgb(40 36 30 / 16%);
-    --shadow-menu: 0 0 0 1px rgb(40 36 30 / 10%), 0 14px 34px rgb(40 36 30 / 14%);
-    --shadow-small: 0 6px 18px rgb(40 36 30 / 12%);
+    --pane-shadow:
+      inset 0 1px 0 var(--edge-light), 0 0 0 1px rgb(40 36 30 / 4%), 0 6px 20px rgb(40 36 30 / 5%);
+    --shadow: inset 0 1px 0 var(--edge-light), 0 24px 60px rgb(40 36 30 / 16%);
+    --shadow-menu:
+      inset 0 1px 0 var(--edge-light), 0 0 0 1px rgb(40 36 30 / 10%),
+      0 14px 34px rgb(40 36 30 / 14%);
+    --shadow-small: inset 0 1px 0 var(--edge-light), 0 6px 18px rgb(40 36 30 / 12%);
+    --edge-light: rgb(255 255 255 / 85%);
+    --pointer-light: rgb(255 255 255 / 70%);
+    --header-shadow: rgb(40 36 30 / 24%);
+    --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .05 0 0 0 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
     --knob-shadow: 0 1px 2px rgb(40 36 30 / 22%);
     --scrim: rgb(40 36 30 / 20%);
     --knob: #ffffff;
@@ -182,19 +226,27 @@
     --line-on-accent: rgb(255 255 255 / 35%);
     --selection: rgb(47 105 82 / 11%);
     --accent-border: rgb(47 105 82 / 34%);
-    --note: #a35f1c;
-    --note-wash: rgb(163 95 28 / 9%);
+    --note: #8f6510;
+    --note-wash: rgb(143 101 16 / 9%);
+    --thread-core: #8a5a06;
+    --thread-glow: #d9912a;
+    --thread-aura: #f0a94e;
+    --thread-wisp: #c9609c;
 
     --added: #406a18;
     --added-wash: rgb(64 106 24 / 9%);
     --removed: #a3333a;
     --removed-wash: rgb(163 51 58 / 8%);
     --removed-border: rgb(163 51 58 / 30%);
-    --info: #1d5b99;
+    --info: #4d6079;
+    --info-wash: rgb(77 96 121 / 8%);
+    --info-border: rgb(77 96 121 / 28%);
+    --run: #0d626e;
+    --issue: #1d5b99;
+    --plan: #0d6b58;
+    --review: #a82f5d;
+    --auto: #7a6200;
     --hippius: #3167dd;
-    --info-wash: rgb(29 91 153 / 8%);
-    --info-border: rgb(29 91 153 / 28%);
-    --cyan: #0d626e;
     --code: #5b3fc4;
     --map: #8f3770;
     --map-wash: rgb(143 55 112 / 8%);
@@ -204,8 +256,16 @@
     --repo-3: #5a4fa0;
     --repo-4: #7b4688;
     --repo-5: #8e3f6b;
-    --attention: #a64611;
-    --attention-border: rgb(166 70 17 / 28%);
+    --repo-6: #2b6f63;
+    --repo-7: #6a6526;
+    --repo-8: #85523a;
+    --agent-claude: #b5532f;
+    --agent-codex: #6b6964;
+    --agent-antigravity: #1d5b99;
+    --agent-grok: #5a4fa0;
+    --agent-opencode: #5b6e1e;
+    --attention: #b23f0e;
+    --attention-border: rgb(178 63 14 / 28%);
 
     --glow-fill: 7%;
     --glow-fill-hover: 12%;
@@ -253,7 +313,7 @@ body {
   row-gap: 0;
   padding: 0 var(--gap) var(--gap);
   overflow: hidden;
-  background: var(--canvas);
+  background: var(--grain) var(--canvas);
   color: var(--text);
   font:
     var(--fs-md)/1.4 "Geist",
@@ -842,6 +902,30 @@ body.files-collapsed .inbox {
   text-overflow: ellipsis;
 }
 
+/* In the tree, a hairline for each level above a row, under its folder's triangle; it comes
+   after the hover's and the open file's `background`, which would else take it away. */
+[role="tree"] > .file,
+[role="tree"] > .dir {
+  background-image: repeating-linear-gradient(90deg, transparent 0 11px, var(--border) 11px 12px);
+  background-size: calc(var(--depth, 0) * 12px) 100%;
+  background-position: 0.5px 0;
+  background-repeat: no-repeat;
+}
+
+/* A row new to the tree (file-tree.js): a folder's rows come in from the left, one after
+   another. */
+.arriving {
+  animation: tree-arrive 200ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  animation-delay: calc(var(--i, 0) * 16ms);
+}
+
+@keyframes tree-arrive {
+  from {
+    opacity: 0;
+    translate: -8px 0;
+  }
+}
+
 /* A folder's disclosure triangle, pointing right when closed and down when open. Files have
    the same slot, empty, so their names line up with the folders beside them. */
 .chevron {
@@ -1005,17 +1089,81 @@ body.tray-collapsed > #divider-tray {
   gap: 4px;
 }
 
-/* The code pane's word before a file is open: centred in the pane, in the chrome's font. */
+/* The code pane before a file is open, in the welcome screen's voice: its mark and its serif,
+   the files opened last (app-mru.js), and the keys that lead to a file. A file that could not
+   be shown says why, alone. */
 .code > .empty {
   position: absolute;
   inset: 0;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   padding: 0 24px;
   text-align: center;
   overflow-wrap: anywhere;
   font-family: "Geist", system-ui, sans-serif;
+}
+
+.code-empty-mark {
+  margin-bottom: 24px;
+  font: 500 26px/1 var(--serif);
+}
+
+.code-empty-title {
+  margin: 0 0 8px;
+  color: var(--text-strong);
+  font: 500 28px/34px var(--serif);
+  letter-spacing: -0.01em;
+}
+
+.code-empty-hint {
+  margin: 0;
+}
+
+.code-empty-recent {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  max-width: 520px;
+  margin-top: 24px;
+}
+
+.code-empty-file {
+  max-width: 240px;
+  height: var(--control-lg);
+  padding: 0 14px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+  color: var(--text);
+  font: var(--fs-sm) var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition:
+    box-shadow 120ms ease,
+    color 120ms ease;
+}
+
+.code-empty-file:hover {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--code) 50%, transparent);
+  color: var(--text-strong);
+}
+
+.code-empty-keys {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px 20px;
+  margin: 28px 0 0;
+  font-size: var(--fs-xs);
+}
+
+.code-empty-keys kbd {
+  margin-right: 4px;
 }
 
 .meta {
@@ -1126,6 +1274,120 @@ body.tray-collapsed > #divider-tray {
 
 .ln.noted .n {
   color: var(--note);
+}
+
+/* The lines a thread ends on (ui/note-thread.js) glow from the note's stripe outwards. */
+.ln.threaded {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--thread-glow) 30%, transparent),
+    color-mix(in srgb, var(--thread-glow) 9%, transparent) 55%,
+    transparent 96%
+  );
+  box-shadow: inset 3px 0 14px -4px var(--thread-glow);
+}
+
+.ln.threaded .n {
+  color: var(--thread-core);
+  text-shadow: 0 0 10px var(--thread-glow);
+}
+
+/* The thread itself: over the panes, under every sheet, and nothing the pointer can meet. */
+.note-thread {
+  position: fixed;
+  z-index: 4;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.note-thread path {
+  fill: none;
+  stroke-linecap: round;
+  opacity: 0;
+  transition: opacity 260ms ease;
+}
+
+.note-thread.is-on path:not(.thread-spark) {
+  transition:
+    stroke-dashoffset 420ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 200ms ease;
+}
+
+.thread-aura {
+  stroke: var(--thread-aura);
+  stroke-width: 14;
+  filter: url("#note-thread-far");
+}
+
+.thread-glow {
+  stroke: var(--thread-glow);
+  stroke-width: 4;
+  filter: url("#note-thread-near");
+}
+
+.thread-wisp {
+  stroke: var(--thread-wisp);
+  stroke-width: 1;
+  filter: url("#note-thread-fine");
+}
+
+.thread-core {
+  stroke: url("#note-thread-ink");
+  stroke-width: 1.3;
+}
+
+.thread-spark {
+  stroke: var(--thread-core);
+  stroke-width: 2.2;
+  filter: url("#note-thread-fine");
+}
+
+.thread-ink-end {
+  stop-color: var(--thread-core);
+}
+
+.thread-ink-middle {
+  stop-color: var(--thread-glow);
+}
+
+.note-thread.is-on .thread-aura {
+  opacity: 0.3;
+}
+
+.note-thread.is-on .thread-glow {
+  opacity: 0.75;
+}
+
+.note-thread.is-on .thread-wisp {
+  opacity: 0.4;
+}
+
+.note-thread.is-on .thread-core {
+  opacity: 1;
+}
+
+.thread-halo {
+  fill: var(--thread-glow);
+  opacity: 0;
+  filter: url("#note-thread-near");
+  transition: opacity 300ms ease 300ms;
+}
+
+.thread-knot {
+  fill: var(--thread-core);
+  opacity: 0;
+  transition: opacity 160ms ease 320ms;
+}
+
+.note-thread.is-on .thread-halo {
+  opacity: 0.85;
+}
+
+.note-thread.is-on .thread-knot {
+  opacity: 1;
 }
 
 /* After the note rules: a selection over a noted line must show as selected. */
@@ -1577,8 +1839,13 @@ body.map-alone > .composer-host {
   height: 14px;
 }
 
+/* In the ink of what it makes (its `tone-` class, ui/styles/cockpit.css), and near white when
+   it makes nothing that has a kind. */
+:where(.button.primary) {
+  --c: var(--text-strong);
+}
+
 .button.primary {
-  --c: var(--info);
   background: color-mix(in srgb, var(--c) var(--glow-fill), var(--surface));
   border-color: var(--c);
   box-shadow:
@@ -1637,7 +1904,20 @@ body.map-alone > .composer-host {
   color: var(--text);
   font: inherit;
   text-align: left;
-  transition: border-color 80ms linear;
+  transition:
+    border-color 80ms linear,
+    box-shadow 320ms ease,
+    background-color 220ms ease;
+}
+
+/* The card a thread starts from (ui/note-thread.js): a rim of the thread's light. */
+.note-item.threaded > .note {
+  border-color: color-mix(in srgb, var(--thread-glow) 70%, transparent);
+  background: color-mix(in srgb, var(--thread-glow) 5%, var(--card));
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--thread-glow) 18%, transparent),
+    0 0 22px color-mix(in srgb, var(--thread-glow) 22%, transparent),
+    0 0 60px -8px color-mix(in srgb, var(--thread-aura) 28%, transparent);
 }
 
 .note:hover {

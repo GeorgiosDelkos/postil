@@ -7,7 +7,7 @@
 }
 
 .send-bar.split {
-  --c: var(--cyan);
+  --c: var(--run);
   box-shadow: 0 0 18px color-mix(in srgb, var(--c) 34%, transparent);
 }
 
@@ -1632,4 +1632,35 @@ body.resizing * {
 
 .follow-up-text {
   white-space: pre-wrap;
+}
+
+/* A reply under way (motion.js): each piece comes up out of the dimness, and a caret stands at
+   its end for as long as the run goes on. */
+.stream-piece {
+  animation: stream-in 260ms ease-out backwards;
+}
+
+@keyframes stream-in {
+  from {
+    opacity: 0;
+    filter: blur(3px);
+  }
+}
+
+.stream-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent);
+  vertical-align: -0.14em;
+  animation: caret-breathe 900ms ease-in-out infinite alternate;
+}
+
+@keyframes caret-breathe {
+  to {
+    opacity: 0.25;
+  }
 }

@@ -168,6 +168,7 @@ export function notesPanel({
       const send = pill("Send", (event) => sendAlone(note, { review: event.shiftKey }), {
         key: `note-send:${note.id}`,
         main: true,
+        tone: "run",
         icon: "arrowUp",
       });
       send.title = "Send this note alone. Shift-click shows the prompt first.";

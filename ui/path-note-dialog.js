@@ -99,7 +99,7 @@ export function pathNoteDialog(dialogEl, { add, ask, uncommitted, openSend, repo
     const discard = plainButton("button path-note-discard", "Discard");
     discard.addEventListener("click", () => dialogEl.close());
 
-    const save = plainButton("button primary path-note-save");
+    const save = plainButton("button primary tone-note path-note-save");
     save.append(asks ? "Ask" : "Save note", el("kbd", "", "⌘↵"));
     save.title = asks
       ? "Asks the default agent, which only reads, in a thread of its own."

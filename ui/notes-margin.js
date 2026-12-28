@@ -2,6 +2,7 @@
 // with the code as it scrolls. Where two would meet, the later one moves down.
 
 import { el, keepFocus } from "./dom.js";
+import { noteThread } from "./note-thread.js";
 
 const GAP = 8;
 
@@ -21,8 +22,9 @@ export function stackCards(wanted, heights, gap = GAP) {
 // scrolled to.
 export function notesMargin({ notesEl, codeEl, code }) {
   const track = el("div", "margin-track");
+  const thread = noteThread({ codeEl });
 
-  // The notes drawn: `{ line, node }`, `line` 0-based.
+  // The notes drawn: `{ line, last, node }`, the note's first and last line, 0-based.
   let cards = [];
   let on = false;
 
@@ -33,7 +35,20 @@ export function notesMargin({ notesEl, codeEl, code }) {
     if (!on) return;
     const shift = codeEl.getBoundingClientRect().top - notesEl.getBoundingClientRect().top;
     track.style.transform = `translateY(${shift - codeEl.scrollTop}px)`;
+    thread.follow();
   }
+
+  // The card the pointer or the keyboard is on is joined to its lines by the thread.
+  function join(event) {
+    const card = cards.find(({ node }) => node.contains(event.target));
+    if (card) thread.show(card.node, card.line, card.last ?? card.line);
+    else thread.hide();
+  }
+
+  track.addEventListener("pointerover", join);
+  track.addEventListener("pointerleave", () => thread.hide());
+  track.addEventListener("focusin", join);
+  track.addEventListener("focusout", () => thread.hide());
 
   function place() {
     if (!on) return;
@@ -80,6 +95,7 @@ export function notesMargin({ notesEl, codeEl, code }) {
     // Draws `next` beside the code, in the order of their lines, with `foot` under them all.
     show(next, foot = null) {
       on = true;
+      thread.hide();
       cards = next.toSorted((a, b) => a.line - b.line);
       drawing = true;
       try {
@@ -98,6 +114,7 @@ export function notesMargin({ notesEl, codeEl, code }) {
 
       on = false;
       cards = [];
+      thread.hide();
       code.setOverhang(0);
     },
     place,

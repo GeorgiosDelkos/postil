@@ -12,6 +12,7 @@ import {
   LINE_GROUPS,
   LINE_RANGES,
   STAGE_ICON,
+  STAGE_KIND,
   clockText,
   laneTag,
   moodOf,
@@ -79,6 +80,23 @@ function spanNode(span, axis) {
   node.title = [stage, span.agent, took].filter(Boolean).join(" · ");
 
   return node;
+}
+
+// The lanes of `lanes` that came to an end since `before` was drawn, each with how: `tone-done`
+// for one now among the finished, `tone-fail` for one that broke. A lane not drawn before has
+// no moment, since nobody saw it at work.
+function settlingOf(before, lanes) {
+  const was = new Map(before.map((lane) => [lane.id, lane]));
+  const settling = new Map();
+  for (const lane of lanes) {
+    const old = was.get(lane.id);
+    if (!old) continue;
+
+    if (lane.tone === "fail" && old.tone !== "fail") settling.set(lane.id, "tone-fail");
+    else if (lane.group === "done" && old.group !== "done") settling.set(lane.id, "tone-done");
+  }
+
+  return settling;
 }
 
 // Every drawn fork's gradient needs a name no other in the page has.
@@ -178,7 +196,7 @@ function trackNode(lane, axis, rise = 0) {
     const step = el("span", "line-next");
     step.style.setProperty("--at", String(index + 1));
     step.title = `Then ${stage.title}`;
-    step.append(uiIcon(STAGE_ICON[stage.id] ?? "issue"));
+    step.append(uiIcon(STAGE_ICON[stage.id] ?? "issue", "", STAGE_KIND[stage.id]));
     track.append(step);
   });
 
@@ -453,6 +471,7 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
     if (digest === ui.digest) return;
 
     ui.digest = digest;
+    const settling = settlingOf(ui.lanes ?? [], lanes);
     ui.lanes = lanes;
     ui.range = range;
     ui.repoOfLane = manyRepos ? (lane) => repoOf(lane, openRepo) : null;
@@ -491,9 +510,14 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
           const above = lane.from
             ? section.lanes.findLastIndex((each, i) => i < at && each.id === lane.from)
             : -1;
-          if (above < 0) return laneNode(lane, axis, repo);
+          const node =
+            above < 0
+              ? laneNode(lane, axis, repo)
+              : laneNode(lane, axis, repo, at - above, section.lanes[above]);
+          // Its one moment, in this drawing alone (`.is-settling` in cockpit.css).
+          if (settling.has(lane.id)) node.classList.add("is-settling", settling.get(lane.id));
 
-          return laneNode(lane, axis, repo, at - above, section.lanes[above]);
+          return node;
         });
         const list = el("div", "line-list");
         list.setAttribute("role", "list");

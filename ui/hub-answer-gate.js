@@ -152,7 +152,7 @@ export function gateButtons(pipe, { checked, field }, target, send) {
       approveBody(pipelineId, checked, field.value),
       `Approved the plan of ${which}`,
     );
-  const approve = pill("Approve", sendApproval, { main: true, icon: "check" });
+  const approve = pill("Approve", sendApproval, { main: true, tone: "done", icon: "check" });
   approve.title = "Start the work. What you wrote goes with the plan.";
 
   // As the open project's gate: held, or clicked twice, as nothing brings it back. A double

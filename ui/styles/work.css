@@ -946,11 +946,11 @@
   margin-top: 1px;
   padding: 0 6px;
   border-radius: var(--radius-xs);
-  border: 1px solid var(--info-border);
+  border: 1px solid color-mix(in srgb, var(--review) 34%, transparent);
   background: var(--surface);
   font-size: var(--fs-xs);
   font-weight: 700;
-  color: var(--info);
+  color: var(--review);
 }
 
 .work-finding-judge-text {

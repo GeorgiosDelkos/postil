@@ -121,7 +121,7 @@ function switches({ ap, busy, change }) {
   if (!ap) return [];
 
   if (!ap.enabled) {
-    const on = { main: true, key: "ap-on", disabled: busy };
+    const on = { main: true, tone: "auto", key: "ap-on", disabled: busy };
 
     return [pill("Turn on", () => change({ enabled: true, paused: false }), on)];
   }
@@ -136,6 +136,7 @@ function switches({ ap, busy, change }) {
     off,
     pill(ap.paused ? "Resume" : "Pause", () => change({ paused: !ap.paused }), {
       main: true,
+      tone: "auto",
       key: "ap-pause",
       disabled: busy,
     }),

@@ -24,6 +24,7 @@ import {
 import { threadWork } from "./runs-view-thread.js";
 import {
   confirmPill,
+  demote,
   hero,
   holdButton,
   iconButton,
@@ -1075,7 +1076,7 @@ export function runsView({
           button.disabled = false;
         }
       },
-      { main, tone: main ? "magenta" : null, icon: "refresh", key: `retry:${pipeline.id}` },
+      { main, tone: main ? "run" : null, icon: "refresh", key: `retry:${pipeline.id}` },
     );
 
     return main ? leads(button) : button;
@@ -1086,7 +1087,7 @@ export function runsView({
   function newLaneButton(pipeline) {
     const button = pill("Start a new lane", () => pickStage("triage"), {
       main: true,
-      tone: "cyan",
+      tone: "run",
       icon: "bolt",
       key: `new-lane:${pipeline.id}`,
     });
@@ -1345,7 +1346,7 @@ export function runsView({
       if (ended) {
         // Work that stopped halfway goes on with Retry: to merge it as it is, or to open a pull
         // request with it, is the rarer wish, so it is not the main button beside that.
-        for (const act of thread.acts) act.classList.remove("is-main", "dock-main", "tone-cyan");
+        for (const act of thread.acts) demote(act);
         more.push(...thread.acts);
       } else {
         acts.push(...thread.acts);
@@ -1380,7 +1381,7 @@ export function runsView({
     const answer = liveRun ? null : answerParts(pipeline, root, newestId, busyReason, canFollowUp);
     if (answer?.act) {
       // Nothing leads before the answer: what the work holds yet is not the whole of it.
-      for (const act of acts) act.classList.remove("is-main", "dock-main", "tone-cyan");
+      for (const act of acts) demote(act);
       acts.push(answer.act);
     }
 
@@ -2282,11 +2283,12 @@ export function runsView({
       drawFollowUp(root, latestId, busy, true);
       toBox();
     });
-    const act = mainPill("Answer", "arrowUp", () => {
+    const answer = () => {
       const text = (ui.followDrafts.get(root.id) ?? "").trim();
       if (text) void sendFollowUp(root, latestId, text);
       else toBox();
-    });
+    };
+    const act = mainPill("Answer", "arrowUp", answer, "you");
     act.title = "Send your answer: pick an option, or write your own";
     // What is sent is not changed any more.
     if (ui.followSending.has(root.id)) {

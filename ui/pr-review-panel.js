@@ -330,7 +330,7 @@ export function prReviewPanel({
     const leads = dock.post === "main";
     const post = pill(label, () => void run(), {
       main: leads,
-      tone: leads ? "cyan" : null,
+      tone: leads ? "review" : null,
       icon: "arrowUp",
       key: `pr-post:${pr.id}`,
       disabled: isOff || isEmpty,

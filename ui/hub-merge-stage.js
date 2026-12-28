@@ -1,6 +1,6 @@
 // The Merge stage of an item: what is still to do before the merge, and the merge.
 
-import { confirmPill, lamps, pill, mainPill } from "./cockpit-parts.js";
+import { confirmPill, demote, lamps, pill, mainPill } from "./cockpit-parts.js";
 import { el, webUrl } from "./dom.js";
 import { uiIcon } from "./ui-icons.js";
 import { confirmOf } from "./confirm-keys.js";
@@ -172,7 +172,7 @@ export function buildMergeChecklistStage(
         head: merge.head ?? prThread?.lastPushed ?? prHub?.headOid,
       }),
       main: lead,
-      tone: lead ? "cyan" : null,
+      tone: lead ? "code" : null,
       disabled: isDraft || busy || launching,
       icon: "gitMerge",
       ask: mergeQuestion,
@@ -186,11 +186,11 @@ export function buildMergeChecklistStage(
     if (over || commits === "outdated") next = "Open the work…";
     else if (commits === "push") next = "Push…";
 
-    const open = mainPill(next, "gitMerge", () => onOpenEmbeddedControls(), "cyan");
+    const open = mainPill(next, "gitMerge", () => onOpenEmbeddedControls(), "code");
     // A draft is reviewed or marked ready first. Out of date or ended, the work's dock has
     // nothing to merge or push: it leads nothing.
     if (over || reviewFirst || (isDraft && prHub) || commits === "outdated") {
-      open.classList.remove("is-main", "dock-main", "tone-cyan");
+      demote(open);
     }
 
     acts.push(open);

@@ -53,6 +53,24 @@ export const STAGE_ICON = {
   notes: "note",
 };
 
+// The kind of thing each stage makes, whose ink its icon takes (ui/styles/cockpit.css,
+// `data-kind`): the stage's state stays the colour of its ring.
+export const STAGE_KIND = {
+  triage: "issue",
+  plan: "plan",
+  implement: "run",
+  fix: "run",
+  run: "run",
+  open_pr: "pr",
+  publish: "plan",
+  launch: "run",
+  apply_or_pr: "change",
+  review_ci: "review",
+  peer_review: "review",
+  merge: "pr",
+  notes: "note",
+};
+
 // What a lane's button says while its stage waits for the engineer, one word or two.
 const ASK = {
   triage: "Look",

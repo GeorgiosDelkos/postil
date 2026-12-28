@@ -133,7 +133,7 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
       countEl: el("span", "meta remember-count"),
       checkEl: el("div", "remember-check"),
       whyEl: el("span", "note-dialog-why"),
-      saveEl: plainButton("button primary remember-save"),
+      saveEl: plainButton("button primary tone-memory remember-save"),
       anywayEl: plainButton("button remember-anyway", "Save anyway"),
       saving: false,
       edited: false,

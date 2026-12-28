@@ -117,7 +117,7 @@ export function threadActions({
     // at hand, as in the Runs view, for a commit the engineer made in the worktree, which the
     // record does not know of and the server applies; with none, the server refuses it.
     // Once there is a pull request, the work goes on there, as in the Hub: Apply stays at hand.
-    const apply = plainButton(noCommit || pull ? "button" : "button primary", "Apply");
+    const apply = plainButton(noCommit || pull ? "button" : "button primary tone-change", "Apply");
     apply.title = noCommit
       ? "The thread left no commit: Apply writes only a commit you made in its worktree"
       : "Write the thread's changes into your working tree, uncommitted";
@@ -181,7 +181,7 @@ export function threadActions({
       const number = prNumberOf(pull.url);
       const href = webUrl(pull.url);
       const tag = href ? "a" : "span";
-      const leads = href && pull.state === "open" ? " primary" : "";
+      const leads = href && pull.state === "open" ? " primary tone-code" : "";
       const link = el(
         tag,
         `button${leads} run-thread-link`,

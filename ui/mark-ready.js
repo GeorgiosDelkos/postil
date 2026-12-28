@@ -119,7 +119,7 @@ export function markReadyPill({
   const label = markReadyLabel(checksRan);
   const button = pill(label, sure ? run : null, {
     main: leads,
-    tone: leads ? "cyan" : null,
+    tone: leads ? "code" : null,
     icon: "pr",
     key,
     disabled,

@@ -147,7 +147,7 @@ function fixPill(prItem, { activePipe, lane, launching, onFixCi }, isMain = fals
   const ciLane = lane === "custom" ? "easy" : lane;
   const run = () => onFixCi(prItem, ciLane, action);
   const fix = isMain
-    ? mainPill(launching ? "Starting…" : action.labelBase, "bolt", run)
+    ? mainPill(launching ? "Starting…" : action.labelBase, "bolt", run, "run")
     : pill("Fix", run, { icon: "bolt", key: "fix-ci" });
   fix.disabled = launching;
   fix.title = `${action.labelBase} in ${laneLabel(ciLane)} Lane`;
@@ -504,7 +504,7 @@ function reviewActs(item, { prHub, number, isDraft, standing, next }, can) {
 
   const workAct = () => {
     const [label, icon, title] = WORK_SAYS[next];
-    const button = mainPill(label, icon, onOpenWork, "cyan");
+    const button = mainPill(label, icon, onOpenWork, "run");
     button.title = title;
 
     return button;
@@ -512,7 +512,7 @@ function reviewActs(item, { prHub, number, isDraft, standing, next }, can) {
 
   const draw = {
     fix: () => fix,
-    merge: () => mainPill("Merge…", "gitMerge", onMerge, "cyan"),
+    merge: () => mainPill("Merge…", "gitMerge", onMerge, "code"),
     work: workAct,
     findings: () =>
       reviewPill(
@@ -611,7 +611,7 @@ function reviewBy(standing, item, nowMs) {
 
 export function reviewPill(label, run, isMain, title) {
   const button = isMain
-    ? mainPill(label, "shieldCheck", run, "cyan")
+    ? mainPill(label, "shieldCheck", run, "review")
     : pill(label, run, { icon: "shieldCheck", key: "review" });
   button.classList.add("review-act");
   button.title = title;

@@ -130,7 +130,10 @@ export function changesComments({
     if (key === drawn) return;
 
     drawn = key;
-    const button = plainButton("button primary", isSending ? "Sending…" : `Send to ${takes.agent}`);
+    const button = plainButton(
+      "button primary tone-run",
+      isSending ? "Sending…" : `Send to ${takes.agent}`,
+    );
     button.disabled = isSending || takes.busy !== "";
     button.addEventListener("click", () => void send());
     bar.replaceChildren(
