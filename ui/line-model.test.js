@@ -322,6 +322,12 @@ test("finished work says how it ended", () => {
   ]);
 });
 
+test("an agent's name with a comma is no part of how its work ended", () => {
+  const node = { key: "thread:R1", kind: "thread", sub: "Claude, local, Discarded" };
+  const runById = new Map([["R1", { agent: "Claude, local" }]]);
+  assert.equal(doneLaneOf(node, runById).why, "Discarded");
+});
+
 test("a title shows its code without the marks", () => {
   assert.equal(plainTitle("`<` should be ``a`` in `b c`"), "< should be a in b c");
   assert.equal(plainTitle("a ` left open"), "a ` left open");

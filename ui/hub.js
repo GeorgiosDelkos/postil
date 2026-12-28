@@ -6,13 +6,6 @@ import { countText } from "./dom.js";
 import { carriedEffort, effortView } from "./effort.js";
 import { checkState, isFailingCheck, prNumberOf } from "./runs-overview.js";
 
-export const PRIORITY_META = {
-  P0: { id: "P0", label: "P0 Critical", tone: "attention" },
-  P1: { id: "P1", label: "P1 High", tone: "note" },
-  P2: { id: "P2", label: "P2 Medium", tone: "accent" },
-  P3: { id: "P3", label: "P3 Low", tone: "muted" },
-};
-
 export const LANES = ["easy", "middle", "hard", "custom"];
 
 // Parses a comma-separated labels input into a deduplicated list of trimmed label names.
@@ -74,7 +67,7 @@ export function laneSummary(lane, kind) {
   if (lane === "easy") return "One agent builds, with no review";
   if (lane === "middle") return "One agent builds, another reviews, and a judge decides";
 
-  return "Two agents plan and a judge picks, then one builds and two review";
+  return "Two agents plan and a judge picks, one builds, two review, and a judge decides";
 }
 
 // Human-readable label for a lane chip.

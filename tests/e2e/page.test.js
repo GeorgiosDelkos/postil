@@ -3623,6 +3623,12 @@ test("with two repositories, the one not open stops its runs in place, asking on
   assert.deepEqual(await dock.locator(".dock-main").allTextContents(), ["Open PR"]);
   await dock.locator(".dock-main").click();
   await hub.locator('.spine-stage[data-stage-id="open_pr"][aria-current="step"]').waitFor();
+  const colorOf = (stage) => stage.evaluate((node) => getComputedStyle(node).color);
+  assert.notEqual(
+    await colorOf(hub.locator('.spine-stage[aria-current="step"]')),
+    await colorOf(hub.locator(".spine-stage:not([aria-current])").first()),
+    "the current stage is marked",
+  );
   await openLane(page, "issue:/api::10");
   await stageOf(page, "triage").click();
   await dock.locator(".dock-main", { hasText: "Answer Decision" }).waitFor();
@@ -6060,6 +6066,14 @@ test("in a narrow window the changes' header keeps its way back, its button and 
 test("n moves to the walkthrough's next step, and still does after a click on Walkthrough", async (t) => {
   const { page, changes } = await openWalkthrough(t);
   const current = changes.locator('.changes-step[aria-current="step"] .changes-step-number');
+  const headFill = (step) =>
+    step.locator(".changes-step-head").evaluate((node) => getComputedStyle(node).backgroundColor);
+  await current.waitFor();
+  assert.notEqual(
+    await headFill(changes.locator('.changes-step[aria-current="step"]')),
+    await headFill(changes.locator(".changes-step:not([aria-current])").first()),
+    "the current step is marked",
+  );
   await current.filter({ hasText: "Step 1 of 3" }).waitFor();
   await page.keyboard.press("n");
   await current.filter({ hasText: "Step 2 of 3" }).waitFor();

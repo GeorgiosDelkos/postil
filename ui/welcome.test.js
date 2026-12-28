@@ -675,6 +675,7 @@ test("with no project yet the page asks only for a folder, once the list was rea
   await welcome.loadRecent();
   assert.equal(recent.children.length, 1);
   assert.ok(welcomeEl.classList.contains("is-first"));
+  assert.equal(document.getElementById("welcome-title").textContent, "Open a project");
   assert.equal(document.activeElement, recent.children[0]);
   assert.equal(welcome.key({ key: "1" }), false, "Open a folder has no number");
 });

@@ -1192,9 +1192,8 @@ a.line-blocked:hover {
 }
 
 .spine-stage:hover,
-
 .spine-stage[aria-current="step"] {
-  font-weight: 500;
+  color: var(--text-strong);
 }
 
 .spine-stage[aria-current="step"]::after {
@@ -3074,7 +3073,8 @@ button.sheet-row:hover {
   box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
-/* Leading the dock, as the review of a draft does, it wears the main pill's ring. */
+/* Leading the dock, as the review of a draft does, it is filled as the main pill is, with a
+   seam between the two. */
 .dock .split-button.is-main .button {
   background: var(--cyan);
   box-shadow: inset 0 0 0 1.5px var(--cyan);
@@ -3102,6 +3102,7 @@ button.sheet-row:hover {
 }
 
 .dock .split-button.is-main > .split-button-more {
+  margin-left: 1px;
   border-radius: 0 999px 999px 0;
 }
 

@@ -493,14 +493,16 @@ export function launchParts({
           ? "Start anyway"
           : "Build";
     const startBtn = el("button", leads && !blocked ? "pill dock-main is-main" : "pill");
-    if (blocked) startBtn.title = `${blocked.title}: not recommended to start`;
+    startBtn.title = blocked
+      ? `${blocked.title}: not recommended to start`
+      : `In the ${laneLabel(lane)} Lane`;
     startBtn.type = "button";
     startBtn.disabled = ui.launching || (Boolean(ui.stagePreviewError) && !ui.customStages);
 
     // What is red is named in the prompt, as the quick Fix of the review mode names it.
     const fix = ui.prMode === "fix" ? prQuickFixAction(item) : null;
     // Conflicts alone are never a lane's work: one turn of the pull request's own agent,
-    // and the button says so rather than naming a lane it does not start.
+    // and the button says so rather than starting one.
     const conflictsOnly = fix?.kind === "conflicts";
     const startLabel = conflictsOnly ? fix.labelBase : verb;
     startBtn.append(

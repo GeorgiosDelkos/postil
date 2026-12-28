@@ -352,7 +352,14 @@ export function doneLaneOf(node, runById = new Map()) {
   const ended = Math.max(0, ...runs.map((each) => each?.endedAt ?? each?.startedAt ?? 0));
 
   // "Issue #12, Discarded": the kind shows as the lane's icon, so the outcome alone is said.
-  const why = (node.sub ?? "").split(", ").slice(1).join(", ") || node.sub || "Done";
+  // A thread's begins with its agent, whose name may hold a comma of its own.
+  const sub = node.sub ?? "";
+  const byAgent = run?.agent ? `${run.agent}, ` : null;
+  const outcome =
+    byAgent && sub.startsWith(byAgent)
+      ? sub.slice(byAgent.length)
+      : sub.split(", ").slice(1).join(", ");
+  const why = outcome || sub || "Done";
   const tone =
     node.tone === "failed" ? "fail" : /discarded|closed|stopped/i.test(why) ? "rest" : "done";
 

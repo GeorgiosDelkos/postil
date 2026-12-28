@@ -34,14 +34,13 @@
   border: 0;
   color: inherit;
   font-weight: 400;
-  opacity: 0.6;
+  opacity: 0.85;
 }
 
 .send-bar .agent-picker {
   width: var(--control-lg);
   min-width: 0;
   padding: 0;
-  margin-left: -1.5px;
   border-radius: 0 999px 999px 0;
 }
 

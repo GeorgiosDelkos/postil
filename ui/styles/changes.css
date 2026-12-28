@@ -228,6 +228,11 @@ button.changes-number:focus-visible {
   font-size: var(--fs-md);
 }
 
+.changes-step[aria-current="step"] > .changes-step-head {
+  border-radius: var(--radius-control);
+  background: var(--selection);
+}
+
 .changes-step-number {
   flex: none;
   color: var(--text-strong);
@@ -697,6 +702,5 @@ mark.find-hit.current {
 }
 
 .changes-hunk-block[aria-current="step"] > .changes-hunk {
-
   background: var(--selection);
 }
