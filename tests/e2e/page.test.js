@@ -4225,6 +4225,9 @@ test("with two repositories, a review and a decision of the one not open say wha
   await found.getByText("1 finding · Fake", { exact: true }).waitFor();
   await found.locator("summary", { hasText: "1 finding of the review posted before" }).click();
   await found.getByText("A better name").waitFor();
+  await first.locator("button.brief-path").click();
+  const pointed = hub.locator(".brief-file[open] .is-pointed");
+  assert.equal(await pointed.getAttribute("data-new"), "2");
 
   // While the review runs on, what it found before stays until it is read again.
   held = Promise.withResolvers();
@@ -4234,11 +4237,19 @@ test("with two repositories, a review and a decision of the one not open say wha
   await found.getByText("1 finding · Fake · still at work", { exact: true }).waitFor();
   assert.equal(await first.count(), 1);
   assert.equal(await found.getByText("A better name").isVisible(), true);
+  const answered = () => page.waitForResponse(/\/api\/pipelines\?repo=/);
+  const late = answered();
   held.resolve();
+  await late;
+  const last = answered();
   ({ pipeline } = review);
-  await first.locator("button.brief-path").click();
-  const pointed = hub.locator(".brief-file[open] .is-pointed");
-  assert.equal(await pointed.getAttribute("data-new"), "2");
+  await last;
+  await found.getByText("1 finding · Fake", { exact: true }).waitFor();
+  // The answer draws the dock again, which a click must not fall into.
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+  );
+
   const asked = page.waitForRequest(/\/api\/open$/);
   await hub.locator(".dock-main", { hasText: "Switch to api" }).click();
   assert.equal(JSON.parse((await asked).postData()).path, "/api");

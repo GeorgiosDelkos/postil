@@ -74,7 +74,7 @@ export function reviewFindings({ filesOf, showFile, redraw }) {
     const drawnFor = JSON.stringify([known.findings, known.error, says, isOld, !files, error]);
     if (known.section && known.drawnFor === drawnFor) return known.section;
 
-    const wasOpen = Boolean(known.section?.querySelector("details[open]"));
+    const wasOpen = Boolean(known.section?.querySelector(".brief-resolved[open]"));
     const section = el("section", "brief-talk brief-found");
     section.append(sectionHead(says, isOld));
     if (known.error) section.append(errorLine(item, known));
