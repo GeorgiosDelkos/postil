@@ -101,7 +101,7 @@ export function usage(settings, name) {
   return null;
 }
 
-// A slot in words: "Claude · Opus 5.5". The model's name is the agent's own when `report`, the
+// A slot in words: "Claude, Opus 5.5". The model's name is the agent's own when `report`, the
 // agent's reply of api/agents/models, offers it; else the id. The agent's default names none.
 export function formatSlot(slot, report) {
   if (slot.model === null) return slot.name;
@@ -109,7 +109,7 @@ export function formatSlot(slot, report) {
   const offered = report?.status === "ready" ? report.options : [];
   const option = offered.find((each) => each.value === slot.model);
 
-  return `${slot.name} · ${option?.name ?? slot.model}`;
+  return `${slot.name}, ${option?.name ?? slot.model}`;
 }
 
 // Who may review one run, for its dialog's picker: the settings' reviewers first, in their

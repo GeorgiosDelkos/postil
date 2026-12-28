@@ -145,7 +145,7 @@ test("the Autopilot button counts what waits in the queue, paused or off too", (
   );
   assert.equal(
     autopilotDockLabel({ enabled: true, paused: true, pendingCount: 1, pending: [queued] }),
-    "Autopilot: paused · 1 waiting",
+    "Autopilot: paused, 1 waiting",
   );
   assert.equal(
     autopilotDockLabel({ enabled: true, paused: true, pendingCount: 0 }),
@@ -153,7 +153,7 @@ test("the Autopilot button counts what waits in the queue, paused or off too", (
   );
   assert.equal(
     autopilotDockLabel({ enabled: false, pendingCount: 2 }),
-    "Autopilot: off · 2 waiting",
+    "Autopilot: off, 2 waiting",
   );
   // The corner counts what the label and the list do.
   assert.equal(autopilotWaiting({ enabled: false, pendingCount: 1, pending: [queued, queued] }), 2);
@@ -241,11 +241,11 @@ test("the Autopilot sheet lists what its catch-up holds for the disk, while it r
     ],
   };
   assert.deepEqual(autopilotCatchUpHeldSays(ap), [
-    "Catching up on what was open when Autopilot was turned on waits for disk space, from api #21 · Fix the typo (Build labelled issues). Nothing is queued for it: it is tried again every 30 seconds while Autopilot runs.",
+    "Catching up on what was open when Autopilot was turned on waits for disk space, from api #21 Fix the typo (Build labelled issues). Nothing is queued for it: it is tried again every 30 seconds while Autopilot runs.",
   ]);
   const behind = { ...ap.catchUpHeld[0], rule: "planIssue", behindPlanOf: 12 };
   assert.deepEqual(autopilotCatchUpHeldSays({ ...ap, catchUpHeld: [behind] }), [
-    "api #21 · Fix the typo (Plan urgent issues) waits until you answer the plan of api #12: one plan at a time in each project.",
+    "api #21 Fix the typo (Plan urgent issues) waits until you answer the plan of api #12: one plan at a time in each project.",
   ]);
   assert.deepEqual(autopilotCatchUpHeldSays({ ...ap, paused: true }), []);
   assert.deepEqual(autopilotCatchUpHeldSays({ ...ap, enabled: false }), []);

@@ -1,7 +1,7 @@
 // The repositories inside each of the timeline's groups (line-view.js): with more than one
 // repository, a group's lanes stand together by repository, the open project's first and the
 // others by name, each under a small head in the repository's own colour. The colour names a
-// repository, never a state: it is a muted hue that does not glow (cockpit.css, `.repo-hue-N`).
+// repository, never a state: it is a muted hue (cockpit.css, `.repo-hue-N`).
 
 import { LINE_GROUPS } from "./line-model.js";
 

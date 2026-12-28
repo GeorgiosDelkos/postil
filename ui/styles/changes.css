@@ -218,12 +218,6 @@ button.changes-number:focus-visible {
 /* One step of the walkthrough: what the author says, then the hunks its lines overlap. */
 .changes-step {
   margin-bottom: 22px;
-  padding-left: 10px;
-  border-left: 2px solid var(--border);
-}
-
-.changes-step[aria-current="step"] {
-  border-left-color: var(--accent);
 }
 
 .changes-step-head {
@@ -232,6 +226,11 @@ button.changes-number:focus-visible {
   gap: 8px;
   margin-bottom: 4px;
   font-size: var(--fs-md);
+}
+
+.changes-step[aria-current="step"] > .changes-step-head {
+  border-radius: var(--radius-control);
+  background: var(--selection);
 }
 
 .changes-step-number {
@@ -279,7 +278,6 @@ button.changes-fold:focus-visible {
 
 .changes-risk {
   color: var(--text-muted);
-  font-family: var(--font-mono);
 }
 
 .changes-risk.eyes {
@@ -649,7 +647,6 @@ body.focus-mode .code {
 }
 
 .remember-count {
-  font-family: var(--font-mono);
   letter-spacing: normal;
   text-transform: none;
 }
@@ -705,5 +702,5 @@ mark.find-hit.current {
 }
 
 .changes-hunk-block[aria-current="step"] > .changes-hunk {
-  border-left: 3px solid var(--accent);
+  background: var(--selection);
 }

@@ -30,7 +30,7 @@ export function stepViews({
   function checksSection(turn, labelled = false) {
     const report = reportOf(turn);
     const rows = evidence(report?.report ?? null, foldRun(turn.entries).items);
-    const of = labelled ? ` · ${turn.id}` : "";
+    const of = labelled ? `, ${turn.id}` : "";
     if (!report && rows.length === 0) return null;
     if (rows.length === 0) return section(`Checks${of}`, el("div", "muted", "No command was run."));
 
@@ -38,14 +38,14 @@ export function stepViews({
     for (const row of rows) cards.append(checkCard(turn, row));
     const claimed = rows.filter((row) => row.claim !== null).length;
 
-    return section(claimed ? `Checks${of} · ${claimed}` : `Commands${of}`, cards);
+    return section(claimed ? `Checks${of}: ${claimed}` : `Commands${of}`, cards);
   }
 
   // One row of a turn's Checks: the command, and its state as the log has it.
   function checkCard(turn, { command, claim, state, item }) {
     // Stale is a pass the author also calls passed: only a claim of another result disagrees.
     const agrees = claim === null || claim === state || (claim === "passed" && state === "stale");
-    const said = agrees ? "" : ` · the author says ${claim}`;
+    const said = agrees ? "" : `, the author says ${claim}`;
     const word = state === "unfinished" && isLive(turn) ? "running" : CHECK_WORDS[state];
     const text = el("code", "run-card-text tool-target", command);
     // The row cuts a long command short.
@@ -75,7 +75,7 @@ export function stepViews({
       const open = () => openDetail({ kind: "step", id: view.id, key: step.key });
       cards.append(stepCard(view, step, open));
     }
-    return section(`Steps${labelled ? ` · ${view.id}` : ""} · ${steps.length}`, cards);
+    return section(`Steps${labelled ? `, ${view.id}` : ""}`, cards);
   }
 
   // A step's card: what it did and how it went, in one line. `step` is one of `stepsOf(view)`.
@@ -149,7 +149,7 @@ export function stepViews({
     const nav = detailNav(
       view.id,
       () => openDetail({ kind: "run", id: view.id }),
-      `Step ${index + 1} of ${count} · ← → to move`,
+      `Step ${index + 1} of ${count}, ← → to move`,
       beside("‹", "The step before", -1, index === 0),
       beside("›", "The step after", 1, index === count - 1),
     );
@@ -197,7 +197,7 @@ export function stepViews({
         body.append(section("Your answer", list));
       } else body.append(el("div", "run-detail-text muted", questionState(item)));
 
-      return [detailHeader(null, "Question", `${view.id} · ${questionState(item)}`), body];
+      return [detailHeader(null, "Question", `${view.id}, ${questionState(item)}`), body];
     }
 
     // A failure or a notice is a step too (`stepsOf`), which ← and → reach from the step

@@ -311,7 +311,7 @@ export function threadWork({
       const link = el("a", "md-link", prNumber ? `PR #${prNumber}` : "PR");
       link.href = safePrUrl;
       link.rel = "noopener noreferrer";
-      link.title = `${pr.state}${pr.isDraft ? ", draft" : ""} · open on GitHub`;
+      link.title = `${pr.state}${pr.isDraft ? ", draft" : ""}, open on GitHub`;
       parts.info.push(link);
     }
 
@@ -692,11 +692,11 @@ export function threadWork({
       });
       const text = el("div", "proposal-text");
       text.append(
-        el("div", "proposal-title", `@${author} · ${commentPlace(comment)}`),
+        el("div", "proposal-title", `@${author}, ${commentPlace(comment)}`),
         el(
           "div",
           commenter.ours ? "meta" : "meta tone-attention",
-          [commenter.says, formatAge(comment.createdAt)].filter(Boolean).join(" · "),
+          [commenter.says, formatAge(comment.createdAt)].filter(Boolean).join(", "),
         ),
         // Read before it is ticked, so whole: Markdown would hide a part of it.
         commenter.ours

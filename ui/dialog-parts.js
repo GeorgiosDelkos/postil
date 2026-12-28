@@ -118,7 +118,7 @@ function reviewButton({ reviewed, candidates, pick, busy, start, redraw }) {
   const starting = Boolean(pick.starting && pick.startingRoot === pick.root);
   const group = el("span", "split-button");
   const word = reviewed ? "Review again" : "Review";
-  const button = plainButton("button", chosen.length > 1 ? `${word} · ${chosen.length}` : word);
+  const button = plainButton("button", chosen.length > 1 ? `${word} (${chosen.length})` : word);
   button.disabled = busy || starting || chosen.length === 0;
   button.title = chosen.length
     ? `Reviewers in order: ${chosen.map((each) => `${each.label} (${each.role})`).join(", ")}`

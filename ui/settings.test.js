@@ -277,9 +277,9 @@ test("a slot reads as its agent, then its model's name when the agent reported i
     current: "opus",
     options: [{ value: "opus", name: "Opus 5.5" }],
   };
-  assert.equal(formatSlot(slot("Claude", "opus"), ready), "Claude · Opus 5.5");
-  assert.equal(formatSlot(slot("Claude", "opus"), undefined), "Claude · opus");
-  assert.equal(formatSlot(slot("Claude", "sonnet"), ready), "Claude · sonnet");
+  assert.equal(formatSlot(slot("Claude", "opus"), ready), "Claude, Opus 5.5");
+  assert.equal(formatSlot(slot("Claude", "opus"), undefined), "Claude, opus");
+  assert.equal(formatSlot(slot("Claude", "sonnet"), ready), "Claude, sonnet");
   assert.equal(formatSlot(slot("Claude"), ready), "Claude", "the agent's default names no model");
 });
 
@@ -469,7 +469,7 @@ test("a review's picker offers the settings' reviewers, ticked, then the other a
   assert.deepEqual(
     candidates.map((each) => [each.label, each.picked]),
     [
-      ["Grok · grok-4.7", true],
+      ["Grok, grok-4.7", true],
       ["Claude", true],
       ["Antigravity", false],
     ],

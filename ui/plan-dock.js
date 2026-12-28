@@ -146,7 +146,7 @@ export function planDock({
       const starting = ui.startingTurn.has(plan.id);
       const draft = () => void sendTurn(plan, PLAN_QUICK_ACTIONS[0].prompt);
 
-      return [mainAct("Draft it", "sparkles", draft, { disabled: starting })];
+      return [mainAct("Draft it", "pencil", draft, { disabled: starting })];
     }
 
     const ready = isPlanReadyToPublish(plan);
@@ -191,7 +191,7 @@ export function planDock({
       { disabled: busy || !ready || Boolean(next.why) || (!target && !ui.ghAvailable) },
     );
     const inLane = `In the ${laneLabel(ui.launchLane)} Lane`;
-    const what = next.sub ? `${next.sub.title} · ${inLane}` : inLane;
+    const what = next.sub ? `${next.sub.title}, ${inLane}` : inLane;
     start.title = next.why ?? (target && ready ? null : why) ?? what;
 
     return [publish, start];

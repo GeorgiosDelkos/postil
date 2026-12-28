@@ -158,9 +158,9 @@ function eventRow(sheet, event, openEvent) {
   text.append(
     el("span", "hub-event-repo", event.repoName),
     el("span", "hub-event-number", ` #${event.number}`),
-    el("span", "hub-event-title", ` · ${plainTitle(event.title)}`),
+    el("span", "hub-event-title", ` ${plainTitle(event.title)}`),
   );
-  text.title = `${event.repoName} #${event.number} · ${plainTitle(event.title)}`;
+  text.title = `${event.repoName} #${event.number} ${plainTitle(event.title)}`;
 
   // A summary may quote an agent's command at length (#339): it is cut inside the row, so
   // the item and the age stay in sight, and given whole on hover.
@@ -189,11 +189,6 @@ export function fillEvents(sheet, { events, openEvent, markAllRead }) {
   const rows = shown.map((event) => eventRow(sheet, event, openEvent));
   if (rows.length === 0) rows.push(el("p", "sheet-none", "Nothing new"));
   sheet.body.replaceChildren(...rows);
-  sheet.foot.replaceChildren(
-    pill("Mark all read", markAllRead, {
-      key: "ev-mark-all",
-      disabled: unread.length === 0,
-      icon: "check",
-    }),
-  );
+  const markAll = pill("Mark all read", markAllRead, { key: "ev-mark-all", icon: "check" });
+  sheet.foot.replaceChildren(...(unread.length > 0 ? [markAll] : []));
 }

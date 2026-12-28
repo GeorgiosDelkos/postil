@@ -74,8 +74,8 @@ export function postedReviewLine(past) {
   const count = Number(past.commentsCount) || 0;
   const comments =
     count === 0 ? "no line comments" : count === 1 ? "1 line comment" : `${count} line comments`;
-  if (past.verdict === "approve") return `Posted as an approval · ${comments}`;
-  if (past.verdict === "requestChanges") return `Posted as a request for changes · ${comments}`;
+  if (past.verdict === "approve") return `Posted as an approval, ${comments}`;
+  if (past.verdict === "requestChanges") return `Posted as a request for changes, ${comments}`;
 
   const refused =
     past.requested === "approve"
@@ -85,8 +85,8 @@ export function postedReviewLine(past) {
         : null;
 
   return refused
-    ? `Posted as a comment (${refused}) · ${comments}`
-    : `Posted as a comment · ${comments}`;
+    ? `Posted as a comment (${refused}), ${comments}`
+    : `Posted as a comment, ${comments}`;
 }
 
 // What a commenter is to the repository, by GitHub's word for it, and whether GitHub counts them

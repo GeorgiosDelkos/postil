@@ -132,11 +132,9 @@ export function hero({ tone, icon, agent = null, title, sub = [], end = [], busy
   const said = [sub].flat().filter(Boolean);
   if (said.length) {
     const line = el("span", "hero-sub");
-    // Each part with the dot before it, so no line ends in one; the first of a line has its
-    // dot cut off (cockpit.css).
     for (const part of said) {
       const each = el("span", "hero-part");
-      each.append(el("span", "hero-dot", "·"), part);
+      each.append(part);
       line.append(each);
     }
     text.append(line);
@@ -150,15 +148,13 @@ export function hero({ tone, icon, agent = null, title, sub = [], end = [], busy
 }
 
 // Lights in a row, one per thing that must be right: `{ icon, label, value, tone, title }` each,
-// the state in its light and one word under it, the rest in its hover text.
+// its icon in the colour of its state, and that state in a word; the rest is in its hover text.
 export function lamps(items) {
   const card = el("div", "row-card lamps");
   for (const { icon, label, value, tone, title = value } of items) {
     const lamp = el("div", `lamp tone-${toneOf(tone)}`);
     lamp.title = `${label}: ${title}`;
-    const orb = el("span", "orb");
-    orb.append(uiIcon(icon));
-    lamp.append(orb, el("span", "lamp-label", label), el("span", "lamp-value", value));
+    lamp.append(uiIcon(icon), el("span", "lamp-label", label), el("span", "lamp-value", value));
     card.append(lamp);
   }
   return card;
@@ -201,7 +197,7 @@ const STEP_ICON = {
   move: "arrowRight",
   search: "search",
   execute: "terminal",
-  think: "sparkles",
+  think: "more",
   fetch: "cloud",
 };
 

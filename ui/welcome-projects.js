@@ -1,4 +1,4 @@
-// The contents of the projects screen: a line for each project, and one to open a folder.
+// The list of the projects screen: a line for each project, and one to open a folder.
 
 import { $, el, nothingFocused, plainButton } from "./dom.js";
 import { showToast } from "./toast.js";
@@ -9,9 +9,8 @@ const NUMBERED = 9;
 
 // `state` is the page's state (`projectOpen`, `repo`, `switching`), and `projectState()` says
 // how the open project stands, `{ tone, text }`. `openProject(path)`, `chooseFolder()` and
-// `goBack()`, to what the list was shown over, run from the lines, and `canGoBack()` says whether
-// there is any of that. `onRead()` runs as the list is read or
-// changed, before it is drawn, and `onRemoved(path)` once a project was removed from it.
+// `goBack()`, to what the list was shown over, run from the lines. `onRemoved(path)` runs once a
+// project was removed from the list.
 export function projectList({
   state,
   welcomeEl,
@@ -19,8 +18,6 @@ export function projectList({
   openProject,
   chooseFolder,
   goBack,
-  canGoBack,
-  onRead,
   onRemoved,
 }) {
   const listEl = $("recent");
@@ -49,8 +46,7 @@ export function projectList({
     listEl.replaceChildren(...lines);
     const first = known && lines.length === 1;
     welcomeEl.classList.toggle("is-first", first);
-    $("welcome-label").textContent = first ? "Begin" : "Projects";
-    $("welcome-keys").replaceChildren(...keyHints(first, canGoBack()));
+    $("welcome-title").textContent = first ? "Open a project" : "Projects";
 
     const focusAt = focused < 0 && nothingFocused() ? restoreFocusAt : focused;
     if (focusAt >= 0) focusLine(lines[Math.min(focusAt, lines.length - 1)]);
@@ -59,7 +55,6 @@ export function projectList({
   function projectLine(project, number) {
     const path = homeShort(project.path);
     const node = tile({
-      icon: "folder",
       number: number <= NUMBERED ? String(number) : "",
       name: project.name,
       where: project.exists ? folderOf(path) : "Moved or deleted",
@@ -85,12 +80,11 @@ export function projectList({
   function hereLine(here) {
     const { tone, text } = projectState();
     const node = tile({
-      icon: "folder",
       tone,
       number: "1",
       name: here.name,
       // "Open now" says the tile is the project open, not what opening it does (#364).
-      where: text ? `Open now · ${text}` : "Open now",
+      where: text ? `Open now, ${text}` : "Open now",
       title: [homeShort(here.root ?? ""), text].filter(Boolean).join("\n"),
       run: () => goBack(),
     });
@@ -120,7 +114,6 @@ export function projectList({
     projects = response.ok ? await response.json() : [];
     const waited = !known && !state.projectOpen;
     known = response.ok;
-    onRead();
     draw();
 
     // Nothing was drawn to take the focus as the screen showed.
@@ -147,14 +140,13 @@ export function projectList({
     const isLatest = turn === asked;
     const isLast = removing.size === 0;
     projects = isLatest && isLast ? left : projects.filter((project) => project.path !== path);
-    onRead();
     draw(focusAt);
     onRemoved(path);
     if (!isLatest && isLast) void load();
   }
 
   // The keys of the screen: a digit opens the project it numbers, and the arrows move down and
-  // up the contents. Returns whether the key was one of them.
+  // up the list. Returns whether the key was one of them.
   function key(event) {
     if (event.metaKey || event.ctrlKey || event.altKey) return false;
 
@@ -206,8 +198,6 @@ export function projectList({
     key,
     focusFirst,
     isKnown: () => known,
-    // Whether there is no project yet, as far as the list was read.
-    isEmpty: () => known && projects.length === 0,
   };
 }
 
@@ -228,28 +218,20 @@ async function sendRemoval(path) {
   }
 }
 
-// A line of the contents: `number` (the digit that opens it, or none), a light with `icon` in
-// it, `name`, and after the dots `where` it is or how it stands; `title` is its hover text.
-function tile({ icon, tone = "rest", number = "", name, where, title, run }) {
+// A line of the list: `number` (the digit that opens it) or `icon`, `name`, and at the end
+// `where` it is or how it stands; `title` is its hover text.
+function tile({ icon = null, tone = "rest", number = "", name, where, title, run }) {
   const node = plainButton(`project-tile tone-${tone}`);
   node.title = title;
-  const light = el("span", "orb");
-  light.append(uiIcon(icon));
-  const dots = el("span", "project-dots");
-  dots.setAttribute("aria-hidden", "true");
-  node.append(
-    el("span", "project-number", number),
-    light,
-    el("span", "tile-name", name),
-    dots,
-    el("span", "project-where", where),
-  );
+  const lead = el("span", "project-number", number);
+  if (icon) lead.append(uiIcon(icon));
+  node.append(lead, el("span", "tile-name", name), el("span", "project-where", where));
   node.addEventListener("click", run);
 
   return node;
 }
 
-// The tile of a line of the contents: the line itself, or the one in its slot.
+// The tile of a line of the list: the line itself, or the one in its slot.
 function tileOf(line) {
   return line.classList.contains("project-slot") ? line.firstElementChild : line;
 }
@@ -267,21 +249,4 @@ function homeShort(path) {
 // The folder `path` is in: the name stands before it on the line already.
 function folderOf(path) {
   return path.replace(/\/[^/]*\/?$/, "") || "/";
-}
-
-// What the keys do here, under the contents.
-function keyHints(first, goesBack) {
-  if (first) return [keyHint(["⌘O"], "or drop a folder anywhere on the window")];
-
-  const hints = [keyHint(["1–9"], "open"), keyHint(["↑", "↓"], "move")];
-  if (goesBack) hints.push(keyHint(["esc"], "back"));
-
-  return hints;
-}
-
-function keyHint(keys, text) {
-  const node = el("span", "welcome-key");
-  node.append(...keys.map((each) => el("kbd", "", each)), text);
-
-  return node;
 }

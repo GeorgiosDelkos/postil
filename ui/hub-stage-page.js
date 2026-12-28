@@ -26,7 +26,7 @@ import { el, webUrl } from "./dom.js";
 import { prBriefs } from "./pr-brief.js";
 import { uiIcon } from "./ui-icons.js";
 import { written } from "./unseen.js";
-import { filesLabel, PRIORITY_META, issueHasOpenPr, openPrInfo } from "./hub.js";
+import { filesLabel, issueHasOpenPr, openPrInfo } from "./hub.js";
 import { runToShowOf } from "./hub-model-pipelines.js";
 import { autopilotAsksWhy, isPipelineActive, prNumberOf } from "./runs-overview.js";
 import { isItemLaneDiscarded } from "./pipeline-rules.js";
@@ -99,7 +99,7 @@ export function stagePages({
   // page goes with the merge, and what the engineer wrote on it.
   const mergeQuestion = (prItem) =>
     prItem?.kind === "pullRequest" && isUnposted(prItem)
-      ? "Your review is not posted · merge"
+      ? "Merge without posting your review"
       : null;
 
   // Draws `stage` of item `selected`, and its actions in the dock: Next with none.
@@ -305,7 +305,7 @@ export function stagePages({
           ? `PR #${pr.number} is open${pr.isDraft ? ", a draft" : ""}`
           : "A pull request is open",
         hint: prHub
-          ? `${written(`${prHub.headRef || "branch"} → ${prHub.baseRef || "main"}`)} · +${prHub.additions} −${prHub.deletions} (${filesLabel(prHub.changedFiles)})`
+          ? `${written(`${prHub.headRef || "branch"} → ${prHub.baseRef || "main"}`)}, +${prHub.additions} −${prHub.deletions} (${filesLabel(prHub.changedFiles)})`
           : "Its checks and its review are in the next stage.",
         primaryLabel: "Review and CI",
         onPrimary: () => jump("review_ci"),
@@ -534,7 +534,6 @@ export function stagePages({
   function triagePage(at) {
     const { selected, item, pipe, lane, settingsView, jump } = at;
     const active = isPipelineActive(pipe) || selected.isAnswered;
-    const { tone } = PRIORITY_META[item.priority] ?? PRIORITY_META.P2;
     const options = { onJumpToStage: jump, isActiveRepo: selected.isActiveRepo };
     const readiness = readinessOf(item, at, {
       standing: reviewStandingOf(selected),
@@ -550,7 +549,7 @@ export function stagePages({
         ...(last ? [last] : []),
         ...buildLaunchWorkbenchSections(item, pipe, active, lane, settingsView, options),
         ...brief.rest,
-        ...peekRow(triagePeeks(item, pipe, active, tone), ui.triagePeek, (key) => {
+        ...peekRow(triagePeeks(item, pipe, active), ui.triagePeek, (key) => {
           ui.triagePeek = key;
           redraw();
         }),

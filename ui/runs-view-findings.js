@@ -75,7 +75,7 @@ export function formatFindingsFixPrompt(findings) {
       : `Please fix the following ${findings.length} review findings:`;
   const blocks = findings.map((f) => {
     const where = findingPlace(f);
-    const lines = [`### ${f.id} · \`${where}\``, f.text.trim()];
+    const lines = [`### ${f.id}, \`${where}\``, f.text.trim()];
     if (f.fix?.trim()) {
       lines.push(`> [!TIP]\n> **Suggested fix:** ${f.fix.trim()}`);
     }

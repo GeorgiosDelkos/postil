@@ -526,7 +526,6 @@ export function wizardDialog(
             (step) => updateDraft({ ...ui.draft, codeFontSize: size + step }, { preview: true }),
             { disabled: ui.saving },
           ),
-          { icon: "code" },
         ),
         settingRow(
           "Tab width",
@@ -538,12 +537,10 @@ export function wizardDialog(
             (tabWidth) => updateDraft({ ...ui.draft, tabWidth }, { preview: true }),
             { disabled: ui.saving, label: "Tab width" },
           ),
-          { icon: "arrowRight" },
         ),
         switchRow(
           "Reopen last project",
           "Instead of the projects, when Postil starts without a folder",
-          "folder",
           "wizard-reopen",
           ui.draft.reopenLastProject,
           () => updateDraft({ ...ui.draft, reopenLastProject: !ui.draft.reopenLastProject }),
@@ -572,7 +569,7 @@ export function wizardDialog(
   function readyStep() {
     const rows = wizardSummary(ui.draft, models.models).map((item) => {
       const value = el("span", `row-value${item.muted ? " muted" : ""}`, item.value);
-      return settingRow(item.label, null, value, { icon: item.icon });
+      return settingRow(item.label, null, value);
     });
     const parts = [rowCard(...rows)];
 

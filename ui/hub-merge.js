@@ -177,7 +177,7 @@ export function stageMerges({
 
     const url = webUrl(item.url);
     const action = url ? { label: "View on GitHub", run: () => openLink(url) } : null;
-    say(`${ended} · ${item.repoName} #${item.number}: ${item.title}`, "you", action);
+    say(`${ended}, ${item.repoName} #${item.number}: ${item.title}`, "you", action);
   }
 
   // Why the last merge of `selected` was refused, or "". Told only while things stand (`at`) as

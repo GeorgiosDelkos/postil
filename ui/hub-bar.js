@@ -213,13 +213,13 @@ export function hubBar({
     dom.syncBtn.closest(".line-ruler")?.classList.toggle("is-reading", syncing);
     const last = ui.lastAutoSyncMs ? formatAge(Math.floor(ui.lastAutoSyncMs / 1000)) : "";
     dom.syncBtn.disabled = syncing || (ui.data?.repos?.length ?? 0) === 0;
-    dom.syncBtn.title = syncing ? "Syncing" : last ? `Sync · last ${last}` : "Sync";
+    dom.syncBtn.title = syncing ? "Syncing" : last ? `Sync, last ${last}` : "Sync";
     dom.syncBtn.firstElementChild.classList.toggle("spinning", syncing);
 
     const failed = (ui.data?.repos ?? []).filter((repo) => repo.selected && repo.error);
     const named = failed.map((repo) => repo.name).join(", ");
     dom.reposDot.hidden = failed.length === 0;
-    dom.reposBtn.title = named ? `Repositories · could not read ${named}` : "Repositories";
+    dom.reposBtn.title = named ? `Repositories, could not read ${named}` : "Repositories";
     dom.reposBtn.setAttribute("aria-label", dom.reposBtn.title);
 
     dom.staleBanner.hidden = !stale;

@@ -27,7 +27,6 @@
             id="repo-name"
             title="Switch project (⇧⌘O)"
           ></button>
-          <span class="repo-sep" aria-hidden="true">·</span>
           <div class="repo-branch" id="repo-branch"></div>
         </div>
       </div>
@@ -367,7 +366,7 @@
       aria-label="File list width"
       aria-controls="sidebar"
       tabindex="0"
-      title="Drag to resize · double-click to reset"
+      title="Drag to resize, double-click to reset"
     ></div>
     <div
       class="divider"
@@ -377,7 +376,7 @@
       aria-label="Map width"
       aria-controls="map"
       tabindex="0"
-      title="Drag to resize · double-click to reset"
+      title="Drag to resize, double-click to reset"
       hidden
     ></div>
     <div
@@ -388,35 +387,19 @@
       aria-label="Tray width"
       aria-controls="tray"
       tabindex="0"
-      title="Drag to resize · double-click to reset"
+      title="Drag to resize, double-click to reset"
     ></div>
 
     <section class="hub" id="hub" aria-label="Agentic Hub" hidden></section>
 
     <section class="welcome" id="welcome" aria-labelledby="welcome-title" hidden>
       <div class="welcome-body">
-        <div class="welcome-page welcome-epigraph">
-          <span class="orb tone-work welcome-mark" aria-hidden="true">¶</span>
-          <p class="welcome-day" id="welcome-day"></p>
-          <h1 class="welcome-title" id="welcome-title">Where were we?</h1>
-          <button type="button" class="welcome-quote" id="welcome-quote"></button>
-          <p class="welcome-colophon">
-            <b>postil</b>, <i>n.</i> A note written in the margin of a text.
-          </p>
+        <h1 class="welcome-title" id="welcome-title">Projects</h1>
+        <div class="welcome-error" id="welcome-error" role="alert" hidden>
+          <p class="welcome-error-text" id="welcome-error-text"></p>
+          <div class="welcome-error-actions" id="welcome-error-actions"></div>
         </div>
-        <div class="welcome-page welcome-contents">
-          <div class="welcome-error" id="welcome-error" role="alert" hidden>
-            <p class="welcome-error-text" id="welcome-error-text"></p>
-            <div class="welcome-error-actions" id="welcome-error-actions"></div>
-          </div>
-          <h2 class="welcome-label" id="welcome-label">Projects</h2>
-          <p class="welcome-pitch">
-            Open a repository to read it, note what you see in its margin, and hand the notes to
-            an agent.
-          </p>
-          <div class="project-tiles" id="recent"></div>
-          <p class="welcome-keys" id="welcome-keys"></p>
-        </div>
+        <div class="project-tiles" id="recent"></div>
       </div>
     </section>
 

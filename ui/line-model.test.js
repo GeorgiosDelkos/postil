@@ -305,11 +305,11 @@ test("a finished pipeline ended when the last of its runs did", () => {
 test("finished work says how it ended", () => {
   const lane = (sub, tone) => doneLaneOf({ key: "thread:R1", kind: "thread", sub, tone });
   const said = [
-    lane("Issue #4 · PR merged", "done"),
-    lane("Issue #4 · Discarded", "done"),
-    lane("Issue #4 · Failed", "failed"),
-    lane("Claude · Stopped", "done"),
-    lane("Claude · Applied", "done"),
+    lane("Issue #4, PR merged", "done"),
+    lane("Issue #4, Discarded", "done"),
+    lane("Issue #4, Failed", "failed"),
+    lane("Claude, Stopped", "done"),
+    lane("Claude, Applied", "done"),
     lane(undefined, undefined),
   ].map(({ why, tone }) => [why, tone]);
   assert.deepEqual(said, [
@@ -320,6 +320,12 @@ test("finished work says how it ended", () => {
     ["Applied", "done"],
     ["Done", "done"],
   ]);
+});
+
+test("an agent's name with a comma is no part of how its work ended", () => {
+  const node = { key: "thread:R1", kind: "thread", sub: "Claude, local, Discarded" };
+  const runById = new Map([["R1", { agent: "Claude, local" }]]);
+  assert.equal(doneLaneOf(node, runById).why, "Discarded");
 });
 
 test("a title shows its code without the marks", () => {
@@ -430,11 +436,11 @@ test("the plan an issue was published from stands over it, and its pull request 
 test("a pull request whose checks fail reads as failing while it waits for the engineer", () => {
   const review = (extra) => stage("review_ci", "attention", { checksFailing: true, ...extra });
   // A review to post leads its stage, and the lane says the checks fail first.
-  const posting = laneOf(item(7, [review({ headline: "PR review ready · 2 findings" })]), {
+  const posting = laneOf(item(7, [review({ headline: "PR review ready, 2 findings" })]), {
     nowMs,
   });
   assert.equal(posting.tone, "fail");
-  assert.equal(posting.why, "Checks failing · PR review ready · 2 findings");
+  assert.equal(posting.why, "Checks failing, PR review ready, 2 findings");
 
   // The stage that fails for its checks says it once, in the lane's own words.
   const failing = laneOf(
@@ -650,5 +656,5 @@ test("a pull request whose review is asked of the engineer stands before the oth
       [6, "you", false],
     ],
   );
-  assert.match(lanes[0].why, /^Your review is asked for · Not reviewed/);
+  assert.match(lanes[0].why, /^Your review is asked for, Not reviewed/);
 });

@@ -36,7 +36,7 @@ export function reviewViews({ cited, openMemory, openDetail, detailHeader }) {
     if (found) {
       const findings = el("div", "run-cards");
       findings.append(...review.findings.map((finding) => findingCard(view, finding)));
-      parts.push(section(`Findings · ${found}`, findings));
+      parts.push(section("Findings", findings));
     } else if (!review.stages.some((stage) => isLive(stage))) {
       const { label, emptyMessage } = reviewOutcome(review);
       const none = label === "Clean" ? "The reviewers found nothing." : emptyMessage;
@@ -45,7 +45,7 @@ export function reviewViews({ cited, openMemory, openDetail, detailHeader }) {
 
     return [
       ...parts,
-      section(`Reviewers · ${review.stages.length}`, cards),
+      section("Reviewers", cards),
       ...review.notices.map(notice),
       ...review.problems.map((problem) =>
         notice(`A reviewer's findings could not be read: ${problem}`),
@@ -61,7 +61,7 @@ export function reviewViews({ cited, openMemory, openDetail, detailHeader }) {
       statusIcon(iconKind(stage)),
       el("span", "run-id", stage.id),
       ...(logo ? [logo] : []),
-      el("span", "run-card-text", `${stage.agent} · ${judges ? "judges and fixes" : "proposes"}`),
+      el("span", "run-card-text", `${stage.agent}, ${judges ? "judges and fixes" : "proposes"}`),
       el("span", `run-entry-status tone-${statusLine(stage).tone}`, statusWord(stage)),
     ];
 
@@ -102,7 +102,7 @@ export function reviewViews({ cited, openMemory, openDetail, detailHeader }) {
       detailNav(
         view.id,
         () => openDetail({ kind: "run", id: view.id }),
-        where.filter(Boolean).join(" · "),
+        where.filter(Boolean).join(", "),
       ),
       section("Finding", markdownView(finding.text)),
     );
@@ -112,7 +112,7 @@ export function reviewViews({ cited, openMemory, openDetail, detailHeader }) {
     const said = verdict.text || NO_VERDICT[verdict.word] || verdict.word;
     body.append(section("Verdict", fillInlineMarkdown(el("div", "run-detail-text"), said)));
 
-    return [detailHeader(null, `${finding.id} · ${verdict.word}`, `review of ${view.id}`), body];
+    return [detailHeader(null, `${finding.id}, ${verdict.word}`, `review of ${view.id}`), body];
   }
 
   return { reviewPanel, findingDetail };

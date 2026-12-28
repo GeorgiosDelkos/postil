@@ -55,7 +55,7 @@ export function noteCards({ runs, deleteNote, workDeletedWith }) {
     const button = plainButton(`note ${card.status.kind}${card.outdated ? " outdated" : ""}`);
     const head = el("div", "note-where");
     const label = el("span", `note-status tone-${card.status.tone}`);
-    const said = card.outdated ? `${card.status.label} · outdated` : card.status.label;
+    const said = card.outdated ? `${card.status.label}, outdated` : card.status.label;
     label.append(statusIcon(card.status.kind), said);
     const place = el("span", "note-place", card.place);
     place.title = card.fullPlace;

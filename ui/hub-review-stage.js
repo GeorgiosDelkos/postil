@@ -33,11 +33,11 @@ const QUIET_CHECKS_FOLDED = 4;
 // The pull requests whose quiet checks were opened, as `repoPath` and number.
 const openedChecks = new Set();
 
-// How ready pull request `prItem` is: `lights`, one each for its review, checks, tests and E2E
-// tests; `checks`, a row per check (one for the many that passed) and why CI failed; and `ran`,
-// whether there is anything of its checks to say, those it waits for included. `reviewHere` is
-// what the Review light says where GitHub and the pull request's own pipeline know of no review,
-// and one is on record here (`reviewLightHere`).
+// How ready pull request `prItem` is: `lights`, one each for its review, its checks, and the
+// tests and E2E tests its CI has; `checks`, a row per check (one for the many that passed) and
+// why CI failed; and `ran`, whether there is anything of its checks to say, those it waits for
+// included. `reviewHere` is what the Review light says where GitHub and the pull request's own
+// pipeline know of no review, and one is on record here (`reviewLightHere`).
 function readinessOf(prItem, reviewHere = null) {
   const readiness = summarizePrReadiness(prItem);
   const { none, submitted } = readiness.review;
@@ -52,8 +52,8 @@ function readinessOf(prItem, reviewHere = null) {
   const lights = lamps([
     lamp("Review", "shieldCheck", readiness.review),
     lamp("Checks", "activity", readiness.failures),
-    lamp("Tests", "check", readiness.tests),
-    lamp("E2E", "sparkles", readiness.e2e),
+    ...(readiness.tests.none ? [] : [lamp("Tests", "check", readiness.tests)]),
+    ...(readiness.e2e.none ? [] : [lamp("E2E", "route", readiness.e2e)]),
   ]);
 
   const { sortedChecks } = readiness;
@@ -120,7 +120,7 @@ function quietChecks(prItem, checks, rows) {
 // which shows it here, and its address on GitHub.
 function checkRow(bucket, name, detail, logUrl = null, logButton = null) {
   const line = el("div", `row-line tone-${CHECK_TONE[bucket]}`);
-  line.title = [name, detail, bucket].filter(Boolean).join(" · ");
+  line.title = [name, detail, bucket].filter(Boolean).join(", ");
   const end = el("span", "row-end");
   if (logButton) end.append(logButton);
   if (logUrl) {
@@ -306,7 +306,7 @@ export function buildReviewStage(item, stage, can = {}) {
   }
 
   if (unrun) {
-    rows.append(reviewRow("checks", "activity", "Checks", `Not run · ${REVIEW_CI_WAITS}`, "rest"));
+    rows.append(reviewRow("checks", "activity", "Checks", `Not run, ${REVIEW_CI_WAITS}`, "rest"));
   }
 
   return {
@@ -326,7 +326,7 @@ function closedHead({ number, branch }, prState) {
   const head = hero({
     tone: merged ? "done" : "rest",
     icon: merged ? "gitMerge" : "pr",
-    title: `PR${number ? ` #${number}` : ""} · ${prState}`,
+    title: `PR${number ? ` #${number}` : ""}, ${prState}`,
     sub: [branch, merged ? "nothing is left to review" : "closed on GitHub without a merge"],
   });
   head.classList.add("review-head");
@@ -352,7 +352,7 @@ function openHead({ prHub, number, isDraft, branch, standing, next }, stage) {
   const head = hero({
     tone: unpushed ? "you" : says.tone,
     icon: isDraft ? "prDraft" : "pr",
-    title: `${name} · ${unpushed ? "commits not pushed" : says.title}`,
+    title: `${name}, ${unpushed ? "commits not pushed" : says.title}`,
     sub: [branch, also],
     busy: standing.state === "live",
   });
@@ -394,7 +394,7 @@ function reviewRows(item, { review, standing }, { onOpenReview, nowMs = Date.now
       "review",
       "shieldCheck",
       "Review",
-      say.filter(Boolean).join(" · "),
+      say.filter(Boolean).join(", "),
       tone,
       onOpenReview,
     ),
@@ -410,8 +410,8 @@ function findingRows({ review, standing }, onOpenReview) {
     const row = reviewRow(
       `finding:${id}`,
       "alertCircle",
-      `${id} · ${text ?? ""}`,
-      [where, verdict?.word].filter(Boolean).join(" · "),
+      `${id}: ${text ?? ""}`,
+      [where, verdict?.word].filter(Boolean).join(", "),
       { accepted: "done", rejected: "rest" }[verdict?.word] ?? "you",
     );
     row.title = [text, verdict?.text].filter(Boolean).join("\n");
@@ -436,7 +436,7 @@ function changesRows(prHub, onChanges) {
   if (!onChanges && !prHub) return [];
 
   const size = prHub
-    ? `+${prHub.additions ?? 0} −${prHub.deletions ?? 0} · ${filesLabel(prHub.changedFiles ?? 0)}`
+    ? `+${prHub.additions ?? 0} −${prHub.deletions ?? 0}, ${filesLabel(prHub.changedFiles ?? 0)}`
     : "Open the diff";
 
   return [reviewRow("changes", "diff", "Changes", size, "rest", onChanges)];
@@ -597,7 +597,7 @@ function reviewBy(standing, item, nowMs) {
     const who = [...new Set(stages.map((each) => each.agent).filter(Boolean))].join(", ");
     const at = stages.at(-1)?.startedAt;
 
-    return [who, at ? formatAge(at, nowMs) : ""].filter(Boolean).join(" · ");
+    return [who, at ? formatAge(at, nowMs) : ""].filter(Boolean).join(", ");
   }
 
   if (standing.source === "lane") return (standing.by ?? []).join(", ");

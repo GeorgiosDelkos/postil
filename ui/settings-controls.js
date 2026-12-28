@@ -54,11 +54,10 @@ export function rowCard(...rows) {
   return node;
 }
 
-// One setting: an icon, its name, and its control at the end. What it does is the row's hover
+// One setting: its name, and its control at the end. What it does is the row's hover
 // text, and is read out with the control's name.
-export function settingRow(label, hint, control, { icon = null } = {}) {
+export function settingRow(label, hint, control) {
   const node = el("div", "settings-row");
-  if (icon) node.append(uiIcon(icon));
   node.append(el("span", "settings-label", label), control);
   if (hint) {
     node.title = hint;
@@ -70,8 +69,8 @@ export function settingRow(label, hint, control, { icon = null } = {}) {
 }
 
 // A setting that is on or off: its row, whose switch has the same name. `key` is the switch's.
-export function switchRow(label, hint, icon, key, on, flip, { disabled = false } = {}) {
-  return settingRow(label, hint, toggleSwitch(key, on, flip, { label, disabled }), { icon });
+export function switchRow(label, hint, key, on, flip, { disabled = false } = {}) {
+  return settingRow(label, hint, toggleSwitch(key, on, flip, { label, disabled }));
 }
 
 // A group of mutually exclusive buttons `radios`, each `{ button, on, disabled }`, with the class
@@ -521,9 +520,15 @@ export function slotRow(index, name, model, buttons) {
 
 // The last row of a slot card (the reviewers', a capability tier's): "+ `label`", which opens
 // `menu` under itself on the `enabled` agents, each with its logo; `onAdd` gets the one chosen.
-// `key` is the button's, which gets the focus back when the menu closes. With no agent turned
-// on it is disabled, and its tooltip says why.
-export function slotAddRow(key, label, enabled, { disabled, menu, quotaBadge, onAdd }) {
+// `name` is what a screen reader says for it, where `label` does not tell it from another. `key`
+// is the button's, which gets the focus back when the menu closes. With no agent turned on it is
+// disabled, and its tooltip says why.
+export function slotAddRow(
+  key,
+  label,
+  enabled,
+  { name = label, disabled, menu, quotaBadge, onAdd },
+) {
   const add = controlButton(
     "",
     key,
@@ -540,7 +545,7 @@ export function slotAddRow(key, label, enabled, { disabled, menu, quotaBadge, on
     "slot-add",
   );
   add.setAttribute("aria-haspopup", "menu");
-  add.setAttribute("aria-label", label);
+  add.setAttribute("aria-label", name);
   add.append(el("span", "slot-lead", "+"), el("span", "", label));
   add.disabled = disabled || enabled.length === 0;
   if (enabled.length === 0) add.title = "Turn on an agent first";

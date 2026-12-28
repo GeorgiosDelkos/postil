@@ -141,10 +141,10 @@ test("the gap the pane maths counts is the one app.css draws", () => {
   assert.equal(rule(":root").match(/--gap: (\d+)px;/)?.[1], String(GAP));
 });
 
-test("primary and main buttons use the glowing timeline-head style rather than solid fills", () => {
+test("primary and main buttons are filled with their colour", () => {
   assert.doesNotMatch(css, /--primary\b/);
-  assert.match(rule(".button.primary"), /color-mix\(/);
-  assert.match(rule(".pill.is-main,\n.pill.is-hot"), /color-mix\(/);
+  assert.match(rule(".button.primary"), /background: var\(--c\);/);
+  assert.match(rule(".pill.is-main,\n.pill.is-hot"), /background: var\(--c\);/);
 });
 
 test("a short project name is not cut by a percentage cap inside the shrink-wrapped repo pill", () => {
@@ -177,7 +177,7 @@ test("an Activity summary is cut inside its row, and leaves the item's name room
   assert.match(rule(".sheet-row-text"), /min-width: 0;/);
 });
 
-// A squeezed title keeps room for its ` · …`, so it never reads as a lone dot (#374).
+// A squeezed title keeps room for the start of its words, so it never reads as a lone “…” (#374).
 test("an Activity row cuts the item's title, then its repository, never its number (#362)", () => {
   assert.match(rule(".sheet-row-text.hub-event-item"), /display: flex;/);
   assert.match(rule(".hub-event-number"), /flex: none;/);
@@ -199,8 +199,6 @@ test("a project's place gives way before its name, which is cut only once it has
     assert.match(rule(part), /min-width: 0;/);
     assert.match(rule(part), /text-overflow: ellipsis;/);
   }
-
-  assert.match(rule(".welcome.is-first #open-folder"), /display: grid;/);
 });
 
 test("the welcome screen hides project switching and view navigation when no project is open", () => {
@@ -211,7 +209,7 @@ test("the welcome screen hides project switching and view navigation when no pro
   assert.match(hidden, /pointer-events: none;/);
 });
 
-test("project tiles have enough spacing so hover graphics do not crowd each other", () => {
+test("project tiles have enough spacing and their names stay clear of the remove button", () => {
   const gap = Number(rule(".project-tiles").match(/gap: (\d+)px;/)?.[1]);
   assert.ok(gap >= 8, `expected .project-tiles gap >= 8px, got ${gap}`);
   const rightPad = Number(
@@ -221,8 +219,6 @@ test("project tiles have enough spacing so hover graphics do not crowd each othe
     rightPad >= 48,
     `expected .project-slot .project-tile padding-right >= 48px, got ${rightPad}`,
   );
-  const orbGlow = Number(rule(".project-tile .orb").match(/0 0 (\d+)px /)?.[1]);
-  assert.ok(orbGlow <= 16, `expected .project-tile .orb glow <= 16px, got ${orbGlow}`);
 });
 
 test("the dock's Find says only Find when too narrow for its words (#376)", () => {

@@ -430,7 +430,7 @@ export function planView({
     const link = el("a", "md-link", words);
     link.href = webUrl(source.url);
     link.rel = "noopener noreferrer";
-    link.title = `${source.title ?? words} · open on GitHub`;
+    link.title = `${source.title ?? words}, open on GitHub`;
 
     return link;
   }

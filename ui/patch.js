@@ -109,7 +109,7 @@ export function movedSays({ from, modes }) {
   if (from) says.push(`Was ${written(from)}`);
   if (modes) says.push(`Mode ${modes.join(" → ")}`);
 
-  return says.join(" · ") || null;
+  return says.join(", ") || null;
 }
 
 // What is said of `file`, which has no hunks, in place of its lines.
@@ -118,7 +118,7 @@ export function noLinesSays({ binary, status }) {
 
   const what = binary ? "Not a text file" : "An empty file";
 
-  return `${status === "deleted" ? "Deleted" : "New"} · ${what}`;
+  return `${status === "deleted" ? "Deleted" : "New"}, ${what}`;
 }
 
 // The path a `diff --git a/<old> b/<new>` line names: its second half. Handles equal-length

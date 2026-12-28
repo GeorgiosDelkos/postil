@@ -112,7 +112,7 @@ export function noteMarks(notes, path, lineCount) {
     const winner = innermostNote(covering);
     const opens = !shown.has(winner);
     shown.add(winner);
-    const label = `${winner.id} · ${winner.body}`;
+    const label = `${winner.id}: ${winner.body}`;
     const resolved = winner.state?.kind === "resolved";
     const others = opens
       ? covering
@@ -120,7 +120,7 @@ export function noteMarks(notes, path, lineCount) {
           .map((other) => ({
             noteId: other.id,
             body: other.body,
-            label: `${other.id} · ${other.body}`,
+            label: `${other.id}: ${other.body}`,
           }))
       : null;
     const chip = opens ? { noteId: winner.id, label, resolved, others } : null;

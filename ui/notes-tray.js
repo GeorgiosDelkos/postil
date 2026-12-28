@@ -182,9 +182,9 @@ export function notesTray({
         : [groupHeader(left, right), ...notes.map((note) => noteItem(note, cardById.get(note.id)))];
     const parts = [
       ...group(inRun, ...runWords(inRun, live)),
-      ...group(open, `Open · ${open.length}`),
-      ...group(done, `Done · ${done.length}`, "Newest first"),
-      ...group(resolved, `Resolved · ${resolved.length}`),
+      ...group(open, "Open"),
+      ...group(done, "Done"),
+      ...group(resolved, "Resolved"),
     ];
     keepFocus(notesEl, () => notesEl.replaceChildren(...parts));
   }
@@ -202,7 +202,7 @@ export function notesTray({
     const progress = planProgress(run);
 
     return [
-      `In ${run.id} · ${run.agent}`,
+      `In ${run.id}, ${run.agent}`,
       progress ? `${progress.done} of ${progress.total} steps` : "",
     ];
   }
@@ -237,7 +237,7 @@ export function notesTray({
     const button = plainButton("note-send", "↗");
     button.setAttribute("aria-label", `Send note ${note.id} alone`);
     const agent = state.settings?.agent ? formatSlot(state.settings.agent) : "the agent";
-    button.title = `Send ${note.id} to ${agent} now · Shift-click to see the prompt first`;
+    button.title = `Send ${note.id} to ${agent} now, Shift-click to see the prompt first`;
     button.dataset.focusKey = `send:${note.id}`;
     button.addEventListener("click", (event) => step.sendAlone(note, { review: event.shiftKey }));
 

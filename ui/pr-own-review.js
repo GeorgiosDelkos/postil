@@ -383,14 +383,14 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
     const isPosted = posted && posted.head === headOf(item);
     const own = ownReviewOf(item);
     if (own && !(isPosted && posted.verdict === "comment")) {
-      return `${POSTED[own.verdict]} · ${formatAge(own.at)}`;
+      return `${POSTED[own.verdict]}, ${formatAge(own.at)}`;
     }
 
     if (isPosted) return POSTED[posted.verdict];
 
     const past = pastOwnReviewOf(item);
 
-    return past ? `${POSTED[past.verdict]} before the last commits · ${formatAge(past.at)}` : "";
+    return past ? `${POSTED[past.verdict]} before the last commits, ${formatAge(past.at)}` : "";
   }
 
   // Whether the engineer wrote something of `item` that is not posted yet.
