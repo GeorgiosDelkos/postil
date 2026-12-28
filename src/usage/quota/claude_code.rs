@@ -3,7 +3,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -28,59 +28,114 @@ pub(super) const USAGE_TIMEOUT: Duration = Duration::from_mins(1);
 /// Set once Claude Code took `/usage` for a prompt, as a later one may: it is not asked again.
 static TAKES_IT_FOR_A_PROMPT: AtomicBool = AtomicBool::new(false);
 
-/// The account's quota from Claude Code on `search_path`, or why it did not give one.
+/// The account's quota from Claude Code on `search_path`, or why it did not give one:
+/// [`SIGNED_OUT`] when it says that it has no sign-in, as once Anthropic refused to renew it.
 pub(super) fn ask_claude_code(search_path: &OsStr) -> Result<QuotaReport, String> {
-    if TAKES_IT_FOR_A_PROMPT.load(Ordering::Relaxed) {
-        return Err(NOT_THE_COMMAND.to_owned());
-    }
-
-    let program = agents::find_program("claude", search_path)
-        .ok_or("Claude Code (`claude`) is not on PATH")?;
-    let folder = QuotaProbeDir::create()
-        .map_err(|error| format!("cannot make the probe folder: {error}"))?;
-    // The account Claude Code is signed in to is asked about, not an API key's.
-    let claude = |args: &[&OsStr], timeout| {
-        run_timed(
-            Command::new(&program)
-                .args(args)
-                .current_dir(folder.path())
-                .env("PATH", search_path)
-                .env_remove("ANTHROPIC_API_KEY"),
-            None,
-            timeout,
-        )
-    };
-
-    let version = claude(&["--version".as_ref()], PROBE_TIMEOUT)?;
-    if !is_new_enough(&String::from_utf8_lossy(&version.stdout)) {
-        return Err("this Claude Code is too old to be asked: update it".to_owned());
-    }
-
-    let log = folder.path().join("debug.txt");
-    let mut args: Vec<&OsStr> = ["-p", "/usage", "--safe-mode", "--no-session-persistence"]
-        .map(OsStr::new)
-        .to_vec();
-    args.extend(["--output-format", "json", "--debug-file"].map(OsStr::new));
-    args.push(log.as_os_str());
-    let output = claude(&args, USAGE_TIMEOUT)?;
-    if !output.status.success() {
-        return Err("Claude Code could not read it".to_owned());
-    }
-
-    let read = parse_usage(
-        &String::from_utf8_lossy(&output.stdout),
-        &read_log(&log),
-        now_secs(),
-    );
-    if read.as_ref().is_err_and(|why| why == NOT_THE_COMMAND) {
-        TAKES_IT_FOR_A_PROMPT.store(true, Ordering::Relaxed);
+    let claude = ClaudeCode::on(search_path)?;
+    let read = claude.usage();
+    if read.is_err() && claude.is_signed_in() == Some(false) {
+        return Err(SIGNED_OUT.to_owned());
     }
 
     read
 }
 
+/// Whether Claude Code on `search_path` can work, with whatever sign-in: a subscription, an API key
+/// or a helper that gives one, or another provider's (Bedrock, Vertex). `None` when it cannot be
+/// asked.
+pub(super) fn is_claude_code_signed_in(search_path: &OsStr) -> Option<bool> {
+    ClaudeCode::on(search_path).ok()?.is_signed_in()
+}
+
+/// An installed Claude Code new enough to be asked, and the folder it runs in.
+struct ClaudeCode<'a> {
+    program: PathBuf,
+    folder: QuotaProbeDir,
+    search_path: &'a OsStr,
+}
+
+impl<'a> ClaudeCode<'a> {
+    fn on(search_path: &'a OsStr) -> Result<Self, String> {
+        let program = agents::find_program("claude", search_path)
+            .ok_or("Claude Code (`claude`) is not on PATH")?;
+        let folder = QuotaProbeDir::create()
+            .map_err(|error| format!("cannot make the probe folder: {error}"))?;
+        let claude = Self {
+            program,
+            folder,
+            search_path,
+        };
+
+        let version = run_timed(claude.command().arg("--version"), None, PROBE_TIMEOUT)?;
+        if !is_new_enough(&String::from_utf8_lossy(&version.stdout)) {
+            return Err("this Claude Code is too old to be asked: update it".to_owned());
+        }
+
+        Ok(claude)
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.program);
+        command
+            .current_dir(self.folder.path())
+            .env("PATH", self.search_path);
+
+        command
+    }
+
+    fn usage(&self) -> Result<QuotaReport, String> {
+        if TAKES_IT_FOR_A_PROMPT.load(Ordering::Relaxed) {
+            return Err(NOT_THE_COMMAND.to_owned());
+        }
+
+        let log = self.folder.path().join("debug.txt");
+        let output = run_timed(
+            self.command()
+                .args(["-p", "/usage", "--safe-mode", "--no-session-persistence"])
+                .args(["--output-format", "json", "--debug-file"])
+                .arg(&log)
+                // The account Claude Code is signed in to is asked about, not an API key's.
+                .env_remove("ANTHROPIC_API_KEY"),
+            None,
+            USAGE_TIMEOUT,
+        )?;
+        if !output.status.success() {
+            return Err("Claude Code could not read it".to_owned());
+        }
+
+        let read = parse_usage(
+            &String::from_utf8_lossy(&output.stdout),
+            &read_log(&log),
+            now_secs(),
+        );
+        if read.as_ref().is_err_and(|why| why == NOT_THE_COMMAND) {
+            TAKES_IT_FOR_A_PROMPT.store(true, Ordering::Relaxed);
+        }
+
+        read
+    }
+
+    /// What `claude auth status` says, which reads what is stored and asks no one. Once Anthropic
+    /// refuses to renew a sign-in, Claude Code drops it and says so here; offline it keeps it
+    /// (checked with 2.1.358, 2026-12-28). It exits with 1 when signed out.
+    fn is_signed_in(&self) -> Option<bool> {
+        let output = run_timed(
+            self.command().args(["auth", "status", "--json"]),
+            None,
+            PROBE_TIMEOUT,
+        )
+        .ok()?;
+        let status: Value = serde_json::from_slice(&output.stdout).ok()?;
+
+        status.get("loggedIn")?.as_bool()
+    }
+}
+
 /// Why an answer that is not of the command itself is no reading.
 const NOT_THE_COMMAND: &str = "this Claude Code does not know `/usage`";
+
+/// Why there is no reading when Claude Code has no sign-in.
+pub(super) const SIGNED_OUT: &str = "Claude Code is signed out";
 
 /// What Claude Code logged, or nothing when it cannot be read: its answer then counts as saved.
 fn read_log(log: &Path) -> String {
@@ -279,6 +334,41 @@ mod tests {
         install("2.1.358");
         assert_eq!(ask_claude_code(&path).unwrap().windows.len(), 3);
         assert_eq!(fs::read_to_string(&asked).unwrap(), "/usage\n");
+    }
+
+    /// It gives no limits signed out and offline alike: only what it says of its sign-in tells.
+    #[test]
+    fn claude_code_itself_says_whether_it_is_signed_out() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = crate::testing::TempDir::new("claude-code-status");
+        let program = dir.path().join("claude");
+        let install = |version: &str, status: &str| {
+            let script = format!(
+                "#!/bin/sh\ncase \"$1 $2\" in\n--version*) echo '{version} (Claude Code)' ;;\n\
+                 'auth status') echo '{status}'; exit 1 ;;\n*) echo '{}' ;;\nesac\n",
+                printed("Estimated cost: $0.0000"),
+            );
+            fs::write(&program, script).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let path =
+            std::env::join_paths([dir.path(), "/usr/bin".as_ref(), "/bin".as_ref()]).unwrap();
+
+        install("2.1.358", r#"{"loggedIn":false}"#);
+        assert_eq!(ask_claude_code(&path).unwrap_err(), SIGNED_OUT);
+        assert_eq!(is_claude_code_signed_in(&path), Some(false));
+
+        install("2.1.358", r#"{"loggedIn":true,"authMethod":"third_party"}"#);
+        let why = ask_claude_code(&path).unwrap_err();
+        assert!(why.contains("gave no limits"), "{why}");
+        assert_eq!(is_claude_code_signed_in(&path), Some(true));
+
+        install("2.1.358", "unknown command");
+        assert_ne!(ask_claude_code(&path).unwrap_err(), SIGNED_OUT);
+
+        install("2.1.300", r#"{"loggedIn":false}"#);
+        assert_eq!(is_claude_code_signed_in(&path), None, "too old to be asked");
     }
 
     #[test]

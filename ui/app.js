@@ -2210,7 +2210,7 @@ function applySettings(settings) {
 
 const liveQuotas = usageBar({
   stripEl: $("quota-strip"),
-  openUsage: () => usage.open(),
+  openUsage: (agent) => usage.open(agent),
 });
 
 // Whether hippius-mem was ready, with no check or set up under way, when `showMemoryState` last

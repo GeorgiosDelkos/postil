@@ -172,6 +172,7 @@ fn poller_preserves_last_ok_quota_during_refresh_and_on_transient_error() {
                 retry_after: None,
                 unverified_unavailable: false,
                 is_saved: false,
+                needs_action: false,
                 retry_at: None,
             },
             2 => QuotaReport::error("Claude usage endpoint returned HTTP 429"),
@@ -192,6 +193,7 @@ fn poller_preserves_last_ok_quota_during_refresh_and_on_transient_error() {
                 retry_after: None,
                 unverified_unavailable: false,
                 is_saved: false,
+                needs_action: false,
                 retry_at: None,
             },
             _ => QuotaReport::unavailable("Session expired"),
@@ -272,6 +274,7 @@ fn poller_respects_cache_ttl_and_shorter_error_ttl() {
                 retry_after: None,
                 unverified_unavailable: false,
                 is_saved: false,
+                needs_action: false,
                 retry_at: None,
             }
         }
@@ -322,6 +325,7 @@ fn poller_honors_retry_after_on_rate_limited_errors() {
                 retry_after: None,
                 unverified_unavailable: false,
                 is_saved: false,
+                needs_action: false,
                 retry_at: None,
             },
             2 => QuotaReport::rate_limited("rate limited", Duration::from_mins(5)),
@@ -889,7 +893,10 @@ fn grok_quota_handles_fallbacks_errors_and_api_key_modes() {
     let report = parse_grok_quota(Some(&internal), false);
     assert_eq!(
         report.message.as_deref(),
-        Some("Billing service error: Invalid or expired credentials")
+        Some(
+            "Billing service error: Invalid or expired credentials — run `grok login` in a \
+             terminal"
+        )
     );
 
     let long_msg = "x".repeat(MAX_PROVIDER_TEXT_CHARS + 5);
@@ -1314,6 +1321,7 @@ fn cached_max_used_percent_prefers_primary_windows_without_probing() {
             retry_after: None,
             unverified_unavailable: false,
             is_saved: false,
+            needs_action: false,
             retry_at: None,
         },
         "Codex" => QuotaReport {
@@ -1333,6 +1341,7 @@ fn cached_max_used_percent_prefers_primary_windows_without_probing() {
             retry_after: None,
             unverified_unavailable: false,
             is_saved: false,
+            needs_action: false,
             retry_at: None,
         },
         _ => QuotaReport::unavailable("none"),
@@ -1382,6 +1391,7 @@ fn the_quota_gate_skips_windows_that_reset_and_reports_too_old_to_trust() {
         retry_after: None,
         unverified_unavailable: false,
         is_saved: false,
+        needs_action: false,
         retry_at: None,
     });
 
@@ -1432,6 +1442,7 @@ fn the_quota_gate_skips_windows_that_reset_and_reports_too_old_to_trust() {
         retry_after: None,
         unverified_unavailable: false,
         is_saved: false,
+        needs_action: false,
         retry_at: None,
     });
     let _ = fresh.query(&["Codex"], OsStr::new(""), QuotaFetch::Refresh);
@@ -1543,4 +1554,103 @@ fn the_last_reading_outlives_a_restart() {
 
     fs::write(&file, "{ not JSON").unwrap();
     assert_eq!(ask(QuotaReport::error("offline")).0.windows, []);
+}
+
+/// Only what the engineer can mend marks the agent in the top bar: not an API key, a plan without
+/// windows, or a call that failed.
+#[test]
+fn a_check_only_the_engineer_can_mend_needs_action() {
+    let codex = |message: &str| {
+        let account =
+            serde_json::json!({ "id": 2, "result": { "account": { "type": "chatgpt" } } });
+        let limits = serde_json::json!({ "id": 3, "error": { "message": message } });
+
+        parse_codex_quota(Some(&account), Some(&limits))
+    };
+    let refused = codex("Your refresh token was revoked. Please sign in again.");
+    assert_eq!(refused.status, QuotaStatus::Error, "keeps the last reading");
+    assert!(refused.needs_action);
+    assert!(refused.message.unwrap().contains("`codex login`"));
+    assert!(!codex("error sending request").needs_action);
+
+    let codex_out = serde_json::json!({ "id": 2, "result": { "account": null } });
+    assert!(parse_codex_quota(Some(&codex_out), None).needs_action);
+    let own = serde_json::json!({
+        "id": 2, "result": { "account": null, "requiresOpenaiAuth": false }
+    });
+    assert!(!parse_codex_quota(Some(&own), None).needs_action);
+    let codex_key = serde_json::json!({ "id": 2, "result": { "authMode": "apikey" } });
+    assert!(!parse_codex_quota(Some(&codex_key), None).needs_action);
+
+    assert!(parse_antigravity_quota("Please log in with agy login", false).needs_action);
+    assert!(!parse_antigravity_quota("", false).needs_action);
+    let agy = parse_antigravity_quota(r#"{"status":"ERROR","error":"Not logged in."}"#, false);
+    assert_eq!(
+        agy.message.as_deref(),
+        Some("Not logged in — run `agy login` in a terminal")
+    );
+    assert!(!parse_antigravity_quota("{\"status\":\"SUCCESS\"}", true).needs_action);
+
+    let grok = |reply: serde_json::Value, has_api_key| {
+        parse_grok_usage_cli(&reply, has_api_key)
+            .unwrap()
+            .needs_action
+    };
+    let unavailable = serde_json::json!({ "status": "unavailable" });
+    assert!(grok(unavailable.clone(), false));
+    assert!(!grok(unavailable, true), "an API key needs no sign-in");
+    let no_plan = serde_json::json!({ "status": "unavailable", "message": "No plan on this team" });
+    assert!(!grok(no_plan, false));
+
+    let billing = serde_json::json!({ "id": 2, "error": { "message": "Invalid credentials" } });
+    let refused = parse_grok_quota(Some(&billing), false);
+    assert!(refused.needs_action);
+    assert_eq!(
+        refused.message.as_deref(),
+        Some("Invalid credentials — run `grok login` in a terminal")
+    );
+    let old = serde_json::json!({ "id": 2, "error": { "code": METHOD_NOT_FOUND } });
+    assert!(parse_grok_quota(Some(&old), false).needs_action);
+    assert!(!parse_grok_quota(Some(&old), true).needs_action);
+    assert!(!parse_grok_quota(Some(&billing), true).needs_action);
+}
+
+/// The mark stays while the next check runs, which comes as soon as a failed one's, and goes with
+/// the first reading.
+#[test]
+fn needing_action_lasts_until_a_check_gets_through() {
+    let calls = Arc::new(Mutex::new(0_u32));
+    let counter = Arc::clone(&calls);
+    let poller = QuotaPoller::new(move |_, _| {
+        let mut calls = lock(&counter);
+        *calls += 1;
+        if *calls == 1 {
+            QuotaReport::signed_out("Not signed in")
+        } else {
+            QuotaReport::ok(None, Vec::new(), None)
+        }
+    })
+    .with_cache_ttls(Duration::from_hours(1), Duration::ZERO);
+    let ask = || {
+        poller
+            .query(&["Claude"], OsStr::new(""), QuotaFetch::Cached)
+            .remove("Claude")
+            .unwrap()
+    };
+
+    assert!(!ask().needs_action, "not known yet");
+    poller.join_probes();
+    let signed_out = poller.cached("Claude").unwrap();
+    assert!(signed_out.needs_action);
+    assert!(signed_out.retry_at.is_some());
+
+    let checking = ask();
+    assert_eq!(checking.status, QuotaStatus::Loading);
+    assert!(checking.needs_action);
+    assert_eq!(checking.message.as_deref(), Some("Not signed in"));
+
+    poller.join_probes();
+    let read = ask();
+    assert_eq!(read.status, QuotaStatus::Ok);
+    assert!(!read.needs_action);
 }

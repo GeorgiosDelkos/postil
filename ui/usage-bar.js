@@ -13,7 +13,8 @@ import {
   hiddenQuotaWarning,
   lastReadText,
   mergeUsageView,
-  nextQuotaRetry,
+  needsAction,
+  quotaRetryWait,
   quotaUnknown,
   tightestQuotaText,
   tightestQuotaWindow,
@@ -24,9 +25,7 @@ import {
 const FRESH_MS = 300_000;
 const ERROR_FRESH_MS = 60_000;
 const AUTO_REFRESH_COOLDOWN_MS = 60_000;
-// Asked again this long after a failed check's `retryAt`, and never sooner than RETRY_MIN_MS.
-const RETRY_LATE_MS = 2000;
-const RETRY_MIN_MS = 5000;
+const STRIP_LABEL = "Agents and what is left of their quotas";
 const USAGE_CACHE_KEY = "postil.usageBarCache";
 
 function readCachedUsage() {
@@ -74,6 +73,8 @@ export function usageBar({ stripEl, openUsage }) {
     stripKey: "",
     // The agents whose rings the bar shows, so a check under way keeps one it showed.
     shown: new Set(),
+    // The names of those that wait for the engineer.
+    waiting: [],
   };
   const poll = usagePoll({ read, isWanted: () => ui.started, lastView: () => ui.view });
 
@@ -97,7 +98,9 @@ export function usageBar({ stripEl, openUsage }) {
   }
 
   function readIfOld() {
-    const hasFailed = (ui.view?.agents ?? []).some((agent) => agent?.quota?.status === "error");
+    const hasFailed = (ui.view?.agents ?? []).some(
+      (agent) => agent.quota?.status === "error" || isWaiting(agent),
+    );
     const freshMs = hasFailed ? ERROR_FRESH_MS : FRESH_MS;
     const isSettled = ui.view && !isReading(ui.view);
     if (!isSettled || Date.now() - ui.fetchedAtMs >= freshMs) read();
@@ -129,22 +132,30 @@ export function usageBar({ stripEl, openUsage }) {
   // asked, past the retry it states (#346).
   function askAgainAtRetry() {
     clearTimeout(ui.retryTimer);
-    const retryAt = nextQuotaRetry(ui.view.agents);
-    if (retryAt === null) return;
-
-    const wait = Math.max(RETRY_MIN_MS, retryAt * 1000 - Date.now() + RETRY_LATE_MS);
-    ui.retryTimer = setTimeout(read, wait);
+    const wait = quotaRetryWait(ui.view.agents, ui.enabled);
+    if (wait !== null) ui.retryTimer = setTimeout(read, wait);
   }
 
   // ---- The rings in the top bar -----------------------------------------------------------------
 
+  // Whether the bar asks the engineer to see to `agent`: only one they enabled, as another they may
+  // never have signed in to.
+  const isWaiting = ({ name, quota }) => needsAction(quota) && ui.enabled.includes(name);
+
   function draw() {
     const agents = visibleQuotaAgents(ui.view?.agents, ui.enabled).filter(
-      (agent) => tightestQuotaText(agent.quota) !== "" || quotaUnknown(agent, ui.shown),
+      (agent) =>
+        isWaiting(agent) || tightestQuotaText(agent.quota) !== "" || quotaUnknown(agent, ui.shown),
     );
     ui.shown = new Set(agents.map((agent) => agent.name));
 
     const rings = agents.map((agent) => {
+      if (isWaiting(agent)) {
+        const says = `action needed: ${agent.quota.message ?? "see Usage"}`;
+
+        return { name: agent.name, left: 100, tone: "you", isWaiting: true, says };
+      }
+
       const text = tightestQuotaText(agent.quota);
       const win = tightestQuotaWindow(agent.quota);
       const hidden = hiddenQuotaWarning(agent.quota);
@@ -167,10 +178,18 @@ export function usageBar({ stripEl, openUsage }) {
     ui.stripKey = key;
     stripEl.replaceChildren(...rings.map(ringEl));
     stripEl.hidden = rings.length === 0;
+    const waiting = rings.filter((ring) => ring.isWaiting);
+    ui.waiting = waiting.map(({ name }) => name);
+    stripEl.setAttribute(
+      "aria-label",
+      [STRIP_LABEL, ...waiting.map(({ name, says }) => `${name}, ${says}`)].join(". "),
+    );
   }
 
-  function ringEl({ name, left, tone, isUnknown, says }) {
-    const ring = el("span", `quota-ring tone-${tone}${isUnknown ? " is-unknown" : ""}`);
+  function ringEl({ name, left, tone, isUnknown, isWaiting: waits, says }) {
+    const state = `${isUnknown ? " is-unknown" : ""}${waits ? " is-waiting" : ""}`;
+    const ring = el("span", `quota-ring tone-${tone}${state}`);
+    ring.dataset.agent = name;
     if (left !== null) ring.append(ringSvg(left));
     ring.append(agentLogoIcon(name) ?? el("span", "", name[0]));
     ring.title = `${name} · ${says}`;
@@ -178,7 +197,12 @@ export function usageBar({ stripEl, openUsage }) {
     return ring;
   }
 
-  stripEl.addEventListener("click", () => openUsage());
+  // Opens Usage, at the agent that waits for the engineer when its ring is clicked, or at the first
+  // such one from the keyboard, which presses no ring.
+  stripEl.addEventListener("click", (event) => {
+    const clicked = event.target.closest(".quota-ring")?.dataset.agent;
+    openUsage(ui.waiting.find((name) => !clicked || name === clicked) ?? null);
+  });
 
   // ---- The badge in the agent menus -------------------------------------------------------------
 
@@ -237,10 +261,12 @@ export function usageBar({ stripEl, openUsage }) {
           return known ? { ...known, quota: agent.quota } : agent;
         }),
       };
+      askAgainAtRetry();
       draw();
     },
     setSettings(settings) {
       ui.enabled = settings?.enabledAgents ?? [];
+      if (ui.view) askAgainAtRetry();
       draw();
       if (poll.isWaiting()) return;
 

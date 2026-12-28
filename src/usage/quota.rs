@@ -65,15 +65,15 @@ const RATE_LIMIT_MAX_BACKOFF: Duration = Duration::from_mins(15);
 /// `agy -p /usage`, `claude -p /usage`, or `grok agent stdio`). Most probes run one; Claude's
 /// usually two (the Keychain read, then the usage request). When that request is refused it reads
 /// the Keychain again, and asks again if Claude Code changed the token meanwhile; then, as with an
-/// expired one, it asks Claude Code itself (its version, then `/usage`). Arbitrary: long enough
-/// for `agy` to start its local language server when cold, short enough that the dialog does not
-/// show "Loading" for long.
+/// expired one, it asks Claude Code itself (its version, `/usage`, then whether
+/// it is signed in). Arbitrary: long enough for `agy` to start its local language server when
+/// cold, short enough that the dialog does not show "Loading" for long.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How long an in-flight `Loading` entry stays fresh before a later poll replaces its probe.
-/// Covers the six subprocesses Claude's probe runs at most, each at its limit.
+/// Covers the seven subprocesses Claude's probe runs at most, each at its limit.
 const LOADING_TIMEOUT: Duration =
-    Duration::from_secs(PROBE_TIMEOUT.as_secs() * 5 + claude_code::USAGE_TIMEOUT.as_secs() + 10);
+    Duration::from_secs(PROBE_TIMEOUT.as_secs() * 6 + claude_code::USAGE_TIMEOUT.as_secs() + 10);
 
 /// How long a saved reading's window counts when it does not say when it resets: a 5-hour one no
 /// longer than it lasts, any other a day.
@@ -190,10 +190,10 @@ pub(crate) struct QuotaReport {
     /// Minimum cooldown before an automatic cached re-probe, used to back off after HTTP 429.
     #[serde(skip)]
     pub(crate) retry_after: Option<Duration>,
-    /// For an `Error` report as the poller keeps it: when it checks again by itself, the first
-    /// time it is asked from then on (Unix seconds). The message's "retrying in ~N min" was
-    /// worked out when the check failed and goes stale; this says when, so the page can ask
-    /// again then and say so (issue #346).
+    /// For an `Error` report, or one that needs the engineer, as the poller keeps it: when it
+    /// checks again by itself, the first time it is asked from then on (Unix seconds). The
+    /// message's "retrying in ~N min" was worked out when the check failed and goes stale; this
+    /// says when, so the page can ask again then and say so (issue #346).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) retry_at: Option<u64>,
     /// True when `status == QuotaStatus::Unavailable` represents an unverified/failed quota
@@ -206,6 +206,10 @@ pub(crate) struct QuotaReport {
     /// but never acted on, as the engineer may have signed in to another account since.
     #[serde(skip)]
     pub(crate) is_saved: bool,
+    /// True when only the engineer can mend the check: sign in again, say. The page then marks the
+    /// agent in the top bar, and `message` says what to do. Kept while the next check runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) needs_action: bool,
 }
 
 impl QuotaReport {
@@ -222,6 +226,7 @@ impl QuotaReport {
             retry_at: None,
             unverified_unavailable: false,
             is_saved: false,
+            needs_action: false,
         }
     }
 
@@ -278,6 +283,25 @@ impl QuotaReport {
         }
     }
 
+    /// This report, as one only the engineer can mend by doing what its message says.
+    fn needing_action(self) -> Self {
+        Self {
+            needs_action: true,
+            ..self
+        }
+    }
+
+    /// A report of an account that is signed out in the provider's own words, `message`, with the
+    /// `command` that signs in when they do not name it.
+    fn signed_out_saying(message: &str, command: &str) -> Self {
+        Self::signed_out(with_command(message, command))
+    }
+
+    /// A report of an account that is signed out, `message` saying how to sign in.
+    fn signed_out(message: impl Into<String>) -> Self {
+        Self::unavailable(message).needing_action()
+    }
+
     pub(crate) fn rate_limited(message: impl Into<String>, retry_after: Duration) -> Self {
         Self {
             retry_after: Some(retry_after),
@@ -323,8 +347,8 @@ type ProbeFn = Arc<dyn Fn(&str, &OsStr) -> QuotaReport + Send + Sync>;
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum QuotaFetch {
     /// Serve cached reports; probe only an entry that is missing, older than
-    /// [`CACHE_TTL`] (or [`ERROR_CACHE_TTL`] / `retry_after` for failed probes), or in flight
-    /// past [`LOADING_TIMEOUT`]. `GET /api/usage`.
+    /// [`CACHE_TTL`] (or [`ERROR_CACHE_TTL`] / `retry_after` for failed probes and those that
+    /// need the engineer), or in flight past [`LOADING_TIMEOUT`]. `GET /api/usage`.
     Cached,
     /// Probe every finished entry again, but keep a probe still in flight within
     /// [`LOADING_TIMEOUT`]: its result is the fresh one. `POST /api/usage/refresh`.
@@ -344,7 +368,8 @@ pub(crate) struct QuotaPoller {
     state: Arc<Mutex<PollerState>>,
     /// How long a cached `Ok`/`Unavailable` report stays fresh. Always [`CACHE_TTL`] outside tests.
     cache_ttl: Duration,
-    /// How long a cached `Error` report stays fresh. Always [`ERROR_CACHE_TTL`] outside tests.
+    /// How long a cached `Error` report, or one that needs the engineer, stays fresh.
+    /// Always [`ERROR_CACHE_TTL`] outside tests.
     error_cache_ttl: Duration,
     /// How long a probe may stay in flight before the next poll replaces it. Always
     /// [`LOADING_TIMEOUT`] outside tests.
@@ -524,10 +549,13 @@ impl QuotaPoller {
                     let age = entry.updated.elapsed();
                     match entry.report.status {
                         QuotaStatus::Loading => age < self.loading_timeout,
-                        QuotaStatus::Ok | QuotaStatus::Unavailable => {
+                        // Asked again as soon as a failed one: the engineer may have signed in.
+                        QuotaStatus::Ok | QuotaStatus::Unavailable
+                            if !entry.report.needs_action =>
+                        {
                             matches!(fetch, QuotaFetch::Cached) && age < self.cache_ttl
                         }
-                        QuotaStatus::Error => {
+                        QuotaStatus::Ok | QuotaStatus::Unavailable | QuotaStatus::Error => {
                             matches!(fetch, QuotaFetch::Cached)
                                 && age < error_wait(&entry.report, self.error_cache_ttl)
                         }
@@ -545,11 +573,18 @@ impl QuotaPoller {
                     .cloned();
                 let probe = state.next_probe;
                 state.next_probe += 1;
-                let loading = prev_last_ok
+                let mut loading = prev_last_ok
                     .as_ref()
                     .map_or_else(QuotaReport::loading, |ok| {
                         QuotaReport::carrying(QuotaStatus::Loading, ok)
                     });
+                if let Some(entry) = state.entries.get(name)
+                    && entry.report.needs_action
+                {
+                    loading.needs_action = true;
+                    loading.message.clone_from(&entry.report.message);
+                }
+
                 state.entries.insert(
                     name.to_owned(),
                     CachedQuota {
@@ -648,8 +683,9 @@ impl fmt::Debug for QuotaPoller {
 /// Stores `report` as agent `name`'s result when probe number `probe` is still the latest
 /// probe for that entry, and drops it otherwise.
 ///
-/// A failed check is stamped with when it is checked again ([`QuotaReport::retry_at`]):
-/// `error_ttl`, or the cooldown the provider asked for when longer, from now.
+/// A failed check, or one that needs the engineer, is stamped with when it is checked again
+/// ([`QuotaReport::retry_at`]): `error_ttl`, or the cooldown the provider asked for when longer,
+/// from now.
 fn store(
     state: &Mutex<PollerState>,
     name: &str,
@@ -659,7 +695,7 @@ fn store(
 ) {
     // What the file is to hold of `name` from now on, written once the state is free again.
     let mut to_save: Option<Option<QuotaReport>> = None;
-    if report.status == QuotaStatus::Error {
+    if report.status == QuotaStatus::Error || report.needs_action {
         let wait = error_wait(&report, error_ttl);
         report.retry_at = Some(now_secs().saturating_add(wait.as_secs()));
     }
@@ -681,6 +717,7 @@ fn store(
                         message: report.message,
                         retry_after: report.retry_after,
                         retry_at: report.retry_at,
+                        needs_action: report.needs_action,
                         ..QuotaReport::carrying(QuotaStatus::Error, ok)
                     };
                 } else {
@@ -1036,12 +1073,20 @@ fn parse_codex_quota(account: Option<&Value>, limits: Option<&Value>) -> QuotaRe
         return QuotaReport::unavailable("API key mode — no subscription quota window");
     }
 
+    // A model provider of the engineer's own, or a local one, which needs no OpenAI account.
+    if account
+        .and_then(|res| res.get("requiresOpenaiAuth"))
+        .is_some_and(|needs| *needs == Value::Bool(false))
+    {
+        return QuotaReport::unavailable("No OpenAI account in use — no quota window");
+    }
+
     // An account read that names no account: signed out, so there is no quota to read.
     if account
         .and_then(|res| res.get("account"))
         .is_some_and(Value::is_null)
     {
-        return QuotaReport::unavailable("Not signed in — run `codex login` in a terminal");
+        return QuotaReport::signed_out("Not signed in — run `codex login` in a terminal");
     }
 
     // Signed in (the account read said so) but no limits: a failed call, as when offline, not
@@ -1054,6 +1099,11 @@ fn parse_codex_quota(account: Option<&Value>, limits: Option<&Value>) -> QuotaRe
             .get("message")
             .and_then(Value::as_str)
             .unwrap_or("Codex could not read its rate limits");
+        // Its account read answers from what is stored, so a sign-in the provider no longer
+        // takes shows only here.
+        if says_signed_out(message) {
+            return QuotaReport::error(with_command(message, "codex login")).needing_action();
+        }
 
         return QuotaReport::error(bounded_provider_text(message));
     }
@@ -1216,7 +1266,7 @@ fn parse_antigravity_quota(stdout: &str, exit_ok: bool) -> QuotaReport {
         // A failed run with no answer is signed out only when its words say so: a crash or a
         // dropped connection keeps the last good numbers (docs/design.md, "Usage").
         return if !exit_ok && says_signed_out(stdout) {
-            QuotaReport::unavailable("Not signed in — run `agy login` in a terminal")
+            QuotaReport::signed_out("Not signed in — run `agy login` in a terminal")
         } else if exit_ok {
             QuotaReport::error("unreadable reply from agy /usage")
         } else {
@@ -1251,13 +1301,11 @@ fn parse_antigravity_quota(stdout: &str, exit_ok: bool) -> QuotaReport {
     }
 
     if windows.is_empty() {
-        let message = if exit_ok {
-            "Antigravity reported no active quota windows"
+        return if exit_ok {
+            QuotaReport::unavailable("Antigravity reported no active quota windows")
         } else {
-            "Not signed in — run `agy login` in a terminal"
+            QuotaReport::signed_out("Not signed in — run `agy login` in a terminal")
         };
-
-        return QuotaReport::unavailable(message);
     }
 
     QuotaReport::ok(None, windows, None)
@@ -1315,13 +1363,12 @@ fn antigravity_error_report(json: &Value) -> Option<QuotaReport> {
     let Some(msg) = message else {
         return Some(QuotaReport::error("agy /usage failed without saying why"));
     };
-    // `says_signed_out`, not any "auth": "OAuth server unavailable" is a failed call.
-    let bounded = bounded_provider_text(msg);
 
+    // `says_signed_out`, not any "auth": "OAuth server unavailable" is a failed call.
     Some(if says_signed_out(msg) {
-        QuotaReport::unavailable(bounded)
+        QuotaReport::signed_out_saying(msg, "agy login")
     } else {
-        QuotaReport::error(bounded)
+        QuotaReport::error(bounded_provider_text(msg))
     })
 }
 
@@ -1478,10 +1525,17 @@ fn parse_grok_usage_cli(value: &Value, has_api_key: bool) -> Option<QuotaReport>
             "Grok CLI reported a quota error"
         });
 
-        return Some(if is_unauth {
-            QuotaReport::unavailable(bounded_provider_text(message))
-        } else {
-            QuotaReport::error(bounded_provider_text(message))
+        let bounded = bounded_provider_text(message);
+        // "unavailable" with words of its own may be about something else than the sign-in, and an
+        // API key needs none.
+        let is_signed_out = !has_api_key
+            && (st.eq_ignore_ascii_case("unauthenticated")
+                || explicit_message.is_none_or(says_signed_out));
+
+        return Some(match (is_unauth, is_signed_out) {
+            (true, true) => QuotaReport::signed_out_saying(message, "grok login"),
+            (true, false) => QuotaReport::unavailable(bounded),
+            (false, _) => QuotaReport::error(bounded),
         });
     }
 
@@ -1669,9 +1723,12 @@ fn parse_grok_quota(billing: Option<&Value>, has_api_key: bool) -> QuotaReport {
     };
     if let Some(error) = billing_msg.get("error").filter(|v| !v.is_null()) {
         if error.get("code").and_then(Value::as_i64) == Some(METHOD_NOT_FOUND) {
-            return QuotaReport::unavailable_unverified(
-                "Update Grok CLI (`grok update`) to check live quota",
-            );
+            return QuotaReport {
+                needs_action: !has_api_key,
+                ..QuotaReport::unavailable_unverified(
+                    "Update Grok CLI (`grok update`) to check live quota",
+                )
+            };
         }
         // Grok's `message` can be a bare "Internal error" whose `data` says what went wrong.
         let message = first_of(error, &["data", "message"], trimmed_str)
@@ -1679,10 +1736,12 @@ fn parse_grok_quota(billing: Option<&Value>, has_api_key: bool) -> QuotaReport {
 
         // Only signing in again ends an error about credentials: there is no quota to read.
         // Another (a billing service that timed out, say) keeps the last reading.
-        return if says_signed_out(message) || message.starts_with("Not signed in") {
-            QuotaReport::unavailable(bounded_provider_text(message))
-        } else {
-            QuotaReport::error(bounded_provider_text(message))
+        let bounded = bounded_provider_text(message);
+
+        return match (says_signed_out(message), has_api_key) {
+            (true, false) => QuotaReport::signed_out_saying(message, "grok login"),
+            (true, true) => QuotaReport::unavailable(bounded),
+            (false, _) => QuotaReport::error(bounded),
         };
     }
     let Some(result) = billing_msg.get("result").filter(|v| v.is_object()) else {
@@ -1901,6 +1960,19 @@ fn bounded_provider_text(text: &str) -> String {
     } else {
         kept
     }
+}
+
+/// The provider's `message` cut short, and the `command` that mends it unless it names it already.
+fn with_command(message: &str, command: &str) -> String {
+    let bounded = bounded_provider_text(message);
+    if bounded.contains(command) {
+        return bounded;
+    }
+
+    format!(
+        "{} — run `{command}` in a terminal",
+        bounded.trim_end_matches('.')
+    )
 }
 
 fn clamp_percent(value: f64) -> f64 {
