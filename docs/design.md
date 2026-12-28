@@ -326,6 +326,13 @@ Rules for this app:
     opened, else the one the server names (`keep_best`): ready before draft, then the newest.
   - GitHub forgets whether a pull request merges at every push to its base: `known_mergeable`
     keeps its last answer, so a conflict told again raises no second event.
+- **On Triage, what is done already leads, not another start**: the decision a lane waits for, an
+  issue's finished work with no pull request yet (Open PR, or See the work while an agent still
+  changes it), a review not posted yet (Submit review, unless a fix is picked; the Review stage
+  shows it again once a later fix was discarded). Starting again stands beside it (`launchActs`,
+  `ui/hub-launch.js`; `resultAct`, `ui/hub-stage-page.js`).
+- **An open begun in the Hub that is refused, or asks what becomes of a run, leads back to it**
+  with Escape, on the item it was asked on (`leaveForProject`, `ui/app.js`).
 - **A pull request's page is written for its reviewer** (owner, 2026-12-26; `ui/pr-brief.js`). Its
   Triage, Review and Merge stages, and an issue's Review and Merge stages for the one it is
   built in, show in this order: whether it needs a review and why, with what it changes and

@@ -2527,3 +2527,21 @@ test("an issue edited or closed on GitHub after its work began is said to be, on
   assert.equal(says(now, { isActiveRepo: false }), undefined);
   assert.equal(says(now, { pipeline: null }), undefined);
 });
+
+test("the Review stage shows the review still to be posted once a later fix was discarded", () => {
+  const review = { id: "R1", status: "completed", writablePr: false };
+  const fix = { id: "R2", status: "stopped", writablePr: true };
+  const item = (state) => ({
+    kind: "pr",
+    isActiveRepo: true,
+    hubItem: { kind: "pullRequest", number: 7, url: "https://github.com/o/r/pull/7" },
+    pipeline: fix,
+    prReviewPipeline: review,
+    thread: { id: "R2", mode: "work", state },
+  });
+  const stage = { id: "review_ci" };
+  assert.equal(availableEmbeddedKeyForStage(item("open"), stage), "pipeline:R2");
+  assert.equal(availableEmbeddedKeyForStage(item("discarded"), stage), "pipeline:R1");
+  const alone = { ...item("discarded"), prReviewPipeline: null };
+  assert.equal(availableEmbeddedKeyForStage(alone, stage), "pipeline:R2");
+});

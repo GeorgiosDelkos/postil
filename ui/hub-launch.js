@@ -388,7 +388,8 @@ export function launchParts({
     return stageList;
   }
 
-  // The dock's actions for starting work on `item`, the main one last.
+  // The dock's actions for starting work on `item`, the main one last. `options.result` is the
+  // action that uses what was done already, when that waits (`resultAct`, hub-stage-page.js).
   function launchActs(item, pipe, activePipe, lane, options) {
     if (activePipe) return runActs(item, pipe, options);
     if (isOver(item)) return [];
@@ -397,11 +398,13 @@ export function launchParts({
 
     if (pr) return openPrActs(item, pipe, pr, options);
 
-    // A lane that waits for a decision goes on once it is answered: that leads, not another start.
+    // A lane that waits for a decision goes on once it is answered, and finished work is there to
+    // use: that leads, not another start.
     const waits = item.kind === "issue" && pipe?.status === "needsDecision";
-    if (!waits) return startActs(item, lane);
+    const lead = waits ? decisionAct(item, pipe, options) : options.result;
+    if (!lead) return startActs(item, lane);
 
-    return [...startActs(item, lane, { leads: false }), decisionAct(item, pipe, options)];
+    return [...startActs(item, lane, { leads: false }), lead];
   }
 
   // Leads to the lane `pipe` of issue `item`, where the decision it waits for is answered.

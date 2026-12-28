@@ -3532,6 +3532,11 @@ test("with two repositories, the one not open stops its runs in place, asking on
       ...issue(10, "Name the due date", pipeline("R23", null, { status: "needsDecision" })),
       blockedBy: [{ source: "label", reference: "blocked" }],
     },
+    issue(
+      11,
+      "Name the grace days",
+      pipeline("R24", null, { status: "completed", threadState: "evicted" }),
+    ),
   ];
   await page.route(/\/api\/hub(\?|$)/, async (route) => {
     const response = await route.fetch();
@@ -3634,6 +3639,17 @@ test("with two repositories, the one not open stops its runs in place, asking on
     await dock.locator("button.pill:not(.dock-main)", { hasText: start }).waitFor();
     assert.deepEqual(await dock.locator(".dock-main").allTextContents(), ["Answer Decision"]);
   }
+
+  // So does finished work with no pull request yet: it is opened, not built once more.
+  await openLane(page, "issue:/api::11");
+  await stageOf(page, "triage").click();
+  await dock.locator("button.pill:not(.dock-main)", { hasText: "Implement · Easy" }).waitFor();
+  assert.deepEqual(await dock.locator(".dock-main").allTextContents(), ["Open PR"]);
+  await dock.locator(".dock-main").click();
+  await hub.locator('.spine-stage[data-stage-id="open_pr"][aria-current="step"]').waitFor();
+  await openLane(page, "issue:/api::10");
+  await stageOf(page, "triage").click();
+  await dock.locator(".dock-main", { hasText: "Answer Decision" }).waitFor();
 
   // The blocked one's dock has the most in it, and covers nothing in the smallest window.
   const wide = page.viewportSize();
@@ -4147,8 +4163,9 @@ test("with two repositories, a review and a decision of the one not open say wha
       },
     });
   });
+  let switchStatus = 500;
   await page.route(/\/api\/open$/, (route) =>
-    route.fulfill({ status: 500, body: "no switch here" }),
+    route.fulfill({ status: switchStatus, body: "no switch here" }),
   );
   let offline = true;
   let held = null;
@@ -4211,6 +4228,15 @@ test("with two repositories, a review and a decision of the one not open say wha
   await hub.getByText("PR review ready · 2 findings").first().waitFor();
   assert.equal(await hub.getByText(/PR review clean/).count(), 0);
 
+  // On Triage too the review leads to be posted, not another one, until a fix is picked.
+  await stageOf(page, "triage").click();
+  await hub.locator(".pill:not(.dock-main)", { hasText: "Review PR · Easy" }).waitFor();
+  await hub.getByRole("button", { name: "Fix", exact: true }).click();
+  await hub.locator(".dock-main", { hasText: "Fix PR" }).waitFor();
+  await hub.locator(".mode-pills button", { hasText: "Review" }).click();
+  await hub.locator(".dock-main", { hasText: "Submit review" }).click();
+  await hub.locator(".dock-main", { hasText: "Switch to api" }).waitFor();
+
   // What it found is read here, before a verdict is given: those dealt with before folded, and
   // one that could not be read says so.
   const found = hub.locator(".brief-found");
@@ -4246,13 +4272,26 @@ test("with two repositories, a review and a decision of the one not open say wha
   await last;
   await found.getByText("1 finding · Fake", { exact: true }).waitFor();
   // The answer draws the dock again, which a click must not fall into.
-  await page.evaluate(
-    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
-  );
+  const settled = () =>
+    page.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+    );
+  await settled();
 
   const asked = page.waitForRequest(/\/api\/open$/);
   await hub.locator(".dock-main", { hasText: "Switch to api" }).click();
   assert.equal(JSON.parse((await asked).postData()).path, "/api");
+
+  // Refused, or asked what becomes of a run: Escape leads back to the page it was asked on.
+  await page.getByText("no switch here").waitFor();
+  await page.keyboard.press("Escape");
+  await first.getByText("Rounded twice").waitFor();
+  switchStatus = 409;
+  await settled();
+  await hub.locator(".dock-main", { hasText: "Switch to api" }).click();
+  await page.getByRole("button", { name: "Keep it running and open" }).waitFor();
+  await page.keyboard.press("Escape");
+  await first.getByText("Rounded twice").waitFor();
 });
 
 // Right after a push the checks GitHub gave are of before it: they are waited for, and no other fix

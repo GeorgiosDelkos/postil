@@ -587,7 +587,10 @@ test("a code block is colored once it has settled, and at once the next time", a
     fillMarkdown(second, "```rust\nfn a\n```");
     const pre = (view) => view.childNodes[0].childNodes[1];
     assert.equal(outline(pre(first)), "pre.run-code(fn a)", "plain until it settles");
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    // A busy machine runs the timer late: waited for by what it does, not by the clock alone.
+    const late = performance.now() + 10_000;
+    do await new Promise((resolve) => setTimeout(resolve, 50));
+    while (outline(pre(second)) === "pre.run-code(fn a)" && performance.now() < late);
     assert.deepEqual(asked, ['api/highlight {"language":"rust","text":"fn a"}'], "asked once");
     assert.equal(outline(pre(first)), "pre.run-code(span.k(fn) a)");
     assert.equal(outline(pre(second)), "pre.run-code(span.k(fn) a)");

@@ -774,7 +774,8 @@ const map = diagramView({
   onError: showError,
 });
 
-// Whether the projects on screen were asked for in the Hub, which the way back then leads to.
+// Whether the projects on screen were asked for in the Hub, or an open begun there led to them:
+// the way back then leads to it.
 let isFromHub = false;
 
 const welcome = welcomeScreen({
@@ -949,8 +950,7 @@ async function openToGoOn(key, pending, { persist = true } = {}) {
 
   welcome.dropQuestion();
   keepPending(key, pending);
-  hideHub({ persist });
-  const outcome = await welcome.requestProject("api/open", pending.repoPath);
+  const outcome = await leaveForProject(pending.repoPath, { persist });
   if (outcome !== true && outcome !== "conflict") dropPending(key);
 }
 
@@ -1057,8 +1057,7 @@ const hub = hubView({
 
     if (guardDraft("opening another project")) return;
 
-    hideHub({ persist: false });
-    void welcome.requestProject("api/open", path);
+    void leaveForProject(path, { persist: false });
   },
   // Refused while a project opens, even for the open one: the server may have opened the
   // next by the time it reads the request.
@@ -1415,9 +1414,22 @@ function hideHub({ persist = true } = {}) {
 
 // Shows the projects to switch to, over the Hub or the workspace.
 function showProjects() {
-  if (!welcome.isShown()) isFromHub = hub.isShown();
+  // While an open is under way the Hub is hidden already, and `leaveForProject` knows of it.
+  if (!welcome.isShown()) isFromHub = hub.isShown() || (state.switching && isFromHub);
   hideHub({ persist: false });
   welcome.show();
+}
+
+// Leaves the Hub or the workspace for the project at `path`. An open that is refused, or asks
+// what becomes of a run, says so on the projects, whose way back leads to where it was asked for.
+// `persist` is `hideHub`'s; resolves as `requestProject` does.
+async function leaveForProject(path, { persist = true } = {}) {
+  if (!welcome.isShown()) isFromHub = hub.isShown();
+  hideHub({ persist });
+  const outcome = await welcome.requestProject("api/open", path);
+  if (!welcome.isShown()) isFromHub = false;
+
+  return outcome;
 }
 
 // Escape on the projects, or a pick of the open one: back to what they were asked for over.
@@ -2003,8 +2015,7 @@ window.postil = {
     menu.close();
     if (welcome.refuseWhileOpening()) return;
 
-    hideHub();
-    welcome.requestProject("api/open", path);
+    void leaveForProject(path);
   },
   addHubFolder: (path) => {
     menu.close();
