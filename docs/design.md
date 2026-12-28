@@ -3639,6 +3639,11 @@ engineer turns on one by one.
   judge's critique it takes off the gate (`revisedPlan`) until a plan is approved: the planner
   reads both, quoted as the plan is elsewhere, before the engineer's feedback, on the revise
   and on a retry of its stage. A pipeline stopped or discarded at its gate lets them go.
+- **An issue that changed under its work says so** (`issueNoticeOf`, ui/hub-stages.js). A row over
+  each stage of its page but Triage says that its title or description was edited, or the issue
+  closed, on GitHub after the work began, and leads to its words as they are now. The pipeline
+  keeps the words its agents were given; a task ticked off is no edit. Of the open project only,
+  as another repository's summary has no words.
 - **A pipeline's gate and its stops.** Approve, Revise and Retry start the next stage only
   while the pipeline is still running at that stage: one stopped or discarded meanwhile stays
   so, and a launch that fails puts the pipeline back only if nothing else changed it. Retry is

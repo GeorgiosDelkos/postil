@@ -9,6 +9,7 @@ import {
   availableEmbeddedKeyForStage,
   fixNoticeOf,
   hasDualPlanModes,
+  issueNoticeOf,
   itemHasPr,
   ownFixNoticeOf,
   planGateOf,
@@ -108,7 +109,9 @@ export function itemPage({
       ? ownFixNoticeOf(selected, activeStage, Boolean(embeddedTarget))
       : null;
     // The newer fix is told of first, unless the earlier one may still be pushed.
-    renderFixNotice(dom, selected, fix && !fix.outdated ? fix : (ownFix ?? fix));
+    const fixNotice = fix && !fix.outdated ? fix : (ownFix ?? fix);
+    if (fixNotice) renderFixNotice(dom, selected, fixNotice);
+    else renderIssueNotice(dom, selected, issueNoticeOf(selected, activeStage));
 
     // The two ways to look at the stage, for one that has two.
     let modes = [];
@@ -371,12 +374,6 @@ export function itemPage({
     if (digest === ui.noticeDigest) return;
 
     ui.noticeDigest = digest;
-    if (!fix) {
-      dom.notice.replaceChildren();
-
-      return;
-    }
-
     const row = plainButton(`sheet-row is-link ${fix.outdated ? "tone-rest" : "tone-you"}`);
     row.dataset.focusKey = "fix-notice";
     row.dataset.shown = String(fix.shown);
@@ -403,6 +400,35 @@ export function itemPage({
 
       ui.fixShownByItem.set(selected.id, { pipelineId: fix.pipelineId, shown: !fix.shown });
       render();
+    });
+    keepFocus(dom.notice, () => dom.notice.replaceChildren(row));
+  }
+
+  // The row over an issue's page that says it changed on GitHub under its work (`notice`), and
+  // leads to its words as they are now, on the Triage stage. Empty without one.
+  function renderIssueNotice(dom, selected, notice) {
+    const digest = JSON.stringify([selected.id, notice]);
+    if (digest === ui.noticeDigest) return;
+
+    ui.noticeDigest = digest;
+    if (!notice) {
+      dom.notice.replaceChildren();
+
+      return;
+    }
+
+    const row = plainButton("sheet-row is-link tone-you");
+    row.dataset.focusKey = "issue-notice";
+    row.append(uiIcon("alertCircle"), el("span", "sheet-row-text", notice.text));
+    row.append(el("span", "sheet-row-say", "Read it"));
+    row.title = "The issue as it is on GitHub now";
+    row.addEventListener("click", () => {
+      const isFocused = document.activeElement === row;
+      ui.manualStageByItem.set(selected.id, "triage");
+      render();
+      if (isFocused) {
+        dom.itemView.querySelector('.spine-stage[data-stage-id="triage"]')?.focus();
+      }
     });
     keepFocus(dom.notice, () => dom.notice.replaceChildren(row));
   }

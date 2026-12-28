@@ -12,6 +12,7 @@ import {
   fixNoticeOf,
   hasDualPlanModes,
   hasUnpushedStageCommits,
+  issueNoticeOf,
   stageCommitsState,
   itemHasPr,
   lastRunSummary,
@@ -2481,4 +2482,36 @@ test("the Review light says the engineer reviewed it before the last commits, un
   // The Merge stage says the same.
   const merge = summarizeMergeCodeReview({}, { prHub: pull, standing: past });
   assert.deepEqual([merge.value, merge.title], ["Review is old", light({})]);
+});
+
+test("an issue edited or closed on GitHub after its work began is said to be, on each stage but Triage", () => {
+  const hubItem = { title: "Greet", body: "Say hello.\n- [ ] in Greek" };
+  const pipeline = { id: "R1", status: "completed", ...hubItem };
+  const item = { kind: "issue", isActiveRepo: true, hubItem, pipeline };
+  const says = (now = {}, extra = {}, stage = "implement") =>
+    issueNoticeOf({ ...item, hubItem: { ...hubItem, ...now }, ...extra }, { id: stage })?.text;
+
+  assert.equal(says(), undefined);
+  // GitHub's line ends, and a task ticked off, are no edit of what is asked.
+  assert.equal(says({ body: "Say hello. \r\n- [x] in Greek\r\n" }), undefined);
+
+  const edited = "The issue's description was edited after this work began";
+  assert.equal(says({ body: "Say kalimera." }), edited);
+  assert.equal(says({ body: "Say kalimera." }, {}, "triage"), undefined);
+  assert.equal(says({ title: "Wave" }), "The issue's title was edited after this work began");
+  assert.equal(
+    says({ title: "Wave", body: "" }),
+    "The issue's title and description were edited after this work began",
+  );
+  assert.equal(
+    says({ closedOnGitHub: true, synthetic: true }),
+    "The issue was closed on GitHub after this work began",
+  );
+
+  // Dropped, merged (which closes it), of another repository, or with nothing begun.
+  const now = { title: "Wave", closedOnGitHub: true };
+  assert.equal(says(now, { thread: { state: "discarded" } }), undefined);
+  assert.equal(says(now, { thread: { pullRequest: { state: "merged" } } }), undefined);
+  assert.equal(says(now, { isActiveRepo: false }), undefined);
+  assert.equal(says(now, { pipeline: null }), undefined);
 });
