@@ -7,16 +7,17 @@ import { plainTitle } from "./line-model.js";
 import { uiIcon } from "./ui-icons.js";
 import { written } from "./unseen.js";
 import {
-  briefOf,
   checkBucket,
   checksRanOn,
   filesLabel,
   formatAge,
   isConflictingPr,
   isQuietCheck,
+  isReviewAsked,
   laneLabel,
   needLight,
   prQuickFixAction,
+  reviewNeed,
   summarizePrReadiness,
 } from "./hub.js";
 import { isPipelineActive, prNumberOf } from "./runs-overview.js";
@@ -552,8 +553,8 @@ const REVIEW_SAYS = {
 
 // The Review light for a review GitHub does not know of.
 // What the Review light of pull request `prItem` says of the reviews on record here, `{ label,
-// detail, tone }`: null when none is, or when one of older work leaves it to the evaluation to
-// say whether it needs another.
+// detail, tone }`: null when none is. One of older work leaves it to who asks for the engineer's
+// review, or to the evaluation, there or under way, to say whether it needs another.
 export function reviewLightHere(prItem, standing, reviewed = false) {
   if (reviewed) return HERE_SAYS.done;
 
@@ -561,8 +562,14 @@ export function reviewLightHere(prItem, standing, reviewed = false) {
   if (standing?.why === "unpushed") return HERE_SAYS.unpushed;
 
   const isPast = state === "stale" || state === "lane";
+  const isAwaited = isReviewAsked(prItem) || reviewNeed(prItem) !== "unknown";
+  if (isPast && isAwaited) return needLight(prItem);
 
-  return (isPast && briefOf(prItem) && needLight(prItem)) || (HERE_SAYS[state] ?? null);
+  if (state === "stale" && standing.source === "you") {
+    return { ...HERE_SAYS.stale, detail: "You reviewed it before the last commits" };
+  }
+
+  return HERE_SAYS[state] ?? null;
 }
 
 const HERE_SAYS = {
