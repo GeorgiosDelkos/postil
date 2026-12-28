@@ -2714,8 +2714,9 @@ engineer turns on one by one.
   running beside this one, as at any such change of version, reads a version 4 cache as newer:
   it neither reads nor writes it, and after a restart it starts that repository cold. Events are
   kept in `<config dir>/hub-events.json`, the newest 200, with what was read: an issue opened,
-  updated or closed; a pull request opened, pushed to, marked ready for review, conflicting,
-  approved, with changes requested, whose checks failed or recovered, merged or closed; and,
+  updated or closed; a pull request opened, pushed to, marked ready for review, whose review is
+  asked of the engineer (urgent: sent at high signal), conflicting, approved, with changes
+  requested, whose checks failed or recovered, merged or closed; and,
   raised by Postil rather than a sync, an agent of its pipeline that waits for the engineer or
   whose stage was stopped as nobody answered (below, "A run that waits for the engineer"). A start
   numbers new ones on from the highest kept, so no id repeats one stored. Each window makes
