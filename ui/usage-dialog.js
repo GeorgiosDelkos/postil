@@ -23,6 +23,7 @@ import {
   lastReadText,
   mergeUsageView,
   needsAction,
+  quotaRetryWait,
   quotaTone,
   summaryItems,
   tightestQuotaText,
@@ -95,6 +96,22 @@ export function usageDialog(dialogEl, { openSettings, onView }) {
     lastView: () => ui.view,
   });
 
+  let retryTimer = null;
+
+  const isWaiting = (agent) => agent.enabled === true && needsAction(agent.quota);
+
+  // Asks again when a check is due that failed or waits for the engineer, who may have signed in
+  // with the sheet open: it would say what to do until it is opened again.
+  function askAgainAtRetry() {
+    clearTimeout(retryTimer);
+    if (!dialogEl.open) return;
+
+    const agents = ui.view.agents ?? [];
+    const enabled = agents.filter((agent) => agent.enabled).map(({ name }) => name);
+    const wait = quotaRetryWait(agents, enabled);
+    if (wait !== null) retryTimer = setTimeout(() => void read(), wait);
+  }
+
   function show(view) {
     const merged = mergeUsageView(ui.view, view);
     const unchanged = !ui.refreshing && ui.error === null && sameJson(merged, ui.view);
@@ -105,6 +122,7 @@ export function usageDialog(dialogEl, { openSettings, onView }) {
     ui.refreshing = false;
     onView(merged);
     poll.follow(merged, dialogEl.open);
+    askAgainAtRetry();
     if (!unchanged) render();
   }
 
@@ -240,7 +258,7 @@ export function usageDialog(dialogEl, { openSettings, onView }) {
 
   // An agent as a tile: its logo in the ring of its fullest window, and what is left of it.
   function agentCard(agent) {
-    const waits = needsAction(agent.quota);
+    const waits = isWaiting(agent);
     const win = waits ? null : tightestQuotaWindow(agent.quota);
     const card = controlButton(
       "",
@@ -357,7 +375,10 @@ export function usageDialog(dialogEl, { openSettings, onView }) {
     return `Updated ${hh}:${mm}`;
   }
 
-  dialogEl.addEventListener("close", poll.stop);
+  dialogEl.addEventListener("close", () => {
+    poll.stop();
+    clearTimeout(retryTimer);
+  });
   dialogEl.addEventListener("mousedown", (event) => {
     if (event.target === dialogEl) dialogEl.close();
   });

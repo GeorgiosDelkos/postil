@@ -14,7 +14,7 @@ import {
   lastReadText,
   mergeUsageView,
   needsAction,
-  nextQuotaRetry,
+  quotaRetryWait,
   quotaUnknown,
   tightestQuotaText,
   tightestQuotaWindow,
@@ -25,9 +25,6 @@ import {
 const FRESH_MS = 300_000;
 const ERROR_FRESH_MS = 60_000;
 const AUTO_REFRESH_COOLDOWN_MS = 60_000;
-// Asked again this long after a failed check's `retryAt`, and never sooner than RETRY_MIN_MS.
-const RETRY_LATE_MS = 2000;
-const RETRY_MIN_MS = 5000;
 const STRIP_LABEL = "Agents and what is left of their quotas";
 const USAGE_CACHE_KEY = "postil.usageBarCache";
 
@@ -102,7 +99,7 @@ export function usageBar({ stripEl, openUsage }) {
 
   function readIfOld() {
     const hasFailed = (ui.view?.agents ?? []).some(
-      ({ quota }) => quota?.status === "error" || needsAction(quota),
+      (agent) => agent.quota?.status === "error" || isWaiting(agent),
     );
     const freshMs = hasFailed ? ERROR_FRESH_MS : FRESH_MS;
     const isSettled = ui.view && !isReading(ui.view);
@@ -135,11 +132,8 @@ export function usageBar({ stripEl, openUsage }) {
   // asked, past the retry it states (#346).
   function askAgainAtRetry() {
     clearTimeout(ui.retryTimer);
-    const retryAt = nextQuotaRetry(ui.view.agents);
-    if (retryAt === null) return;
-
-    const wait = Math.max(RETRY_MIN_MS, retryAt * 1000 - Date.now() + RETRY_LATE_MS);
-    ui.retryTimer = setTimeout(read, wait);
+    const wait = quotaRetryWait(ui.view.agents, ui.enabled);
+    if (wait !== null) ui.retryTimer = setTimeout(read, wait);
   }
 
   // ---- The rings in the top bar -----------------------------------------------------------------
@@ -267,10 +261,12 @@ export function usageBar({ stripEl, openUsage }) {
           return known ? { ...known, quota: agent.quota } : agent;
         }),
       };
+      askAgainAtRetry();
       draw();
     },
     setSettings(settings) {
       ui.enabled = settings?.enabledAgents ?? [];
+      if (ui.view) askAgainAtRetry();
       draw();
       if (poll.isWaiting()) return;
 

@@ -7217,6 +7217,7 @@ test("an agent that is signed out shows in the top bar, asks for the engineer, a
       name,
       builtIn: true,
       found: `/bin/${name}`,
+      enabled: name !== "Grok",
       quota,
       activity: { runs: 0 },
     }));
@@ -7234,11 +7235,13 @@ test("an agent that is signed out shows in the top bar, asks for the engineer, a
   await waiting.click();
   const usage = page.locator("#usage");
   await usage.locator(".usage-note code", { hasText: "claude /login" }).waitFor();
-  assert.match(await usage.locator(".usage-card.tone-you").first().textContent(), /Action needed/);
-  await page.keyboard.press("Escape");
+  const marked = usage.locator(".usage-card.tone-you");
+  assert.match(await marked.textContent(), /Action needed/);
 
-  // Signed in again, the next check clears it with nothing asked of the engineer.
+  // Signed in again, the next check clears it in the open sheet and in the bar, with nothing asked
+  // of the engineer.
   isSignedOut = false;
+  await marked.waitFor({ state: "detached" });
   await page.waitForFunction(
     () => document.querySelector("#quota-strip .quota-ring")?.title === "Claude · 5h 40%",
     null,

@@ -893,7 +893,10 @@ fn grok_quota_handles_fallbacks_errors_and_api_key_modes() {
     let report = parse_grok_quota(Some(&internal), false);
     assert_eq!(
         report.message.as_deref(),
-        Some("Billing service error: Invalid or expired credentials")
+        Some(
+            "Billing service error: Invalid or expired credentials — run `grok login` in a \
+             terminal"
+        )
     );
 
     let long_msg = "x".repeat(MAX_PROVIDER_TEXT_CHARS + 5);
@@ -1572,11 +1575,20 @@ fn a_check_only_the_engineer_can_mend_needs_action() {
 
     let codex_out = serde_json::json!({ "id": 2, "result": { "account": null } });
     assert!(parse_codex_quota(Some(&codex_out), None).needs_action);
+    let own = serde_json::json!({
+        "id": 2, "result": { "account": null, "requiresOpenaiAuth": false }
+    });
+    assert!(!parse_codex_quota(Some(&own), None).needs_action);
     let codex_key = serde_json::json!({ "id": 2, "result": { "authMode": "apikey" } });
     assert!(!parse_codex_quota(Some(&codex_key), None).needs_action);
 
     assert!(parse_antigravity_quota("Please log in with agy login", false).needs_action);
     assert!(!parse_antigravity_quota("", false).needs_action);
+    let agy = parse_antigravity_quota(r#"{"status":"ERROR","error":"Not logged in."}"#, false);
+    assert_eq!(
+        agy.message.as_deref(),
+        Some("Not logged in — run `agy login` in a terminal")
+    );
     assert!(!parse_antigravity_quota("{\"status\":\"SUCCESS\"}", true).needs_action);
 
     let grok = |reply: serde_json::Value, has_api_key| {
@@ -1591,7 +1603,15 @@ fn a_check_only_the_engineer_can_mend_needs_action() {
     assert!(!grok(no_plan, false));
 
     let billing = serde_json::json!({ "id": 2, "error": { "message": "Invalid credentials" } });
-    assert!(parse_grok_quota(Some(&billing), false).needs_action);
+    let refused = parse_grok_quota(Some(&billing), false);
+    assert!(refused.needs_action);
+    assert_eq!(
+        refused.message.as_deref(),
+        Some("Invalid credentials — run `grok login` in a terminal")
+    );
+    let old = serde_json::json!({ "id": 2, "error": { "code": METHOD_NOT_FOUND } });
+    assert!(parse_grok_quota(Some(&old), false).needs_action);
+    assert!(!parse_grok_quota(Some(&old), true).needs_action);
     assert!(!parse_grok_quota(Some(&billing), true).needs_action);
 }
 

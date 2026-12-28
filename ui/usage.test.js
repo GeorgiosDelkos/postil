@@ -16,6 +16,7 @@ import {
   mergeUsageView,
   needsAction,
   nextQuotaRetry,
+  quotaRetryWait,
   quotaTone,
   quotaUnknown,
   summaryItems,
@@ -306,7 +307,12 @@ test("a check that waits for the engineer is asked again, and keeps its mark ove
   assert.equal(needsAction(signedOut), true);
   assert.equal(needsAction({ status: "unavailable", windows: [] }), false, "an API key, say");
   assert.equal(needsAction(undefined), false);
-  assert.equal(nextQuotaRetry([{ name: "Claude", quota: signedOut }]), 700);
+  const agents = [{ name: "Claude", quota: signedOut }];
+  assert.equal(nextQuotaRetry(agents, ["Claude"]), 700);
+  assert.equal(nextQuotaRetry(agents, ["Codex"]), null, "not enabled: never asked for by itself");
+  assert.equal(quotaRetryWait(agents, ["Claude"], 690_000), 12_000);
+  assert.equal(quotaRetryWait(agents, ["Claude"], 800_000), 5000, "due already: not at once");
+  assert.equal(quotaRetryWait(agents, [], 0), null);
 
   const windows = [{ label: "5h", shortLabel: "5h", usedPercent: 40 }];
   const refused = { status: "error", windows: [], message: "sign in", needsAction: true };

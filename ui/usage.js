@@ -295,8 +295,8 @@ export function lastReadText(quota, now = new Date()) {
 // Whether the top bar keeps `agent`'s ring though its quota has nothing to show: its check
 // failed, or a check is under way for one it already shows (`shown`, the names in the bar).
 // Its icon would otherwise go from the bar while its quota is not known, as after an HTTP 429
-// with no reading before it (#346). One with no quota to speak of (API key mode, signed out,
-// a custom agent) has none.
+// with no reading before it (#346). One with no quota to speak of (API key mode, a custom agent)
+// has none, and one that is signed out is marked instead (`needsAction`).
 export function quotaUnknown(agent, shown = new Set()) {
   const status = agent?.quota?.status;
   if (tightestQuotaText(agent?.quota)) return false;
@@ -310,14 +310,29 @@ export function needsAction(quota) {
 }
 
 // The earliest time (Unix seconds) a quota check among `agents` that failed, or that waits for the
-// engineer, is made again, or null:
+// engineer to see to one of `enabled`, is made again, or null:
 // the page asks again then, so it shows what came of it (#346).
-export function nextQuotaRetry(agents) {
+export function nextQuotaRetry(agents, enabled = []) {
   const times = (Array.isArray(agents) ? agents : [])
-    .filter(({ quota } = {}) => quota?.status === "error" || needsAction(quota))
+    .filter(
+      ({ name, quota } = {}) =>
+        quota?.status === "error" || (needsAction(quota) && enabled.includes(name)),
+    )
     .filter((agent) => Number.isFinite(agent.quota.retryAt))
     .map((agent) => agent.quota.retryAt);
   return times.length > 0 ? Math.min(...times) : null;
+}
+
+// Asked again this long after a check's `retryAt`, and never sooner than RETRY_MIN_MS.
+const RETRY_LATE_MS = 2000;
+const RETRY_MIN_MS = 5000;
+
+// How many milliseconds from `now` to ask again for what `nextQuotaRetry` waits for, or null.
+export function quotaRetryWait(agents, enabled, now = Date.now()) {
+  const retryAt = nextQuotaRetry(agents, enabled);
+  if (retryAt === null) return null;
+
+  return Math.max(RETRY_MIN_MS, retryAt * 1000 - now + RETRY_LATE_MS);
 }
 
 // Built-in agents to show in the top bar: enabled built-in agents when

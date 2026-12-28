@@ -4035,8 +4035,9 @@ known keeps its ring in the top bar, dashed and muted, instead of leaving the ba
 A check only the engineer can mend (`needsAction`: signed out, a sign-in the provider refuses, a
 Grok CLI too old to tell) marks an enabled agent there: its ring whole and amber with a "!", its
 title saying what to do, and a click on it opens Usage at that agent. It is checked again as a
-failed one is, each 60 s, so the mark goes by itself after a sign-in. Claude Code is taken for signed
-out only when its log shows it never asked the endpoint, or was refused: offline is not a sign-out.
+failed one is, each 60 s, so the mark goes by itself after a sign-in. Claude Code itself
+says whether it is signed out (`claude auth status --json`), asked when it gives no reading or no
+sign-in is stored: offline is not a sign-out, and neither is an API key's helper or Bedrock.
 The last reading of each agent is also kept in `~/.config/postil/quota.json`, so a check that
 fails after a restart still has one to show, less the windows that have reset; its card says when it
 was read ("as of 18:20"). Autopilot never acts on such a reading, as it may be of another account. Only an answer that says there is no

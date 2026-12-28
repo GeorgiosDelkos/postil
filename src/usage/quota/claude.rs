@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::claude_code::{SIGNED_OUT, ask_claude_code};
+use super::claude_code::{SIGNED_OUT, ask_claude_code, is_claude_code_signed_in};
 use super::{
     CreditInfo, PROBE_TIMEOUT, QuotaReport, QuotaWindow, RATE_LIMIT_CACHE_TTL,
     RATE_LIMIT_MAX_BACKOFF, clamp_percent, curl_json, run_timed_keeping_stderr, title_case,
@@ -131,9 +131,7 @@ pub(super) fn probe_claude(search_path: &OsStr) -> QuotaReport {
                 return QuotaReport::unavailable("API key mode — no subscription quota window");
             }
 
-            return QuotaReport::signed_out(
-                "Not signed in — run `claude /login` in a terminal to sign in",
-            );
+            return no_sign_in_report(is_claude_code_signed_in(search_path));
         }
         Err(message) => return QuotaReport::error(message),
     };
@@ -175,8 +173,17 @@ pub(super) fn probe_claude(search_path: &OsStr) -> QuotaReport {
             "Claude refused its stored sign-in, and {why}. If this stays, run `claude /login` in a \
              terminal"
         ))
-        .needing_action()
     })
+}
+
+/// The report when no subscription's sign-in is stored, by whether Claude Code says that it
+/// `is_signed_in`: it works all the same with an API key's helper or on Bedrock, say.
+fn no_sign_in_report(is_signed_in: Option<bool>) -> QuotaReport {
+    if is_signed_in == Some(true) {
+        return QuotaReport::unavailable("No Claude subscription in use — no quota window");
+    }
+
+    QuotaReport::signed_out("Not signed in — run `claude /login` in a terminal to sign in")
 }
 
 /// The report of a sign-in that only the engineer can renew.
@@ -197,6 +204,10 @@ fn claude_usage_report(creds: &ClaudeCredentials) -> Option<QuotaReport> {
             parse_claude_quota(&body, creds.plan.clone())
         }
         Ok((401, _)) => return None,
+        // A token from `CLAUDE_CODE_OAUTH_TOKEN` may work and never read usage: nothing to mend.
+        Ok((403, _)) if creds.refresh_token.is_none() => {
+            QuotaReport::unavailable_unverified("Claude's token cannot read usage (HTTP 403)")
+        }
         Ok((status, _)) => claude_usage_status_error(status),
         Err(err) => *err,
     })
@@ -599,6 +610,10 @@ mod tests {
         assert_eq!(server_err.status, QuotaStatus::Error);
         assert_eq!(server_err.retry_after, None);
         assert!(!limited.needs_action && !server_err.needs_action);
+
+        assert!(no_sign_in_report(Some(false)).needs_action);
+        assert!(no_sign_in_report(None).needs_action);
+        assert!(!no_sign_in_report(Some(true)).needs_action);
 
         let reauth = session_expired();
         assert_eq!(reauth.status, QuotaStatus::Unavailable);

@@ -3,7 +3,7 @@
 
 const POLL_MS = 1000;
 // Longer than a check of the server's lasts at most (`LOADING_TIMEOUT`, src/usage/quota.rs).
-const MAX_POLLS = 150;
+const MAX_POLLS = 180;
 
 // Whether the server is still reading what `view` says.
 export function isReading(view) {
