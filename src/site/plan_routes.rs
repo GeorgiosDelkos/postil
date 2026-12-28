@@ -523,6 +523,9 @@ impl Site {
         let memories = self.plan_memories(&settings, &plan, prompt_text);
         let (fork, repo_files) = plan_base(&runner);
 
+        let source = plan.source_issue.as_ref().map(|src| src.number);
+        let talk = source.and_then(|number| runner.issue_talk(number));
+
         // Re-read the session after slow repo/memory/git I/O so concurrent edits are reflected
         // in the prompt rather than overwritten with a stale pre-I/O snapshot.
         let plan = self.plan(&req.id)?;
@@ -543,6 +546,7 @@ impl Site {
             &crate::plans::TurnReference {
                 memories: &memories,
                 evaluation: evaluation.as_ref(),
+                talk: talk.as_ref(),
                 repo_files: &repo_files,
             },
             req.split,
@@ -582,13 +586,19 @@ impl Site {
         let runner = self.runner_for_repo(Path::new(&plan.repo_path))?;
         let memories = self.plan_memories(&settings, &plan, &plan.goal);
         let (fork, repo_files) = plan_base(&runner);
+        let source = plan.source_issue.as_ref().map(|src| src.number);
+        let talk = source.and_then(|number| runner.issue_talk(number));
         let plan = self.plan(&req.id)?;
         self.check_judgeable(&plan)?;
 
         let base_judge_prompt = planning_judge_prompt(
             &plan,
-            &memories,
-            &repo_files,
+            &crate::plans::TurnReference {
+                memories: &memories,
+                evaluation: None,
+                talk: talk.as_ref(),
+                repo_files: &repo_files,
+            },
             PromptProfile::of(&choice.name),
         )?;
         let full_prompt = with_guidance(

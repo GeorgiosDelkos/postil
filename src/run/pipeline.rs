@@ -20,6 +20,7 @@ use crate::effort::{EffortChoice, EffortRan};
 use crate::error::{Error, Result, error_chain};
 use crate::files::{self, Stored};
 use crate::github::closing::{Markup, defuse};
+use crate::github::issue_talk::IssueTalk;
 use crate::github::{self, PrReviewComment, PrReviewVerdict};
 use crate::hub::brief::sensitive_kind;
 use crate::lane::{
@@ -349,6 +350,10 @@ pub(crate) struct PipelineRun {
     /// `None` where the Hub did not list it, and in a record written before it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) issue_words: Option<IssueWords>,
+    /// What was said on that issue when it started: every stage's prompt quotes it under the task,
+    /// as it does `evaluation`. `None` without `gh`, and in a record written before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) talk: Option<IssueTalk>,
     pub(crate) findings: Vec<Finding>,
     pub(crate) memories: Vec<HubMemoryHit>,
     pub(crate) implement_run_id: Option<String>,
@@ -551,6 +556,7 @@ impl PipelineRun {
             head_branch: self.head_branch.clone(),
             diff,
             evaluation: self.evaluation.clone(),
+            talk: self.talk.clone(),
         }
     }
 
@@ -2740,6 +2746,26 @@ impl Runner {
         self.launch_first_stage(draft, fork, settings.team_memory(), is_draft)
     }
 
+    /// What was said on issue `number`, for an agent that works on it; `None` without `gh`.
+    pub(crate) fn issue_talk(&self, number: u64) -> Option<IssueTalk> {
+        let search_path = self.agents.wait();
+        let gh = agents::find_program("gh", &search_path)?;
+
+        Some(github::issue_talk::issue_talk(
+            &gh,
+            self.repo.root(),
+            &search_path,
+            number,
+        ))
+    }
+
+    /// [`Self::issue_talk`] of an issue; a pull request has its own.
+    fn talk_on(&self, kind: WorkKind, number: u64) -> Option<IssueTalk> {
+        (kind == WorkKind::Issue)
+            .then(|| self.issue_talk(number))
+            .flatten()
+    }
+
     /// The pipeline a start of `request` makes, its first stage running with no run yet, and
     /// the commit its thread forks from. It has no id until its first run has one
     /// ([`Runner::launch_first_stage`]). A pull request's diff and head are asked of `gh`
@@ -2844,6 +2870,7 @@ impl Runner {
             revised_plan: None,
             evaluation: request.evaluation,
             issue_words: request.issue_words,
+            talk: self.talk_on(request.kind, request.number),
             findings: Vec::new(),
             memories,
             implement_run_id: None,
