@@ -370,7 +370,11 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
 
     // A plan's tag names it a plan already (`planTag`).
     const what = lane.kind === "plan" ? "" : `${kind.label} `;
-    title.setAttribute("aria-label", `${what}${named(lane)}${came}: ${lane.title}. ${lane.why}`);
+    const begun = lane.isUnposted ? ". Your review is not posted" : "";
+    title.setAttribute(
+      "aria-label",
+      `${what}${named(lane)}${came}: ${lane.title}. ${lane.why}${begun}`,
+    );
     // The whole lane opens it, its track too; its buttons say their own.
     node.addEventListener("click", (event) => {
       const button = event.target.closest("button");
@@ -381,10 +385,15 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
     // stands under another repository's work names its own.
     if (repo) tag.classList.add("is-repo", `repo-hue-${repo.hue}`);
     if (repo && !repo.under) tag.prepend(el("span", "line-repo", repo.name), " ");
-    if (lane.isAsked) {
-      const asked = el("span", "line-asked", "Asked");
-      asked.title = "Someone waits for your review";
-      tag.prepend(asked, " ");
+    const [mark, about] = lane.isUnposted
+      ? ["Unposted", "Your review of it is not posted"]
+      : lane.isAsked
+        ? ["Asked", "Someone waits for your review"]
+        : [];
+    if (mark) {
+      const marked = el("span", "line-asked", mark);
+      marked.title = about;
+      tag.prepend(marked, " ");
     }
 
     who.append(icon, title, tag);
