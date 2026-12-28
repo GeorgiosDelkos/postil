@@ -208,29 +208,29 @@ test("postedReviewLine says what a posted review went to GitHub as, and why by w
   assert.equal(postedReviewLine(null), null);
   assert.equal(
     postedReviewLine({ verdict: "comment", requested: "approve", commentsCount: 0 }),
-    "Posted as a comment (GitHub does not let you approve your own pull request), no line comments",
+    "Posted as a comment (GitHub does not let you approve your own pull request) · no line comments",
   );
   // Asked to request changes, even with no line comments (a summary or general findings).
   assert.equal(
     postedReviewLine({ verdict: "comment", requested: "requestChanges", commentsCount: 0 }),
-    "Posted as a comment (GitHub does not let you request changes on your own pull request), no line comments",
+    "Posted as a comment (GitHub does not let you request changes on your own pull request) · no line comments",
   );
   // Asked as a comment (a review that had not ended), or a record from before `requested`.
   assert.equal(
     postedReviewLine({ verdict: "comment", requested: "comment", commentsCount: 2 }),
-    "Posted as a comment, 2 line comments",
+    "Posted as a comment · 2 line comments",
   );
   assert.equal(
     postedReviewLine({ verdict: "comment", commentsCount: 1 }),
-    "Posted as a comment, 1 line comment",
+    "Posted as a comment · 1 line comment",
   );
   assert.equal(
     postedReviewLine({ verdict: "approve", requested: "approve", commentsCount: 0 }),
-    "Posted as an approval, no line comments",
+    "Posted as an approval · no line comments",
   );
   assert.equal(
     postedReviewLine({ verdict: "requestChanges", commentsCount: 3 }),
-    "Posted as a request for changes, 3 line comments",
+    "Posted as a request for changes · 3 line comments",
   );
 });
 

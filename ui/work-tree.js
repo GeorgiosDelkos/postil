@@ -93,7 +93,7 @@ function markEarlierReviews(nodes) {
     if (newest.get(number) === node.meta.pipeline || !node.meta.isOpenPr) continue;
 
     node.meta.isOpenPr = false;
-    node.sub = `PR #${number}, Earlier review`;
+    node.sub = `PR #${number} · Earlier review`;
   }
 }
 

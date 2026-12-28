@@ -181,7 +181,7 @@ export function prReviewPanel({
   function headOf(pr, { pendingFix }, total) {
     const busy = pr.status === "running";
     let { label: title } = verdictMeta(autoPrVerdict(pr.status, drafts.countOf(pr)));
-    if (pendingFix) title = "Review posted, Fix pending";
+    if (pendingFix) title = "Review posted · Fix pending";
     else if (pr.prReviewSubmitted) title = "Review posted";
 
     // With comments to post the title says what they go as, and the line under it how it ended.

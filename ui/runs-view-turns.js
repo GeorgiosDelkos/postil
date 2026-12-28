@@ -21,7 +21,7 @@ export function formatClearDoneToast(report) {
   const runsRemoved = report?.removedRuns ?? 0;
   const freed = formatFreedBytes(report?.freedBytes ?? 0);
   const kept = report?.keptUnapplied ?? 0;
-  const keptSuffix = kept > 0 ? `, ${kept} with unapplied changes kept` : "";
+  const keptSuffix = kept > 0 ? ` · ${kept} with unapplied changes kept` : "";
 
   // A finished ask stays, to ask on, until it is deleted: Clear says so, never that there was
   // nothing to clear (issue #364).
@@ -30,11 +30,11 @@ export function formatClearDoneToast(report) {
     asks === 1
       ? "1 finished ask stays until you delete it"
       : `${asks} finished asks stay until you delete them`;
-  const asksSuffix = asks > 0 ? `, ${asksSay}` : "";
+  const asksSuffix = asks > 0 ? ` · ${asksSay}` : "";
 
   // One whose folder holds what is nowhere else is named, as only its own page says so.
   const alone = report?.keptOnlyHere ?? 0;
-  const aloneSuffix = alone > 0 ? `, ${alone} with files that are nowhere else kept` : "";
+  const aloneSuffix = alone > 0 ? ` · ${alone} with files that are nowhere else kept` : "";
 
   if (items === 0 && runsRemoved === 0) {
     if (kept + alone > 0) {
@@ -86,7 +86,7 @@ export function buildChecksList(turn, labelled) {
 
   const checks = evidence(report, foldRun(turn.entries).items);
   const checksSec = el("section", "runs-detail-section");
-  const of = labelled ? `, ${turn.id}` : "";
+  const of = labelled ? ` · ${turn.id}` : "";
   checksSec.append(el("div", "hub-subhead", `Checks${of} (${checks.length})`));
   const list = el("div", "runs-checks-list");
   for (const check of checks) {
@@ -125,7 +125,7 @@ export function buildTurnSection({
     el(
       "span",
       "hub-subhead",
-      index === 0 ? `Turn 1, ${turn.id}` : `Follow-up ${index}, ${turn.id}`,
+      index === 0 ? `Turn 1 · ${turn.id}` : `Follow-up ${index} · ${turn.id}`,
     ),
     el("span", `run-entry-status tone-${statusLine(turn).tone}`, statusWord(turn)),
   );

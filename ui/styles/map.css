@@ -146,6 +146,7 @@
   box-shadow: none;
   border-bottom-color: var(--accent);
   color: var(--text-strong);
+  font-weight: 600;
 }
 
 .map-search {
@@ -282,6 +283,7 @@
 
 .map-flow-open[aria-current="true"] {
   color: var(--text-strong);
+  font-weight: 500;
 }
 
 /* The first click of Delete arms it, as a note card's does. */
@@ -375,12 +377,21 @@
 
 .map-run-dot {
   flex: none;
-  width: 10px;
-  height: 10px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  animation: spin 0.9s linear infinite;
-  border: 1.5px solid var(--border-strong);
-  border-top-color: var(--map);
+  background: var(--map);
+  animation: map-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes map-pulse {
+  0%,
+  100% {
+    opacity: 0.4;
+  }
+  50% {
+    opacity: 1;
+  }
 }
 
 .map-run .button {
@@ -411,6 +422,12 @@
 
 .map-body:has(.map-canvas) {
   cursor: grab;
+  background-image: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--border) 72%, transparent) 1px,
+    transparent 1px
+  );
+  background-size: 24px 24px;
 }
 
 .map-body.panning {
@@ -439,9 +456,15 @@
   margin: 0;
 }
 
-.map-empty {
-  border: 0;
-  background: none;
+.map-empty-glyph {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: var(--map);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.85;
 }
 
 .map-empty-title {

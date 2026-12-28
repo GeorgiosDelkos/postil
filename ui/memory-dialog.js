@@ -112,7 +112,7 @@ const quiet = (...content) => {
 
 function detailParts(detail, historyEl) {
   const now = Date.now();
-  const times = `, written ${ago(detail.created, now)}, changed ${ago(detail.updated, now)}`;
+  const times = ` · written ${ago(detail.created, now)} · changed ${ago(detail.updated, now)}`;
   const { text, cut } = cutBody(detail.body);
   const message = el("div", "work-prose-card hub-prose note-dialog-note memory-body");
   fillMarkdown(message, text);
@@ -143,7 +143,7 @@ function changesEl(reply) {
   for (const { kind, author, anchor } of reply.history) {
     const row = el("li");
     const said = el("span", "target");
-    said.append(`${kind}, `, authorEl(author), `, ${anchorWords(anchor)}`);
+    said.append(`${kind} · `, authorEl(author), ` · ${anchorWords(anchor)}`);
     row.append(said);
     history.append(row);
   }

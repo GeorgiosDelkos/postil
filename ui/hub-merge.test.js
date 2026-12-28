@@ -160,14 +160,14 @@ test("an item whose page is open is told of as it ends elsewhere, not as a merge
     event("prClosedOrMerged", 24, 3, "PR closed or merged"),
     event("issueClosed", 5, 3, "Issue closed"),
   ];
-  assert.deepEqual(says(pull, { events }), ["PR merged, web #23: Bump serde"]);
-  assert.deepEqual(says(issue, { events }), ["Issue closed, web #5: Bump serde"]);
+  assert.deepEqual(says(pull, { events }), ["PR merged · web #23: Bump serde"]);
+  assert.deepEqual(says(issue, { events }), ["Issue closed · web #5: Bump serde"]);
 
   // A merge Postil found on GitHub has no event, but its record.
   const closes = { ...issue, linkedPr: { number: 23 } };
   const repo = { mergedHere: [23] };
-  assert.deepEqual(says(pull, { repo }), ["PR merged, web #23: Bump serde"]);
-  assert.deepEqual(says(closes, { repo }), ["Issue closed, web #5: Bump serde"]);
+  assert.deepEqual(says(pull, { repo }), ["PR merged · web #23: Bump serde"]);
+  assert.deepEqual(says(closes, { repo }), ["Issue closed · web #5: Bump serde"]);
 
   // No end known of it (past the end of a long list), listed still, or its repository taken off.
   assert.deepEqual(says(pull), []);

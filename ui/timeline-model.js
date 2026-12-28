@@ -4,7 +4,7 @@
 // Free of the DOM, so `node --test` tests every state directly.
 
 import { countText } from "./dom.js";
-import { closedWords, laneLabel, unpushedState } from "./hub.js";
+import { authorOf, closedWords, formatAge, laneLabel, unpushedState } from "./hub.js";
 import { blockerOf } from "./blocked.js";
 import { whoRuns } from "./effort.js";
 import {
@@ -84,7 +84,7 @@ function timelineOf(stages, liveRun = null) {
 // Track A — GitHub Issue Lifecycle (Triage -> Plan -> Implement -> Open PR -> Review & CI -> Merge)
 // ---------------------------------------------------------------------------
 
-function buildIssueTriageStage(hubItem, started) {
+function buildIssueTriageStage(hubItem, started, nowMs) {
   const ai = hubItem?.aiEvaluation ?? null;
   let state;
   let headline;
@@ -102,8 +102,8 @@ function buildIssueTriageStage(hubItem, started) {
     headline = !ai
       ? "Triaged"
       : ai.relevance === "needsRescoping"
-        ? "Triaged, Needs rescoping"
-        : "Triaged, Relevant";
+        ? "Triaged · Needs rescoping"
+        : "Triaged · Relevant";
   } else if (hubItem?.aiEvalError && !ai) {
     state = "attention";
     headline = "AI evaluation failed";
@@ -113,7 +113,7 @@ function buildIssueTriageStage(hubItem, started) {
     headline = blockerOf(hubItem).text;
   } else {
     state = "upcoming";
-    headline = ai ? "Ready to plan or build" : "Not started yet";
+    headline = ai ? "Ready to plan or implement" : "Awaiting triage or launch";
   }
 
   return {
@@ -121,7 +121,7 @@ function buildIssueTriageStage(hubItem, started) {
     title: "Triage",
     state,
     headline,
-    subline: "",
+    subline: hubItem?.updatedAt ? `Updated ${formatAge(hubItem.updatedAt, nowMs)}` : "",
     preview: truncateText(
       ai?.summary || hubItem?.aiEvalError || hubItem?.priorityReason || "",
       150,
@@ -242,7 +242,7 @@ function buildIssueImplementStage(item, hasPr, postFix, nowMs) {
   if (!pipeline) {
     if (hasPr) {
       state = "done";
-      headline = "Built in the linked PR";
+      headline = "Implemented in linked PR";
     }
   } else if (inPlanPhase) {
     state = "upcoming";
@@ -271,27 +271,27 @@ function buildIssueImplementStage(item, hasPr, postFix, nowMs) {
       ? "Running follow-up turn…"
       : currentStage
         ? `${currentStage.label} (${(pipeline.currentStage ?? 0) + 1}/${stages.length})`
-        : "Building…";
+        : "Implementing issue…";
     subline = runAgentSubline(liveRun, currentStage, nowMs);
   } else if (pipeline.status === "stopped") {
     state = "attention";
-    headline = "Build stopped";
+    headline = "Implementation stopped";
   } else if (!hasPr && threadState === "applied") {
     state = "done";
     headline = "Applied directly to local working tree";
   } else {
     state = "done";
     headline = !hasPr
-      ? "Built, ready in its own folder"
+      ? "Implementation ready in isolated worktree"
       : keepsUnpushed(thread)
-        ? "Built, commits not pushed"
-        : "Built and pushed to the PR";
+        ? "Implemented · commits not pushed"
+        : "Implemented & pushed to PR";
     if (thread?.branch) subline = thread.branch;
   }
 
   return {
     id: "implement",
-    title: "Build",
+    title: "Implement",
     state,
     headline,
     subline,
@@ -386,7 +386,7 @@ function buildIssueTimeline(item, nowMs, { discarded = null } = {}) {
 
   const skippedByLocalEnd = !hasPr && (threadState === "applied" || threadState === "discarded");
 
-  const triage = buildIssueTriageStage(hubItem, Boolean(pipeline || hasPr || planSession));
+  const triage = buildIssueTriageStage(hubItem, Boolean(pipeline || hasPr || planSession), nowMs);
   const plan = buildIssuePlanStage(item, pipeline, planSession, liveRun, hasPr, nowMs);
   const what = discarded ? `(${laneLabel(discarded.lane)} lane, ${discarded.id})` : "";
   if (discarded && isPlanningPhase(discarded) && plan.state === "upcoming") {
@@ -468,17 +468,21 @@ function buildPrTimeline(item, nowMs) {
   const isWritableFix = Boolean(pipeline?.writablePr);
   const isDropped = isFixDropped(item);
 
+  const branches =
+    prItem?.headRef && prItem?.baseRef ? `${prItem.headRef} → ${prItem.baseRef}` : "";
   const name = `PR #${item.number}`;
   const triageStage = {
     id: "triage",
     title: "PR Context",
     state: "done",
     headline: prItem?.endedAs
-      ? `${name}, ${closedWords(prItem)}`
+      ? `${name} · ${closedWords(prItem)}`
       : prItem?.isDraft
         ? `Draft ${name} open`
         : `${name} open`,
-    subline: "",
+    subline: [branches, prItem?.author ? `by @${authorOf(prItem)}` : ""]
+      .filter(Boolean)
+      .join(" · "),
     preview: truncateText(prItem?.aiEvaluation?.summary || prItem?.priorityReason || "", 140),
   };
 

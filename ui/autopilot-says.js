@@ -14,7 +14,7 @@ export function autopilotState(ap) {
 // The issue or pull request `entry` is about: its repository, number and title, as far as known.
 export function autopilotItemTitle({ repoName, number, title }) {
   const item = [repoName, number ? `#${number}` : ""].filter(Boolean).join(" ");
-  return [item, title].filter(Boolean).join(" ");
+  return [item, title].filter(Boolean).join(" · ");
 }
 
 const withoutStop = (text) => text.replace(/[.\s]+$/, "");
@@ -226,7 +226,7 @@ export function autopilotDockLabel(ap) {
     return inHand > 0 ? `Autopilot: ${inHand} in hand` : "Autopilot: active";
   }
 
-  return waiting > 0 ? `Autopilot: ${state}, ${waiting} waiting` : `Autopilot: ${state}`;
+  return waiting > 0 ? `Autopilot: ${state} · ${waiting} waiting` : `Autopilot: ${state}`;
 }
 
 // What a pause holds back, and for how long: it is saved, so it holds in every window and after

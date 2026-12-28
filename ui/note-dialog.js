@@ -211,7 +211,7 @@ export function noteDialog(
       title: status.label,
       titleId: "note-dialog-title",
       titleClass: status.tone,
-      where: `${note.id}, ${fullPlace(note)}`,
+      where: `${note.id} · ${fullPlace(note)}`,
       lead: [statusIcon(status.kind)],
       // The files on the left are the whole repository already.
       actions: onRepo(note) ? [] : [show],

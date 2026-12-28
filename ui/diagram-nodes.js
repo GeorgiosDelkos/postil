@@ -115,7 +115,7 @@ export function nodeCard(box, { step, hasChild, mark, live, selected }) {
     }),
   );
 
-  const outdated = node.summary ? `outdated, ${node.summary}` : "outdated";
+  const outdated = node.summary ? `outdated · ${node.summary}` : "outdated";
   const sub = { unverified: "not found in code", outdated }[state];
   const summaryLines = wrapLines(sub ?? node.summary, 29, 2);
   const hasSummary = summaryLines.length > 0;

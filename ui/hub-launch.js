@@ -24,6 +24,21 @@ import { stageWord } from "./effort.js";
 import { issueStageOfPipeline, prStageOfPipeline } from "./pipeline-rules.js";
 import { hasPlanJudge } from "./hub-lane.js";
 
+const LANE_SAYS = {
+  issue: {
+    easy: "One agent",
+    middle: "One builds, one reviews",
+    hard: "Plan first, two reviews",
+    custom: "Your own team",
+  },
+  pullRequest: {
+    easy: "One reviewer",
+    middle: "A second opinion",
+    hard: "Two audits and a judge",
+    custom: "Your own team",
+  },
+};
+
 // Whether `item` is open no more on GitHub, where nothing new starts: a pull request takes no push
 // or review then, and an issue is reopened first. What was done on it stays on its stages.
 export const isOver = (item) => Boolean(item.endedAs || item.closedOnGitHub);
@@ -218,7 +233,10 @@ export function launchParts({
       const opt = plainButton("lane-card");
       opt.dataset.focusKey = `lane:${candidate}`;
       opt.setAttribute("aria-pressed", String(active));
-      opt.title = laneSummary(candidate, summaryKind);
+      const desc = laneSummary(candidate, summaryKind);
+      opt.title = rec
+        ? `${laneLabel(candidate)} Lane (Recommended) — ${desc}`
+        : `${laneLabel(candidate)} Lane — ${desc}`;
       const path = el("span", "lane-path");
       path.setAttribute("aria-hidden", "true");
       for (const icon of lanePath(candidate, summaryKind)) {
@@ -228,8 +246,8 @@ export function launchParts({
       }
 
       const name = el("strong", "lane-name", laneLabel(candidate));
-      if (rec) name.append(el("span", "lane-rec", "Recommended"));
-      opt.append(path, name);
+      if (rec) name.append(uiIcon("sparkles", "lane-rec"));
+      opt.append(path, name, el("span", "lane-says", LANE_SAYS[summaryKind]?.[candidate] ?? ""));
       opt.addEventListener("click", () => {
         applyLaneState(
           selectLaneOption(ui, candidate, item.recommendedLane, ui.stagePreview?.stages ?? null),
@@ -491,20 +509,18 @@ export function launchParts({
           : "Review PR"
         : blocked
           ? "Start anyway"
-          : "Build";
+          : "Implement";
     const startBtn = el("button", leads && !blocked ? "pill dock-main is-main" : "pill");
-    startBtn.title = blocked
-      ? `${blocked.title}: not recommended to start`
-      : `In the ${laneLabel(lane)} Lane`;
+    if (blocked) startBtn.title = `${blocked.title}: not recommended to start`;
     startBtn.type = "button";
     startBtn.disabled = ui.launching || (Boolean(ui.stagePreviewError) && !ui.customStages);
 
     // What is red is named in the prompt, as the quick Fix of the review mode names it.
     const fix = ui.prMode === "fix" ? prQuickFixAction(item) : null;
     // Conflicts alone are never a lane's work: one turn of the pull request's own agent,
-    // and the button says so rather than starting one.
+    // and the button says so rather than naming a lane it does not start.
     const conflictsOnly = fix?.kind === "conflicts";
-    const startLabel = conflictsOnly ? fix.labelBase : verb;
+    const startLabel = conflictsOnly ? fix.labelBase : `${verb} · ${laneLabel(lane)}`;
     startBtn.append(
       uiIcon(item.kind === "pullRequest" && ui.prMode !== "fix" ? "shieldCheck" : "play"),
       el("span", "", ui.launching ? "Starting…" : startLabel),

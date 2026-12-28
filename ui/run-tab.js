@@ -93,7 +93,7 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
         wanted.push([
           key,
           item.title,
-          () => permissionCard(live, item, store.answer, `Permission needed, ${live.id}`),
+          () => permissionCard(live, item, store.answer, `Permission needed · ${live.id}`),
         ]);
       }
     }
@@ -129,7 +129,7 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
 
     // A question alone, of an analysis run, has no runs to name.
     if (shown.length > 0) {
-      const label = shown.length === 1 ? "Run" : "Runs";
+      const label = shown.length === 1 ? "Run" : `Runs · ${shown.length}`;
       wanted.push(["label", label, () => el("div", "run-label", label)]);
     }
 
@@ -201,7 +201,7 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
       statusIcon(icon),
       el("span", "run-id", view.id),
       ...(logo ? [logo] : []),
-      el("span", "run-card-text", [view.agent, work, more].filter(Boolean).join(", ")),
+      el("span", "run-card-text", [view.agent, work, more].filter(Boolean).join(" · ")),
     ];
     if (checks) {
       const mark = el("span", `run-evidence tool-state ${checks}`, CHECK_MARKS[checks]);
@@ -211,7 +211,7 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
 
     parts.push(el("span", `run-entry-status tone-${line.tone}`, line.word));
     const button = openingCard("run-card run-entry", parts, () => dialog.open({ kind: "run", id }));
-    button.title = `${latest.id}, ${view.agent}, ${line.text}`;
+    button.title = `${latest.id} · ${view.agent} · ${line.text}`;
 
     return button;
   }
@@ -256,12 +256,12 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
       headerEl.replaceChildren(header.title, ...(header.stop ? [header.stop.button] : []));
     }
 
-    header.title.title = `${run.id}, ${run.agent}, ${text}`;
+    header.title.title = `${run.id} · ${run.agent} · ${text}`;
     const tick = () => {
       if (document.hidden) return;
       const now = store.run();
       if (isLive(now) && header) {
-        header.time.textContent = `, ${elapsed(Date.now() / 1000 - now.startedAt)}`;
+        header.time.textContent = ` · ${elapsed(Date.now() / 1000 - now.startedAt)}`;
       }
     };
     if (header.titleSig !== titleSig) {

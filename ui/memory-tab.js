@@ -281,7 +281,7 @@ export function findingMemories({ onSettled }) {
 // summary, or the id alone while the summary is not known. A sibling of the finding's own card,
 // never inside it: a button in a button gets both clicks.
 export function findingMemoryLink(id, summary, openMemory) {
-  const button = plainButton("finding-memory", summary ? `${id}: ${summary}` : id);
+  const button = plainButton("finding-memory", summary ? `${id} · ${summary}` : id);
   button.title = "Open the team memory this finding names";
   button.setAttribute("data-memory", id);
   button.addEventListener("click", () => openMemory(id));

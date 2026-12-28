@@ -6,6 +6,13 @@ import { countText } from "./dom.js";
 import { carriedEffort, effortView } from "./effort.js";
 import { checkState, isFailingCheck, prNumberOf } from "./runs-overview.js";
 
+export const PRIORITY_META = {
+  P0: { id: "P0", label: "P0 · Critical", tone: "attention" },
+  P1: { id: "P1", label: "P1 · High", tone: "note" },
+  P2: { id: "P2", label: "P2 · Medium", tone: "accent" },
+  P3: { id: "P3", label: "P3 · Low", tone: "muted" },
+};
+
 export const LANES = ["easy", "middle", "hard", "custom"];
 
 // Parses a comma-separated labels input into a deduplicated list of trimmed label names.
@@ -54,20 +61,20 @@ export function filterHubItems(items, { kind = "all", priority = "all", query = 
 // Concise description of what each lane runs for an issue or pull request.
 export function laneSummary(lane, kind) {
   if (lane === "custom") {
-    return "Pick the agent and model of each stage";
+    return "Customized stage roster · pick agent & model per stage";
   }
 
   if (kind === "pullRequest") {
-    if (lane === "easy") return "One agent reviews";
-    if (lane === "middle") return "One agent reviews, and a second checks its findings";
+    if (lane === "easy") return "1 Fast/Standard reviewer · no extra verification pass";
+    if (lane === "middle") return "Primary reviewer + independent second-opinion verifier";
 
-    return "Two agents review, and a judge decides";
+    return "Architecture context + 2 Frontier audits + synthesis judge";
   }
 
-  if (lane === "easy") return "One agent builds, with no review";
-  if (lane === "middle") return "One agent builds, another reviews, and a judge decides";
+  if (lane === "easy") return "1 agent implements directly · no review stage";
+  if (lane === "middle") return "Implementer + independent peer reviewer + judge";
 
-  return "Two agents plan and a judge picks, one builds, two review, and a judge decides";
+  return "2 Frontier models plan & judge + impl + 2 reviews + final judge";
 }
 
 // Human-readable label for a lane chip.
@@ -141,7 +148,7 @@ export function memoryBackendSummary(memoryView) {
   }
 
   if (backend?.kind === "s3") {
-    const where = backend.bucket ? `Remote S3, ${backend.bucket}` : "Remote S3 (paid)";
+    const where = backend.bucket ? `Remote S3 · ${backend.bucket}` : "Remote S3 (paid)";
 
     return { kind: "installed", storage: "s3", title: "hippius-mem", detail: where };
   }
@@ -462,7 +469,7 @@ const BUCKET_RANK = { failed: 0, action: 1, running: 2, passed: 3, skipped: 4 };
 
 function summarizeCheckGroup(group, { emptyLabel, emptyDetail, fallbackLabel }) {
   if (group.length === 0) {
-    return { label: emptyLabel, detail: emptyDetail, tone: "muted", none: true };
+    return { label: emptyLabel, detail: emptyDetail, tone: "muted" };
   }
 
   const active = group.filter((c) => checkBucket(c) !== "skipped");
@@ -507,7 +514,7 @@ function summarizeCheckGroup(group, { emptyLabel, emptyDetail, fallbackLabel }) 
     (active.length === 1 && skippedCount === 0
       ? active[0].name
       : skippedCount > 0
-        ? `${active.length} passed, ${skippedCount} skipped`
+        ? `${active.length} passed · ${skippedCount} skipped`
         : `${active.length}/${active.length} passed`);
 
   return {
@@ -570,7 +577,7 @@ export function summarizePrReadiness(item) {
   } else {
     review = {
       label: "Not reviewed",
-      detail: item?.isDraft ? "Draft PR, awaiting review" : "No review yet",
+      detail: item?.isDraft ? "Draft PR · awaiting review" : "No review yet",
       tone: "attention",
       ...needLight(item),
       // Nothing is known of a review, which one on record elsewhere may speak for.
@@ -588,7 +595,7 @@ export function summarizePrReadiness(item) {
   } else if (counts.failed > 0 && hasConflicts) {
     failures = {
       label: `${counts.failed} failing`,
-      detail: `Merge conflicts, ${firstFailed?.name ?? ""}`,
+      detail: `Merge conflicts · ${firstFailed?.name ?? ""}`,
       tone: "failed",
     };
   } else if (counts.failed > 0) {
@@ -625,7 +632,7 @@ export function summarizePrReadiness(item) {
       label: "All clear",
       detail:
         counts.skipped > 0
-          ? `${counts.passed} passed, ${counts.skipped} skipped`
+          ? `${counts.passed} passed · ${counts.skipped} skipped`
           : `${counts.passed}/${counts.total} checks passing`,
       tone: "done",
     };

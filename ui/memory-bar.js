@@ -115,7 +115,7 @@ export function memoryBar({ buttonEl, openSettings }) {
     // A turning ring needs a gap to be seen turning.
     setRingLeft(ringEl, isUnknown ? 0 : isBusy ? 30 : 100);
     // hippius-mem's own errors name it already.
-    buttonEl.title = says.startsWith(NAME) ? says : `${NAME}, ${says}`;
+    buttonEl.title = says.startsWith(NAME) ? says : `${NAME} · ${says}`;
     buttonEl.setAttribute("aria-label", `Team memory. ${buttonEl.title}`);
   }
 

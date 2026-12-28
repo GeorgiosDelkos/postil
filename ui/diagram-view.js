@@ -466,7 +466,7 @@ export function diagramView({
     if (view.change) {
       const { from, to } = view.change;
       const run = from === to ? from : `${from} to ${to}`;
-      crumbs.append(el("b", "map-change-label", `Change map, ${run}`));
+      crumbs.append(el("b", "map-change-label", `Change map · ${run}`));
       if (diagram) crumbs.append(separator());
     } else if (!diagram) crumbs.append(el("b", "", "Map"));
 
@@ -490,10 +490,10 @@ export function diagramView({
         words.push(`${marked.length} touched`);
       }
 
-      meta.textContent = words.join(", ");
+      meta.textContent = words.join(" · ");
       if (counts.dropped) {
         meta.title = counts.dropped;
-        meta.append(el("span", "map-dropped", ", some left out"));
+        meta.append(el("span", "map-dropped", " · some left out"));
       }
     }
 

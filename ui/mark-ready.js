@@ -18,32 +18,32 @@ const STANDING_SAYS = {
   none: {
     title: "not reviewed",
     tone: "you",
-    armed: "Not reviewed, click again",
+    armed: "Not reviewed · click again",
     why: "No review of it is on record.",
   },
   live: {
     title: "review running",
     tone: "work",
-    armed: "Review runs, click again",
+    armed: "Review runs · click again",
     why: "A review of it still runs.",
   },
   done: { title: "reviewed", tone: "done", armed: "", why: "" },
   stale: {
     title: "reviewed before the last commits",
     tone: "you",
-    armed: "Review is old, click again",
+    armed: "Review is old · click again",
     why: "Its review is of before the last commits.",
   },
   open: {
     title: "review found issues",
     tone: "you",
-    armed: "Findings open, click again",
+    armed: "Findings open · click again",
     why: "A review of it found what is still open.",
   },
   lane: {
     title: "reviewed in the lane",
     tone: "you",
-    armed: "Lane review only, click again",
+    armed: "Lane review only · click again",
     why: "Only the lane that built it reviewed it.",
   },
 };
@@ -56,7 +56,7 @@ export const saysOf = (standing) => {
     return {
       ...says,
       title: "changes requested",
-      armed: "Changes asked, click again",
+      armed: "Changes asked · click again",
       why: "Changes were requested in a review of it.",
     };
   }
@@ -65,7 +65,7 @@ export const saysOf = (standing) => {
     return {
       ...says,
       title: "fixes not on GitHub",
-      armed: "Fixes not pushed, click again",
+      armed: "Fixes not pushed · click again",
       why: "What its review fixed is not on GitHub.",
     };
   }

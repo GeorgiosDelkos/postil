@@ -102,7 +102,7 @@ test("noteMarks spans a note's lines with its chip on the first line and ignores
   const marks = noteMarks(notes, "src/a.rs", 10);
   assert.deepEqual([...marks.keys()], [1, 2, 3]);
   assert.equal(marks.get(1).noteId, "N1");
-  assert.equal(marks.get(1).chip.label, "N1: Fix loop.");
+  assert.equal(marks.get(1).chip.label, "N1 · Fix loop.");
   assert.deepEqual(marks.get(1).chip.others, []);
   assert.equal(marks.get(2).chip, null);
   assert.equal(marks.get(3).chip, null);
