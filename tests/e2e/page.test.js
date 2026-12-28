@@ -17789,7 +17789,8 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   await page.evaluate(() => window.postil.hubChanged());
   await kept55.getByText("This pull request is not listed any more").waitFor();
   await page.keyboard.type("said");
-  // How it ended may be read later.
+  // The box left, the words stay on the page, and how it ended may be read later.
+  await words.blur();
   events = [
     { ...merged, repoPath: repo.root, number: 55, title: "Talk", timestamp: Date.now() / 1000 },
   ];
