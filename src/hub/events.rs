@@ -425,9 +425,8 @@ fn push_commented(
     seq: &mut u64,
     out: &mut Vec<HubEvent>,
 ) {
-    let news = item.talk.as_ref().and_then(|talk| talk.news.as_ref());
-    let told = before.and_then(|talk| talk.news.as_ref());
-    if let Some(news) = news.filter(|news| Some(*news) != told) {
+    let talk = item.talk.as_ref();
+    if let Some(news) = talk.and_then(|talk| talk.news_since(before)) {
         let mut event = make_event(item, HubEventKind::PrCommented, now, seq);
         event.summary.clone_from(&news.says);
         out.push(event);
@@ -640,8 +639,8 @@ pub(crate) mod tests {
     }
 
     /// A feed written before Postil raised events of its own (version 1), or before it raised
-    /// one for an unasked call (version 2), a review asked (version 3) or comments (version 4), reads
-    /// as it was, and is saved as version 5, which an older Postil leaves alone.
+    /// one for an unasked call (version 2), a review asked (version 3) or comments (version 4),
+    /// reads as it was, and is saved as version 5, which an older Postil leaves alone.
     #[test]
     fn an_older_feed_reads_and_is_saved_as_version_5() {
         let dir = crate::testing::TempDir::new("hub-events-v1");

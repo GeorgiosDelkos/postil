@@ -977,6 +977,14 @@ impl RepoSyncState {
         self.next_retry_at > now && self.next_retry_at - now <= MAX_BACKOFF_SECS
     }
 
+    /// When what is held was read, of a repository that is `selected` or not, or `None` when the
+    /// next full fetch raises no events: what changed since is no news then.
+    fn known_at(&self, selected: bool) -> Option<u64> {
+        (selected && !self.unwatched && self.has_synced_once)
+            .then(|| self.heads_read_at.or(self.last_synced))
+            .flatten()
+    }
+
     /// A sync landed at `ts`: synced then, with no error and no backoff.
     fn landed(&mut self, ts: u64) {
         self.landed_here = true;
@@ -3489,7 +3497,7 @@ impl HubManager {
             return Err(GH_MISSING.to_owned());
         };
 
-        let (prev_by_key, prev_etag, shortcut, adoptable, watched) = {
+        let (prev_by_key, prev_etag, shortcut, adoptable, known_at) = {
             let mut inner = lock(&self.inner);
             let selected = inner.repos.iter().any(|r| r.path == path && r.selected);
             let full_refresh_secs = inner.full_refresh_secs();
@@ -3515,15 +3523,15 @@ impl HubManager {
             // itself; another is the scheduler's, which another window's may stand in for.
             let asked = force || wanted || state.is_following(now);
             let adoptable = (!asked).then_some((state.heads_read_at, full_refresh_secs));
-            let watched = selected && !state.unwatched;
-            (prev_map, etag, shortcut, adoptable, watched)
+            let known_at = state.known_at(selected);
+            (prev_map, etag, shortcut, adoptable, known_at)
         };
 
         let ask = |host: &str, query: &str| {
             github::graphql(&gh, repo.root(), &search_path, host, query).ok()
         };
-        // How one gone ended, and what was said on one, is only for its event, which some repositories raise none of now.
-        let ask_ends = |host: &str, query: &str| watched.then(|| ask(host, query)).flatten();
+        // How one gone ended is only for its event, which some repositories raise none of now.
+        let ask_ends = |host: &str, query: &str| known_at.and_then(|_| ask(host, query));
         if let Some((held, full_refresh_secs)) = adoptable
             && let Some(mut adopted) = adopt_cache(&repo, held, full_refresh_secs)
         {
@@ -3572,8 +3580,8 @@ impl HubManager {
         let cut = events::ListCut::of(&items);
 
         self.mark_blocked((&gh, &search_path), &repo, &mut items, &prev_by_key);
-        merging::mark_merging(&mut items, &prev_by_key, ask);
-        talk::mark_talk(&mut items, &prev_by_key, ask_ends);
+        let own = merging::mark_merging(&mut items, &prev_by_key, ask);
+        talk::mark_talk(&mut items, &prev_by_key, known_at, &own, ask);
         let ended = ended::settle_gone(&prev_by_key, &mut items, &cut, ask_ends);
 
         // Cap recalls per sync (not only on cold sync) so large repos spread hippius-mem lookups

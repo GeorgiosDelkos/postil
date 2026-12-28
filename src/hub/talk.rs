@@ -1,7 +1,7 @@
 //! What others wrote on the engineer's own pull requests, and in the conversations they take part
 //! in, since the Hub last looked: one GraphQL query per full fetch, for those that changed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -10,14 +10,18 @@ use crate::autopilot::shortened;
 use crate::hub::HubItem;
 use crate::hub::blocked::RepoId;
 use crate::lane::WorkKind;
+use crate::usage::parse_rfc3339_secs;
 
-/// The most pull requests asked about in one query, the longest waiting first: the others are
-/// asked about at the next fetch.
+/// The most pull requests asked about in one query, the engineer's own first, then the longest
+/// waiting: the others are asked about at the next fetch.
 const MAX_ASKED: usize = 10;
 /// The most conversations on lines read of one pull request, the newest, and the most comments,
 /// the newest, of each and of the pull request itself.
 const MAX_THREADS: usize = 100;
 const MAX_COMMENTS: usize = 30;
+/// The most reviews read of one pull request, the newest: each single comment on a line makes one
+/// without words.
+const MAX_REVIEWS: usize = 100;
 /// The most characters an entry says of a comment, and the most of its authors it names.
 const MAX_WORDS: usize = 80;
 const MAX_NAMED: usize = 2;
@@ -53,37 +57,45 @@ struct Comment<'a> {
 }
 
 /// Marks each pull request of `items` that changed since its comments were last read, as `prev`
-/// has it, with what others wrote since. What was said on an older one before it was first seen
-/// is no news. `ask(host, query)` runs a GraphQL query and gives GitHub's reply, or `None`:
-/// unread, it is asked about again.
+/// has it, with what others wrote since. `known_at` is when GitHub was read for `prev`, or `None`
+/// when what changed since is no news: then all of it counts as read. Nor is what was said on a
+/// pull request before it was first seen, unless it was opened since. The engineer opened those
+/// in `own`. `ask(host, query)` runs a GraphQL query and gives GitHub's reply, or `None`: unread,
+/// a pull request is asked about again.
 pub(super) fn mark_talk(
     items: &mut [HubItem],
     prev: &HashMap<(WorkKind, u64), HubItem>,
+    known_at: Option<u64>,
+    own: &HashSet<u64>,
     ask: impl FnOnce(&str, &str) -> Option<Value>,
 ) {
-    let newest_known = prev.keys().map(|(_, number)| *number).max();
     let mut changed = Vec::new();
     for item in items.iter_mut().filter(|i| i.kind == WorkKind::PullRequest) {
         let before = prev.get(&(item.kind, item.number));
-        let read = before.and_then(|before| before.talk.clone());
-        let is_new = before.map_or_else(
-            || newest_known.is_some_and(|newest| item.number > newest),
-            |before| before.created_here,
-        );
-        // All that was said on one opened since the last fetch is news.
-        let since = if is_new {
-            &item.created_at
-        } else {
-            &item.updated_at
-        };
-        let talk = read.unwrap_or_else(|| PullTalk {
-            read_to: since.clone(),
-            news: None,
-        });
+        let mut talk = before
+            .and_then(|before| before.talk.clone())
+            .unwrap_or_else(|| {
+                let is_new = before.map_or_else(
+                    || parse_rfc3339_secs(&item.created_at) >= known_at,
+                    |before| before.created_here,
+                );
+
+                PullTalk {
+                    read_to: if is_new {
+                        item.created_at.clone()
+                    } else {
+                        item.updated_at.clone()
+                    },
+                    news: None,
+                }
+            });
 
         let is_changed = item.updated_at > talk.read_to;
+        if is_changed && known_at.is_none() {
+            talk.read_to.clone_from(&item.updated_at);
+        }
         item.talk = Some(talk);
-        if is_changed {
+        if is_changed && known_at.is_some() {
             changed.push(item);
         }
     }
@@ -91,7 +103,11 @@ pub(super) fn mark_talk(
         return;
     };
 
-    changed.sort_by(|a, b| a.updated_at.cmp(&b.updated_at));
+    changed.sort_by(|a, b| {
+        let order = |item: &HubItem| (!own.contains(&item.number), item.updated_at.clone());
+
+        order(a).cmp(&order(b))
+    });
     changed.truncate(MAX_ASKED);
     let (host, owner, name) = repo.parts();
     let said = "viewerDidAuthor isMinimized body author { __typename login }";
@@ -101,7 +117,7 @@ pub(super) fn mark_talk(
         query.push_str(&format!(
             " p{number}: pullRequest(number: {number}) {{ viewerDidAuthor \
              comments(last: {MAX_COMMENTS}) {{ nodes {{ createdAt {said} }} }} \
-             reviews(last: {MAX_COMMENTS}) {{ nodes {{ submittedAt {said} }} }} \
+             reviews(last: {MAX_REVIEWS}) {{ nodes {{ submittedAt {said} }} }} \
              reviewThreads(last: {MAX_THREADS}) {{ nodes {{ \
              comments(last: {MAX_COMMENTS}) {{ nodes {{ createdAt \
              pullRequestReview {{ submittedAt }} {said} }} }} }} }} }}"
@@ -114,13 +130,36 @@ pub(super) fn mark_talk(
 
     for item in changed {
         let pull = &reply["data"]["repository"][format!("p{}", item.number)];
-        if let Some(talk) = item.talk.as_mut().filter(|_| pull.is_object()) {
+        if let Some(talk) = item.talk.as_mut().filter(|_| is_whole(pull)) {
             talk.read(pull, &item.updated_at);
         }
     }
 }
 
+/// Whether GitHub gave all that was asked of `pull`: in a reply with an error, a part is null.
+fn is_whole(pull: &Value) -> bool {
+    ["comments", "reviews", "reviewThreads"]
+        .iter()
+        .all(|part| pull[part]["nodes"].is_array())
+}
+
 impl PullTalk {
+    /// What the comments are read to once `self` lands where `held` was: the later of the two, as
+    /// another window's fetch, or one that could not read them, may be behind.
+    pub(super) fn or_later(self, held: Option<&Self>) -> Self {
+        match held {
+            Some(held) if held.read_to > self.read_to => held.clone(),
+            _ => self,
+        }
+    }
+
+    /// What is news in `self` to those who were told all that `held` was read to.
+    pub(super) fn news_since(&self, held: Option<&Self>) -> Option<&TalkNews> {
+        self.news
+            .as_ref()
+            .filter(|news| held.is_none_or(|held| news.at > held.read_to))
+    }
+
     /// Takes up what `pull`, as GitHub gave it, holds since the last read. `updated_at` is when it
     /// last changed.
     fn read(&mut self, pull: &Value, updated_at: &str) {
@@ -246,26 +285,37 @@ fn says_of(new: &[Comment<'_>]) -> String {
 }
 
 /// The first line of `body` in its author's own words, shortened and without the marks of a
-/// heading, a list or bold: not one it quotes, nor one of HTML.
+/// heading, a list or bold: not one it quotes, nor one of a block of code or of HTML.
 fn words_of(body: &str) -> Option<String> {
-    let line = body
-        .lines()
-        .filter(|line| !line.trim_start().starts_with(['>', '<', '`']) || is_code_span(line))
-        .map(|line| line.replace("**", ""))
-        .map(|line| {
-            line.trim_start_matches(['#', '*', '-', ' ', '\t'])
-                .to_owned()
-        })
-        .find(|line| !line.trim().is_empty())?;
+    let mut is_code = false;
+    let shown = without_html_comments(body);
+    let line = shown.lines().map(str::trim).find(|line| {
+        let is_fence = line.starts_with("```");
+        is_code ^= is_fence;
 
-    Some(shortened(&crate::redact::tokens(&line), MAX_WORDS))
+        !(is_fence || is_code || line.is_empty() || line.starts_with(['>', '<']))
+    })?;
+
+    let unmarked = line.trim_start_matches(['#', '-', '*']);
+    let words = unmarked.strip_prefix(' ').unwrap_or(line);
+
+    Some(shortened(
+        &crate::redact::tokens(&words.replace("**", "")),
+        MAX_WORDS,
+    ))
 }
 
-/// Whether `line` starts with code within it, not with the fence of a block.
-fn is_code_span(line: &str) -> bool {
-    let line = line.trim_start();
+/// `body` without its HTML comments, which GitHub does not show.
+fn without_html_comments(body: &str) -> String {
+    let mut shown = String::new();
+    let mut rest = body;
+    while let Some((before, comment)) = rest.split_once("<!--") {
+        shown.push_str(before);
+        rest = comment.split_once("-->").map_or("", |(_, after)| after);
+    }
+    shown.push_str(rest);
 
-    line.starts_with('`') && !line.starts_with("```")
+    shown
 }
 
 #[cfg(test)]
@@ -299,14 +349,43 @@ mod tests {
         })
     }
 
+    /// When [`SEEN`] was.
+    fn seen() -> Option<u64> {
+        parse_rfc3339_secs(SEEN)
+    }
+
+    /// [`super::mark_talk`] with none known to be the engineer's own.
+    fn mark_talk(
+        items: &mut [HubItem],
+        prev: &HashMap<(WorkKind, u64), HubItem>,
+        known_at: Option<u64>,
+        ask: impl FnOnce(&str, &str) -> Option<Value>,
+    ) {
+        super::mark_talk(items, prev, known_at, &HashSet::new(), ask);
+    }
+
+    /// GitHub's reply for pull request 7: `pull`, with the parts it leaves out empty.
+    fn replied(pull: &Value) -> Value {
+        let mut whole = pull.clone();
+        for part in ["comments", "reviews", "reviewThreads"] {
+            if whole[part].is_null() {
+                whole[part] = json!({ "nodes": [] });
+            }
+        }
+
+        json!({ "data": { "repository": { "p7": whole } } })
+    }
+
     /// Pull request 7 read at [`SEEN`], then changed at [`LATER`] and read as `reply`.
     fn after(reply: &Value) -> PullTalk {
         let mut first = [pull(7, SEEN)];
-        mark_talk(&mut first, &HashMap::new(), |_, _| panic!("nothing to ask"));
+        mark_talk(&mut first, &HashMap::new(), seen(), |_, _| {
+            panic!("nothing to ask")
+        });
 
         let mut next = [pull(7, LATER)];
-        mark_talk(&mut next, &by_key(&first), |_, _| {
-            Some(json!({ "data": { "repository": { "p7": reply } } }))
+        mark_talk(&mut next, &by_key(&first), seen(), |_, _| {
+            Some(replied(reply))
         });
 
         next[0].talk.clone().unwrap()
@@ -325,10 +404,6 @@ mod tests {
         assert_eq!(
             says(&one("> quoted\n\nWhy  not a map?\nMore")).as_deref(),
             Some("@ann commented: \u{201c}Why not a map?\u{201d}")
-        );
-        assert_eq!(
-            says(&one("<!-- bot -->\n## **Risk:** `a` leaks")).as_deref(),
-            Some("@ann commented: \u{201c}Risk: `a` leaks\u{201d}")
         );
         assert_eq!(says(&one("> only")).as_deref(), Some("@ann commented"));
         assert_eq!(says(&one("  ")), None);
@@ -396,37 +471,126 @@ mod tests {
     #[test]
     fn what_was_not_read_is_asked_about_again_and_what_was_is_not() {
         let mut first = [pull(7, SEEN)];
-        mark_talk(&mut first, &HashMap::new(), |_, _| None);
+        mark_talk(&mut first, &HashMap::new(), seen(), |_, _| None);
         let mut unread = [pull(7, LATER)];
-        mark_talk(&mut unread, &by_key(&first), |_, _| None);
+        mark_talk(&mut unread, &by_key(&first), seen(), |_, _| None);
         assert_eq!(unread[0].talk, first[0].talk);
 
         // One written while GitHub was read is not told twice.
         let mut read = [pull(7, LATER)];
         let last = "2026-12-01T11:00:05Z";
-        mark_talk(&mut read, &by_key(&unread), |_, query| {
+        mark_talk(&mut read, &by_key(&unread), seen(), |_, query| {
             assert!(query.contains("p7: pullRequest(number: 7)"), "{query}");
 
-            Some(json!({ "data": { "repository": { "p7": {
+            Some(replied(&json!({
                 "viewerDidAuthor": true, "comments": { "nodes": [said("ann", last, "Hi")] },
-            } } } }))
+            })))
         });
         let mut again = [pull(7, last)];
-        mark_talk(&mut again, &by_key(&read), |_, _| panic!("nothing new"));
+        mark_talk(&mut again, &by_key(&read), seen(), |_, _| {
+            panic!("nothing new")
+        });
         assert_eq!(again[0].talk, read[0].talk);
         assert!(again[0].talk.as_ref().unwrap().news.is_some());
     }
 
-    /// One opened since the last fetch is read from its start; an older one seen only now is not.
+    /// One opened since the last fetch is read from its start; one opened before it and seen only
+    /// now, such as one opened again, is not.
     #[test]
     fn a_pull_request_opened_since_the_last_fetch_is_read_from_its_start() {
         let known = by_key(&[pull(7, SEEN)]);
-        let mut next = [pull(6, LATER), pull(7, SEEN), pull(8, LATER)];
+        let mut opened = pull(6, LATER);
+        "2026-12-01T10:30:00Z".clone_into(&mut opened.created_at);
+        let mut next = [opened, pull(7, SEEN), pull(8, LATER)];
 
-        mark_talk(&mut next, &known, |_, query| {
-            assert!(query.contains("p8:") && !query.contains("p6:"), "{query}");
+        mark_talk(&mut next, &known, seen(), |_, query| {
+            assert!(query.contains("p6:") && !query.contains("p8:"), "{query}");
 
             None
         });
+    }
+
+    /// What was said while nothing was news counts as read.
+    #[test]
+    fn what_was_said_while_nothing_was_news_is_not_told_later() {
+        let mut next = [pull(7, SEEN)];
+        mark_talk(&mut next, &HashMap::new(), seen(), |_, _| None);
+        let mut later = [pull(7, LATER)];
+        mark_talk(&mut later, &by_key(&next), None, |_, _| panic!("no news"));
+
+        assert_eq!(later[0].talk.as_ref().unwrap().read_to, LATER);
+    }
+
+    #[test]
+    fn ones_own_are_asked_about_first_then_the_longest_waiting() {
+        let numbers = 1..=12_u64;
+        let known: Vec<HubItem> = numbers.clone().map(|number| pull(number, SEEN)).collect();
+        let mut first = known.clone();
+        mark_talk(&mut first, &HashMap::new(), seen(), |_, _| None);
+        let mut next: Vec<HubItem> = numbers
+            .map(|number| pull(number, &format!("2026-12-01T11:{number:02}:00Z")))
+            .collect();
+
+        super::mark_talk(
+            &mut next,
+            &by_key(&first),
+            seen(),
+            &HashSet::from([12]),
+            |_, query| {
+                assert!(query.contains("p12:") && query.contains("p9:"), "{query}");
+                assert!(!query.contains("p10:"), "{query}");
+
+                None
+            },
+        );
+    }
+
+    /// GitHub leaves out a part it failed on: that pull request is asked about again.
+    #[test]
+    fn a_reply_with_a_part_missing_is_not_taken_as_read() {
+        let mut first = [pull(7, SEEN)];
+        mark_talk(&mut first, &HashMap::new(), seen(), |_, _| None);
+        let mut next = [pull(7, LATER)];
+        mark_talk(&mut next, &by_key(&first), seen(), |_, _| {
+            let mut reply = replied(&json!({ "viewerDidAuthor": true }));
+            reply["data"]["repository"]["p7"]["reviews"] = Value::Null;
+
+            Some(reply)
+        });
+
+        assert_eq!(next[0].talk, first[0].talk);
+    }
+
+    /// Two windows read apart: neither tells again what it told, nor goes back.
+    #[test]
+    fn a_read_another_window_made_is_told_only_where_it_is_later() {
+        let read = |to: &str, at: &str| PullTalk {
+            read_to: to.to_owned(),
+            news: Some(TalkNews {
+                at: at.to_owned(),
+                says: format!("to {at}"),
+            }),
+        };
+        let held = read("3", "3");
+
+        assert_eq!(read("1", "1").or_later(Some(&held)), held);
+        assert_eq!(read("3", "2").news_since(Some(&held)), None);
+        assert!(read("4", "4").news_since(Some(&held)).is_some());
+        assert!(read("4", "4").news_since(None).is_some());
+    }
+
+    #[test]
+    fn the_words_told_are_the_ones_github_shows() {
+        let told = |body: &str| words_of(body).unwrap_or_default();
+
+        assert_eq!(
+            told("<!-- a\nnote -->\n## **Risk:** `a` leaks"),
+            "Risk: `a` leaks"
+        );
+        assert_eq!(told("```suggestion\nlet a = 1;\n```\nSo?"), "So?");
+        assert_eq!(told("```suggestion\nlet a = 1;\n```"), "");
+        assert_eq!(told("- Rename it"), "Rename it");
+        assert_eq!(told("#123 is the cause"), "#123 is the cause");
+        assert_eq!(told("-1 from me"), "-1 from me");
     }
 }

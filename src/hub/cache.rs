@@ -130,8 +130,9 @@ pub(super) struct Reread {
 }
 
 /// Carries forward per-item state written concurrently while a sync was in flight: CI failure
-/// excerpts and pull request briefs at the same head, last settled checks, whether it merges, and
-/// team-memory evaluations at the same revision. Indexed in O(N) once across `prev`.
+/// excerpts and pull request briefs at the same head, last settled checks, whether it merges, how
+/// far its comments were read, and team-memory evaluations at the same revision. Indexed in O(N)
+/// once across `prev`.
 pub(super) fn carry_sync_state(prev: &[HubItem], items: &mut [HubItem], use_memory: bool) {
     if prev.is_empty() || items.is_empty() {
         return;
@@ -164,6 +165,10 @@ pub(super) fn carry_sync_state(prev: &[HubItem], items: &mut [HubItem], use_memo
             if item.known_mergeable.is_none() {
                 item.known_mergeable.clone_from(&old.known_mergeable);
             }
+            item.talk = match item.talk.take() {
+                Some(talk) => Some(talk.or_later(old.talk.as_ref())),
+                None => old.talk.clone(),
+            };
         }
 
         if use_memory

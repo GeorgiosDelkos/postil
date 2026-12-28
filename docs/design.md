@@ -2748,8 +2748,10 @@ engineer turns on one by one.
   request is one entry: the first words of a single comment, else how many there are and from
   whom. It is sent at the level "Everything" only. Each full fetch asks GitHub, in one more query,
   about the pull requests that changed since their comments were last read, ten at most, the
-  longest waiting first; one not read is asked about at the next. What was said on a pull request
-  before Postil first saw it is no news, unless it was opened since the last fetch.
+  engineer's own first, then the longest waiting; one not read is asked about at the next. What
+  was said while the repository was not selected, or on a pull request before Postil first saw
+  it, is no news, unless it was opened since the last fetch. Nor is what was said on one that
+  closed before the next fetch: the feed says only that it closed.
 - **The sync** runs on a scheduler thread of its own, at the interval the settings give
   (`autopilot.syncIntervalSecs`, 30 to 3600 s, 600 by default), four repositories at a time in
   a window, counted across the scheduler's syncs, Sync all and the sync a newly added
