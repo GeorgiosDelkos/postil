@@ -49,7 +49,10 @@ export function recallView(reply, { nothing, openMemory, openSettings = null, no
 }
 
 function memoryCard(pointer, openMemory, now) {
-  const button = plainButton("note memory-card");
+  // A gotcha's card lights in a gotcha's colour (`.warning` in app.css), as its mark has it.
+  const button = plainButton(
+    pointer.noteType === "gotcha" ? "note memory-card warning" : "note memory-card",
+  );
   button.setAttribute("data-memory-id", pointer.id);
   const head = el("div", "note-where");
   const author = el("span", "note-place", shortAuthor(pointer.author));

@@ -13109,7 +13109,7 @@ test("removing a project on the welcome screen clears it and its issues from the
   // Open the welcome screen, hold a pre-DELETE `/api/hub` read in flight (as at app startup),
   // remove the second project, wait for `recentRemoved`'s fresh read to complete, then release
   // the stale read and hold `hub.show()`'s read so we inspect the exact post-race state.
-  await page.locator("#repo-name").click();
+  await page.evaluate(() => window.postil.menu("switch-project"));
   const slot = page.locator("#welcome .project-slot", { hasText: "removed-repo" });
   await slot.waitFor({ state: "visible" });
   holdNextHub = true;
@@ -13165,7 +13165,7 @@ test("a project removed on the welcome screen leaves the Hub at once, though it 
   await hub.getByText("Removed project issue").waitFor();
   await page.locator('[aria-label="Activity (1 new)"]').waitFor({ state: "attached" });
 
-  await page.locator("#repo-name").click();
+  await page.evaluate(() => window.postil.menu("switch-project"));
   const slot = page.locator("#welcome .project-slot", { hasText: "removed-repo" });
   await slot.hover();
   await slot.locator(".project-remove").click();

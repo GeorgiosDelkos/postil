@@ -1502,13 +1502,21 @@ body.tray-collapsed > #divider-tray {
   color: inherit;
 }
 
-/* Every memory is in memory's own ink, whatever its kind: the icon tells a gotcha from a
-   decision from the rest (memory-marks.js). */
+/* A memory is in memory's own ink, and its icon tells a decision from the rest
+   (memory-marks.js). A gotcha alone is in the colour of what needs the engineer, as it does
+   before the line is touched: its tick on the edge and its line's tint have no icon to say so. */
 .ln[data-memory-tone],
 .memory-tick,
 .memory-mark,
 .memory-icon {
   --tone: var(--hippius);
+}
+
+.ln[data-memory-tone="warning"],
+.memory-tick.warning,
+.memory-mark.warning,
+.memory-icon.warning {
+  --tone: var(--attention);
 }
 
 /* The open file was checked and has no memories, beside its count of lines. */
@@ -1880,6 +1888,11 @@ body.map-alone > .composer-host {
 .note.memory-card.memory-lit {
   --lit: var(--hippius);
   --lit-aura: var(--hippius);
+}
+
+.note.memory-card.memory-lit.warning {
+  --lit: var(--attention);
+  --lit-aura: var(--attention);
 }
 
 .note-item.note-lit > .note,

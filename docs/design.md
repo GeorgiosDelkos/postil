@@ -132,8 +132,9 @@ Rules for this app:
   steel and dashed). A quantity is never a new hue but more or less of one: of the priorities,
   P0 is filled red, P1 outlined orange, P3 dim, and a lane's size is one, two or three dots lit.
   One ink can take two shapes: a note's chip is filled for a change and the outline alone
-  for a question. Every team memory is in memory's blue, and its icon tells a gotcha from a
-  decision from the rest. Code has twelve colours: beside keyword, function, string, type,
+  for a question. A team memory is in memory's blue, and its icon tells a decision from the
+  rest; a gotcha alone is orange, the colour of what needs the engineer, since its tick on the
+  code's edge and its line's tint have no icon to say so (decided with the owner on 2026-12-28). Code has twelve colours: beside keyword, function, string, type,
   comment, constant and punctuation, a number, a macro, an attribute, a parameter (which
   leans) and a label or lifetime (`STYLES` in `src/highlight.rs`).
 - **Lit from above, on paper.** A pane, the dock, a sheet and a menu have a one-pixel
