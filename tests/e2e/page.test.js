@@ -9674,6 +9674,11 @@ test("a window too narrow for the map and the code shows one at a time", async (
   await peek.locator("b", { hasText: /^Parser$/ }).waitFor();
   assert.ok(await page.locator("#map").isVisible(), "a click keeps the map");
 
+  // Tab goes from the node into its card. (The app's Tab stops at buttons; in this WebKit
+  // Option-Tab does.)
+  await page.keyboard.press("Alt+Tab");
+  await page.waitForFunction(() => document.activeElement?.closest(".map-peek"));
+
   // The card goes along a connection, and a click beside it, or Escape, closes it.
   await peek.locator(".map-peek-link", { hasText: "Cache" }).click();
   await peek.locator("b", { hasText: /^Cache$/ }).waitFor();

@@ -281,7 +281,6 @@ export function diagramView({
 
   const peek = diagramPeek({
     view,
-    body,
     showCode,
     openNode,
     openDiagram,

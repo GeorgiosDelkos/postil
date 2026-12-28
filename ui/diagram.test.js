@@ -14,7 +14,6 @@ import {
   ZOOM_MIN,
   breadcrumb,
   curveOf,
-  cutAt,
   checkFlowQuestion,
   LABEL_HEIGHT,
   clampTransform,
@@ -1044,6 +1043,9 @@ test("wrapLines breaks on word boundaries and ellipsises overflow on the final l
     "Reads",
     "tokio::runtime::Handle::curr…",
   ]);
+  // Wide letters fill a line sooner.
+  assert.deepEqual(wrapLines("WWWW WWWW WWWW", 10, 2), ["WWWW", "WWWW…"]);
+  assert.deepEqual(wrapLines("設定を読む 保存する", 10, 2), ["設定を読む", "保存する"]);
   assert.deepEqual(wrapLines("Reads tokio::runtime::Handle::current now", 12, 3), [
     "Reads",
     "tokio::runt…",
@@ -1074,12 +1076,7 @@ function random(seed) {
   };
 }
 
-test("cutAt never splits a surrogate pair, so a label cut at an emoji draws no U+FFFD", () => {
-  assert.equal(cutAt("abcdef", 3), "abc");
-  assert.equal(cutAt("ab😀cd", 3), "ab", "the cut would fall inside the emoji");
-  assert.equal(cutAt("ab😀cd", 4), "ab😀");
-  assert.equal(cutAt("ab", 5), "ab");
-  assert.equal(cutAt("ab", 0), "");
+test("a line cut at an emoji draws no U+FFFD", () => {
   const [line] = wrapLines("😀😀😀😀😀😀", 4, 1);
   assert.ok(line.isWellFormed(), line);
   assert.ok(line.endsWith("…"), line);
