@@ -8,7 +8,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::files::{Stored, load_versioned_migrating, lock as lock_file, save_json_relaxed};
-use crate::hub::talk::PullTalk;
+use crate::hub::talk::{PullTalk, TalkNews};
 use crate::hub::{HubItem, Priority};
 use crate::lane::WorkKind;
 
@@ -428,31 +428,29 @@ fn diff_pr_transition(
     }
 
     // What the reviewer wrote is told with their decision.
-    let says = match verdict {
-        Some(verdict) => verdict.others.as_ref(),
-        None => said_since(prev.talk.as_ref(), next),
+    let news = match verdict {
+        Some(verdict) => verdict.others_since(prev.talk.as_ref()),
+        None => news_since(prev.talk.as_ref(), next),
     };
-    push_commented(says, next, now, seq, out);
+    push_commented(news, next, now, seq, out);
 }
 
-/// What the feed says of what others wrote on `item` since `before` was read, if they did.
-fn said_since<'a>(before: Option<&PullTalk>, item: &'a HubItem) -> Option<&'a String> {
-    let news = item.talk.as_ref()?.news_since(before)?;
-
-    Some(&news.says)
+/// What others wrote on `item` since `before` was read, if they did.
+fn news_since<'a>(before: Option<&PullTalk>, item: &'a HubItem) -> Option<&'a TalkNews> {
+    item.talk.as_ref()?.news_since(before)
 }
 
-/// Adds the event of the comments on `item` that `says` tells of, if any.
+/// Adds the event of the comments on `item` that `news` tells of, if any.
 fn push_commented(
-    says: Option<&String>,
+    news: Option<&TalkNews>,
     item: &HubItem,
     now: u64,
     seq: &mut u64,
     out: &mut Vec<HubEvent>,
 ) {
-    if let Some(says) = says {
+    if let Some(news) = news {
         let mut event = make_event(item, HubEventKind::PrCommented, now, seq);
-        event.summary.clone_from(says);
+        event.summary.clone_from(&news.says);
         out.push(event);
     }
 }
@@ -546,7 +544,7 @@ pub(crate) fn diff_items(
                 if matches!(settled(item), Some(("failing", _))) {
                     out.push(make_event(item, HubEventKind::PrCiFailed, now, seq));
                 }
-                push_commented(said_since(None, item), item, now, seq, &mut out);
+                push_commented(news_since(None, item), item, now, seq, &mut out);
             }
             Some(old) => match item.kind {
                 WorkKind::PullRequest => diff_pr_transition(old, item, now, seq, &mut out),
