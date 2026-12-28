@@ -451,14 +451,18 @@ export function hubView({
     const item = ui.drawnItem;
     if (!item || item.id !== ui.selectedId) return null;
 
+    const lostPull = Boolean(item.linkedPrItem && active && !active.linkedPrItem);
     // Kept already, whether or not its box still has the keyboard: how it ended may be read since.
-    if (active && active === ui.keptItem) {
-      ui.keptItem = withEnd(active);
+    // The issue itself goes on, with the pull request it lost.
+    if (item === ui.keptItem && (active === item || lostPull)) {
+      const { linkedPrItem } = item;
+      const grafted = lostPull && { ...active, linkedPrItem };
+      if (grafted) grafted.timeline = buildItemTimeline(grafted);
+      ui.keptItem = withEnd(grafted || item);
 
       return ui.keptItem;
     }
 
-    const lostPull = Boolean(item.linkedPrItem && active && !active.linkedPrItem);
     if (active && !lostPull && (isListed(active) || !isListed(item))) return null;
 
     const box = document.activeElement;

@@ -301,11 +301,17 @@ async function clickThenRedraw(page, button) {
 async function writeElsewhere(page, store, key, value) {
   await page.evaluate(
     async ([name, entry, now]) => {
-      const stores = await (await fetch("api/kept")).json();
-      const was = (stores[name] ?? []).find(([each]) => each === entry)?.[1] ?? null;
-      const body = JSON.stringify({ store: name, key: entry, was, now });
-      const { done } = await (await fetch("api/kept", { method: "POST", body })).json();
-      if (!done) throw new Error("the entry changed meanwhile");
+      // The page under test may be keeping what was just typed: then it is read again, as a
+      // window does.
+      let isKept = false;
+      for (let tries = 0; !isKept && tries < 20; tries += 1) {
+        const stores = await (await fetch("api/kept")).json();
+        const was = (stores[name] ?? []).find(([each]) => each === entry)?.[1] ?? null;
+        const body = JSON.stringify({ store: name, key: entry, was, now });
+        const reply = await fetch("api/kept", { method: "POST", body });
+        isKept = (await reply.json()).done;
+      }
+      if (!isKept) throw new Error("the entry changed each time");
 
       window.dispatchEvent(new Event("focus"));
     },
@@ -17789,13 +17795,18 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   await page.evaluate(() => window.postil.hubChanged());
   await kept55.getByText("This pull request is not listed any more").waitFor();
   await page.keyboard.type("said");
-  // How it ended may be read later.
+  // The box left, the words stay on the page, and how it ended may be read later.
+  await words.blur();
   events = [
     { ...merged, repoPath: repo.root, number: 55, title: "Talk", timestamp: Date.now() / 1000 },
   ];
   events[0].summary = "PR closed without merging";
   await page.evaluate(() => window.postil.hubChanged());
+  const issue12 = items.find((each) => each.number === 12);
+  items = items.map((each) => (each === issue12 ? { ...each, title: "Named anew" } : each));
+  await page.evaluate(() => window.postil.hubChanged());
   await kept55.getByText("This pull request was closed without merging").waitFor();
+  await hub.locator(".item-title", { hasText: "Named anew" }).waitFor();
   assert.equal(await words.inputValue(), "Half said");
   await words.fill("");
   items = open55;
