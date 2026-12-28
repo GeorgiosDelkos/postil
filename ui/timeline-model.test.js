@@ -901,6 +901,14 @@ test("a pull request GitHub holds is not said to be ready to merge", () => {
   );
   const cleared = stagesOf({ headOid: "b", reviewDecision: "APPROVED" }, found).review_ci;
   assert.equal(cleared.next, "merge", "someone approved the new commits");
+  assert.equal(cleared.reviewed, true);
+  // What a review not posted yet found keeps the question open, whoever approved.
+  const unposted = {
+    prReviewSubmitted: null,
+    findings: [{ id: "F1", file: "a.rs", line: 1, message: "Off by one" }],
+  };
+  const open = stagesOf({ headOid: "a", reviewDecision: "APPROVED" }, unposted).review_ci;
+  assert.deepEqual([open.review.state, open.reviewed], ["open", false]);
   assert.equal(stagesOf({ headOid: "b", settling: true }).review_ci.review.state, "done");
 
   const rebased = stagesOf({ headOid: "a", mergeMethod: "rebase" }).merge;
