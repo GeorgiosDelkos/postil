@@ -32,7 +32,7 @@ pub(crate) enum HubEventKind {
     PrUpdated,
     PrReadyForReview,
     /// Someone asks the engineer for their review ([`HubItem::review_asked`]), the first time or
-    /// again after they reviewed it. Of a draft it is told once it is ready.
+    /// again once a sync saw it answered. Of a draft it is told once it is ready.
     PrReviewAsked,
     PrCiFailed,
     PrCiRecovered,

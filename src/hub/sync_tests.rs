@@ -3739,6 +3739,12 @@ fn the_engineers_own_review_stands_until_github_is_read_after_it() {
         assert_eq!(reviewed.is_empty(), asked);
     }
 
+    // Not read for its requests: of a new one a request found next is news, of an old one not.
+    let mut items = [pull(None, "a"), pull(None, "a")];
+    items[1].number = 8;
+    cache::await_requests(&[pull(None, "a")], &events::ListCut::default(), &mut items);
+    assert_eq!(items.map(|item| item.review_asked), [None, Some(false)]);
+
     // Taken from another window's cache, the older word gives way to the newer.
     let asked = pull(Some((RequestChanges, 110)), "a");
     assert_eq!(kept(asked, approved(), 90), Some(RequestChanges));

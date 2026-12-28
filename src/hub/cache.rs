@@ -1,6 +1,6 @@
 //! Hub per-repo cache persistence, recall job collection, and sync state carry-over.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -223,6 +223,17 @@ pub(super) fn end_requests(reviewed: &mut Vec<(u64, u64)>, items: &mut [HubItem]
     for item in items.iter_mut().filter(|i| i.kind == WorkKind::PullRequest) {
         if reviewed.iter().any(|&(number, _)| number == item.number) {
             item.review_asked = item.review_asked.map(|_| false);
+        }
+    }
+}
+
+/// Has a pull request of `items` that is new since `prev`, a list cut at `cut`, read as not asked
+/// of the engineer while GitHub was not read for it: a request the next read finds is news.
+pub(super) fn await_requests(prev: &[HubItem], cut: &events::ListCut, items: &mut [HubItem]) {
+    let known: HashSet<(WorkKind, u64)> = prev.iter().map(|i| (i.kind, i.number)).collect();
+    for item in items.iter_mut().filter(|i| i.kind == WorkKind::PullRequest) {
+        if !known.contains(&(item.kind, item.number)) && !cut.may_hide(item) {
+            item.review_asked.get_or_insert(false);
         }
     }
 }

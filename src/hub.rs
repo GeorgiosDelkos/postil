@@ -3363,6 +3363,9 @@ impl HubManager {
                     let read_at = adopted.map_or(started, |(read_at, _)| read_at);
                     keep_own_reviews(&state.items, &mut items, read_at);
                     cache::end_requests(&mut state.reviewed_here, &mut items, read_at);
+                    if state.has_synced_once && selected && !state.unwatched {
+                        cache::await_requests(&state.items, &state.list_cut, &mut items);
+                    }
 
                     let ts = now_secs();
                     let prev_items = std::mem::replace(&mut state.items, items.clone());
