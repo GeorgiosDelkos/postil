@@ -828,11 +828,11 @@ export function changesView({
   }
 
   // Opens a diff that is not a run's (`diff`, the reply of `GET api/working-diff`) directly in
-  // Changes view.
-  function showRawDiff(title, diff) {
+  // Changes view. `side` is the one whose line numbers are the notes' (patch.js, `notesByLine`).
+  function showRawDiff(title, diff, side = "new") {
     if (holdDraft("showing other changes")) return;
 
-    open({ title, from: "", to: "", run: null, side: "new" });
+    open({ title, from: "", to: "", run: null, side });
     view.read = { ...readDiff(diff), sinceNow: false };
     draw();
     viewEl.scrollTop = 0;

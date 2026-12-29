@@ -8402,6 +8402,36 @@ test("in a file longer than the pane, ticks stand where their lines are in it an
   assert.ok((await scrolled()) <= 300);
 });
 
+test("a line asked for in the finder or the palette is scrolled to", async (t) => {
+  const text = Array.from({ length: 1000 }, (_, index) => `line ${index + 1}\n`).join("");
+  const { page } = await openProject(t, "plain", "new", { files: { "long.txt": text } });
+  const shows = (line) =>
+    until(
+      page,
+      (index) => {
+        const code = document.querySelector("#code").getBoundingClientRect();
+        const row = document.querySelector(`#code-rows .ln.mapped[data-line="${index}"]`);
+        const { top, bottom } = row?.getBoundingClientRect() ?? { top: -1, bottom: -1 };
+
+        return top >= code.top && bottom <= code.bottom;
+      },
+      line - 1,
+    );
+
+  // The focus the code is given after the jump must not stop it on its way (WebKit).
+  await page.evaluate(() => window.postil.menu("go-to-file"));
+  await page.keyboard.type("long.txt:700");
+  await page.keyboard.press("Enter");
+  await shows(700);
+
+  await page.keyboard.press("Meta+k");
+  await page.getByRole("combobox", { name: "Find or do anything" }).fill("long.txt:300");
+  await page.getByRole("option", { name: "long.txt:300" }).waitFor();
+  await page.keyboard.press("Enter");
+  await shows(300);
+  assert.equal(await page.evaluate(() => document.activeElement.id), "code");
+});
+
 test("a note has a tick on the code's right edge, and its card lights its line", async (t) => {
   const text = Array.from({ length: 1000 }, (_, index) => `line ${index + 1}\n`).join("");
   const { page, api } = await openProject(t, "plain", "new", { files: { "long.txt": text } });
@@ -16033,14 +16063,22 @@ test("the line over the code has a bead per commit, and one for what is not comm
   await open.waitFor();
   assert.equal(await beads.count(), before + 1);
 
+  // A note on the line as it is now is not on the line of its number in an older commit.
+  const note = { path: "a.txt", lines: { start: 1, end: 1 }, snippet: "three", body: "Why?" };
+  await api("api/notes", { method: "POST", body: JSON.stringify(note) });
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await page.locator("#notes .note-item").filter({ hasText: "Why?" }).waitFor();
+
   const changes = page.locator("#changes-view");
   await page.locator("#file-history .file-bead[title^='Say two']").click();
   await changes.getByText("two", { exact: true }).waitFor();
   assert.equal(await changes.getByText("three", { exact: true }).count(), 0);
+  assert.equal(await changes.getByText("Why?").count(), 0);
   await changes.press("Escape");
   await changes.waitFor({ state: "hidden" });
   await open.click();
   await changes.getByText("three", { exact: true }).waitFor();
+  await changes.getByText("Why?").waitFor();
 });
 
 test("the map alone fills the window, and what is behind it is not lost or acted on unseen", async (t) => {

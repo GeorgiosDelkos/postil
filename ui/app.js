@@ -583,9 +583,9 @@ function restoreHeader() {
 }
 
 // Opens a diff that is not a run's over the code: the reply of `url`, titled `title`, or
-// `nothing` as a notice when it has no change.
+// `nothing` as a notice when it has no change. `side` as `showRawDiff` takes it.
 let diffAsked = 0;
-async function openDiff(url, title, nothing) {
+async function openDiff(url, title, nothing, side = "new") {
   if (guardDraft("showing other changes")) return;
 
   const mine = ++diffAsked;
@@ -613,7 +613,7 @@ async function openDiff(url, title, nothing) {
 
     tray.closeSend();
     showCode();
-    changes.showRawDiff(title, diff);
+    changes.showRawDiff(title, diff, side);
   } catch (error) {
     if (!isLate()) showError(error?.message ?? error);
   }
@@ -635,6 +635,7 @@ const history = fileHistory({
       `api/file/commit?path=${encodeURIComponent(path)}&id=${id}`,
       subject,
       "This commit left the file's text as it was.",
+      null,
     ),
   onError: showError,
 });
@@ -1206,7 +1207,8 @@ const finder = palette({
         async atLine(line) {
           hideHub();
           welcome.hide();
-          if (await openAtLine(path, line)) codeEl.focus();
+          // A focus that scrolls would stop the code on its way to the line (file-list.js).
+          if (await openAtLine(path, line)) codeEl.focus({ preventScroll: true });
         },
       })),
     ];

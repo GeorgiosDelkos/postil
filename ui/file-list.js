@@ -369,9 +369,10 @@ export function fileList({
 
     const { path } = active.dataset;
     const { line } = readFilter();
-    // Focus moves to the code so the next `c` opens the composer instead of typing a letter.
+    // Focus moves to the code so the next `c` opens the composer instead of typing a letter. It
+    // scrolls nothing: in WebKit that would stop the code on its way to the line.
     Promise.resolve(line ? openFileAtLine(path, line) : openFile(path)).then(
-      (shown) => shown !== false && codeEl.focus(),
+      (shown) => shown !== false && codeEl.focus({ preventScroll: true }),
     );
   }
 
