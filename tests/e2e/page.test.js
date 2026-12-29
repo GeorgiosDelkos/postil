@@ -8453,6 +8453,35 @@ test("a line asked for in the finder or the palette is scrolled to", async (t) =
   await page.keyboard.press("Enter");
   await shows(300);
   assert.equal(await page.evaluate(() => document.activeElement.id), "code");
+
+  // Back goes to the line before, in the same file, and forward to the one asked for last.
+  const scrolled = () => page.locator("#code").evaluate((node) => node.scrollTop);
+  let at300 = await scrolled();
+  for (let before = null; before !== at300; at300 = await scrolled()) {
+    before = at300;
+    await page.waitForTimeout(200);
+  }
+
+  await page.keyboard.press("Meta+BracketLeft");
+  await until(page, (top) => document.querySelector("#code").scrollTop > top + 5000, at300);
+  await page.keyboard.press("Meta+BracketRight");
+  await until(page, (top) => Math.abs(document.querySelector("#code").scrollTop - top) < 2, at300);
+
+  // A hit clicked twice is one jump, though the second click comes while the code still glides.
+  await page.keyboard.press("Meta+Shift+f");
+  await page.keyboard.type("line 950");
+  const hit = page.locator("#files .search-hit").first();
+  await hit.waitFor();
+  await hit.evaluate(async (button, top) => {
+    const code = document.querySelector("#code");
+    button.click();
+    while (Math.abs(code.scrollTop - top) < 50) await new Promise(requestAnimationFrame);
+    button.click();
+  }, at300);
+  await shows(950);
+  await page.locator("#code").focus();
+  await page.keyboard.press("Meta+BracketLeft");
+  await until(page, (top) => Math.abs(document.querySelector("#code").scrollTop - top) < 2, at300);
 });
 
 test("a note has a tick on the code's right edge, and its card lights its line", async (t) => {

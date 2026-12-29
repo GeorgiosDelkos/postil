@@ -662,12 +662,31 @@ export function codeView({
 
   // Opens the file of the map's code reference `anchor` (diagram.js), with its lines a third
   // of the way down and tinted, or at the top for a whole file. A folder has no file: the
-  // caller shows it in the file list.
+  // caller shows it in the file list. Cmd-[ goes back from lines of the open file too, as from a
+  // definition in it (`goToLine`); another file's opening keeps the place left itself.
   async function showAnchor(anchor) {
     const seq = ++anchorSeq;
     const lines = anchor.target === "lines" ? anchor.lines : null;
+    // The line `held` is where the pane is, or is still gliding to: a hit clicked twice is one
+    // jump, and one left on the way is come back to, not whatever line was passing.
+    const isThere = !isRendered() && (held ?? landedLine()) === (lines?.start ?? 0) - 1;
+    const left = lines && !isThere && state.file?.path === anchor.path ? currentPlace() : null;
+    if (left && held !== null && landedLine() === null) {
+      left.line = held + 1;
+      left.scrollTop = thirdDown(held);
+    }
+
     if (!(await bringFile(anchor.path))) return false;
     if (seq !== anchorSeq) return false;
+    if (left) {
+      history.jump(left, {
+        path: anchor.path,
+        line: lines.start,
+        scrollTop: null,
+        selection: null,
+      });
+    }
+
     if (lines) showSource();
     mapped = lines && { path: anchor.path, start: lines.start - 1, end: lines.end - 1 };
     held = lines && lines.start - 1;
