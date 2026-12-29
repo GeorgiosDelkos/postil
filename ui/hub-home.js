@@ -323,7 +323,7 @@ export function hubHome({
       const said = lane ? nextLabel(lane, { manyRepos: manyRepos() }) : "Back to the Hub";
       if (lane?.group === "you") go.classList.add("is-hot", `tone-${lane.tone}`);
       go.append(el("span", "", said), uiIcon("arrowRight"));
-      go.title = lane?.title ?? "";
+      go.title = lane ? `${said}: ${lane.title}` : "";
       go.addEventListener("click", () => {
         showSelf();
         if (lane) openLane(lane);
