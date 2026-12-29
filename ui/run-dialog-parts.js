@@ -4,7 +4,7 @@
 import { el, plainButton } from "./dom.js";
 import { foldRun } from "./run-fold.js";
 import { isLive, stepKey } from "./run.js";
-import { isStep } from "./status.js";
+import { isListed, isStep } from "./status.js";
 
 // Whether thread `record` (`store.thread`) was applied or discarded: it takes no more runs,
 // so no follow-up and no review (src/run.rs, `Runner::follow_up`). Not while it is unknown.
@@ -17,15 +17,25 @@ export function readsOnly(root, record) {
   return Boolean(root.readOnly) || record?.mode === "read";
 }
 
-// The run's steps in order, each with its index among the run's items and its key: every
-// item but the agent's messages and, while the run is live, an open request, which shows
-// above the runs. Once the run is over a request left open is a step too, shown as closed.
-export function stepsOf(view) {
+// What the Steps tab lists of the run, in order (`isListed`), each with its index among the run's
+// items, its key, and its `number` among the run's steps, null for what is none: a thought, a
+// question, a notice. Once the run is over a request left open is listed too, shown as closed.
+export function listedOf(view) {
   const live = isLive(view);
+  let steps = 0;
+
   return foldRun(view.entries)
-    .items.map((item, index) => ({ item, index, key: stepKey(item, index) }))
-    .filter(({ item }) => isStep(item, live));
+    .items.map((item, index) => ({
+      item,
+      index,
+      key: stepKey(item, index),
+      number: isStep(item) ? (steps += 1) : null,
+    }))
+    .filter(({ item }) => isListed(item, live));
 }
+
+// How many of `listed` (`listedOf`) are steps.
+export const stepCount = (listed) => listed.filter(({ number }) => number !== null).length;
 
 export function section(label, ...content) {
   const part = el("section", "note-dialog-section");

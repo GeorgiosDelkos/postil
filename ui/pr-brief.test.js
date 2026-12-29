@@ -39,6 +39,12 @@ test("the brief's head says what is known, why it is not, and ends with a review
   assert.deepEqual(titles({ brief }), ["Needs a review", "Changes a workflow"]);
   assert.deepEqual(titles({ brief }, true), ["Reviewed", ""]);
   assert.deepEqual(titles({ aiEvalError: "no agent" }), ["Not evaluated", "no agent"]);
+  // An answer that could not be read says so, not where its text broke off.
+  const broken = "invalid evaluation JSON: expected `,` at line 3 column 9";
+  assert.deepEqual(titles({ aiEvalError: broken }), [
+    "Not evaluated",
+    "The agent's answer could not be read. Evaluate it again.",
+  ]);
   const trivial = { ...brief, needsReview: false, reason: "One word" };
   assert.deepEqual(titles({ brief: trivial }), ["Trivial, no review needed", "One word"]);
   assert.deepEqual(titles({ brief: trivial }, false, true), ["Trivial", "One word"]);

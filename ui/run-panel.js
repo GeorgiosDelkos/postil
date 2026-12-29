@@ -42,6 +42,7 @@ export function runPanel({
   changeMapState,
   showChangeMap,
   pipelines,
+  repo,
   activePermissionRunId = () => null,
 }) {
   // `tab` is built below: the store draws only after a fetch, never while it is built.
@@ -71,7 +72,7 @@ export function runPanel({
     pipelines,
     onError,
   });
-  const tab = runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelines });
+  const tab = runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelines, repo });
 
   // `a`, Shift-`a` and `r` answer the open permission request (`permissionKey`). Returns
   // whether the key was used.

@@ -419,6 +419,15 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
     toolsEl: tools,
     render,
     stop: () => syncClock(false),
+    // Focuses the first lane, or the last, for `key` Down or Up pressed with the focus nowhere:
+    // from there on they step through the lanes. Returns whether there is one.
+    enter(key) {
+      const lanes = lanesEl.querySelectorAll(".line-lane");
+      const lane = { ArrowDown: lanes[0], ArrowUp: lanes[lanes.length - 1] }[key];
+      lane?.focus();
+
+      return Boolean(lane);
+    },
     // Takes the lanes away, for the board to stand here.
     clear() {
       syncClock(false);

@@ -1034,6 +1034,61 @@ fn changed_with_submodules_tells_what_each_commit_changed() {
 }
 
 #[test]
+fn grep_searches_new_files_after_the_tracked_ones_and_no_ignored_one() {
+    let dir = TempDir::new("repo-grep-new");
+    let root = dir.path();
+    git(root, &["init", "--quiet"]).unwrap();
+    fs::create_dir(root.join("sub")).unwrap();
+    fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+    fs::write(root.join("tracked.log"), "needle\n").unwrap();
+    fs::write(root.join("z.txt"), "needle\n").unwrap();
+    git(root, &["add", "--force", "--all"]).unwrap();
+    // A name that would be a glob, one git would quote, and one in a folder of its own.
+    for name in ["a*.txt", "ab.txt", "é.txt", "sub/new.rs", "ignored.log"] {
+        fs::write(root.join(name), "a needle\n").unwrap();
+    }
+    let repo = Repo::open(root).unwrap();
+    let found = |glob| {
+        let matches = repo.grep("needle", true, false, glob).unwrap();
+        matches
+            .into_iter()
+            .map(|found| found.path)
+            .collect::<Vec<_>>()
+    };
+
+    // A tracked file is searched though an ignore rule matches it, and each file once.
+    assert_eq!(
+        found(None),
+        [
+            "tracked.log",
+            "z.txt",
+            "a*.txt",
+            "ab.txt",
+            "sub/new.rs",
+            "é.txt"
+        ]
+    );
+    assert_eq!(found(Some("*.rs")), ["sub/new.rs"]);
+    assert_eq!(found(Some("sub")), ["sub/new.rs"]);
+    assert_eq!(found(Some("*.log")), ["tracked.log"]);
+
+    // A setting git refuses `--untracked` beside.
+    git(root, &["config", "submodule.recurse", "true"]).unwrap();
+    assert_eq!(found(Some("*.rs")), ["sub/new.rs"]);
+
+    // More new files than one git is given, and never more matches than are shown.
+    for number in 0..MAX_GREP_PATHS {
+        fs::write(root.join(format!("many-{number}.txt")), "other\n").unwrap();
+    }
+    fs::write(root.join("zz.txt"), "the last needle\n").unwrap();
+    assert_eq!(found(None).len(), 7);
+    assert_eq!(
+        repo.grep("other", true, false, None).unwrap().len(),
+        MAX_SEARCH_MATCHES
+    );
+}
+
+#[test]
 fn grep_keeps_paths_whole_caps_its_matches_and_refuses_a_bad_expression() {
     let dir = TempDir::new("repo-grep");
     let root = dir.path();
@@ -1120,6 +1175,21 @@ fn a_search_that_could_not_read_a_file_and_found_nothing_says_so() {
     let found = found.unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].path, "a.txt");
+
+    // Nor does a new file that cannot be read hide a match in a tracked one, or the reverse.
+    let secret = root.join("secret.txt");
+    fs::write(&secret, "hay\n").unwrap();
+    fs::write(root.join("new.txt"), "straw\n").unwrap();
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let [in_tracked, in_new, missing] =
+        ["hay", "straw", "absent"].map(|query| repo.grep(query, true, false, None));
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o644)).unwrap();
+
+    assert_eq!(in_tracked.unwrap()[0].path, "a.txt");
+    assert_eq!(in_new.unwrap()[0].path, "new.txt");
+    assert!(matches!(missing.unwrap_err(), Error::Git { .. }));
 }
 
 /// More of git's warnings than the message keeps (64 KiB) are still read to the end: a

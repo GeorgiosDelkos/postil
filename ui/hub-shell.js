@@ -125,6 +125,7 @@ export function hubShell(
     staleBanner,
     home,
     showView,
+    enterLine: line.enter,
     stopViews: () => Object.values(views).forEach((view) => view.stop()),
     homeDock,
     syncBtn,

@@ -197,10 +197,10 @@ function detailsPairs(lines) {
   return { pairs, free };
 }
 
-// Finds the line that closes a `<details>` of `lines`, to which lines are added while they are
-// read: `closing(index)` is that of the one `lines[index]` opens, or undefined, and
-// `added(index)` says that a line was put in there. The pairs are found once for all of them,
-// and only when one opens.
+// Finds the line that closes a `<details>` of `lines`, whose lines are cut short while they are
+// read: `closing(index)` is that of the one `lines[index]` opens, or undefined, and `cut(index)`
+// says that only the end of that line is left. The pairs are found once for all of them, and only
+// when one opens.
 export function detailsCloser(lines) {
   let pairs = null;
 
@@ -208,35 +208,28 @@ export function detailsCloser(lines) {
   let free = [];
   let freeAt = 0;
 
-  // The lines added since the pairs were found: every line still to come has moved down by that
-  // many. And the last of them.
-  let moved = 0;
-  let addedLine = -1;
+  // The last line cut since the pairs were found.
+  let cutLine = -1;
 
   return {
-    added(index) {
-      moved += 1;
-      addedLine = index;
+    cut(index) {
+      cutLine = index;
     },
     closing(index) {
       if (!pairs) {
         ({ pairs, free } = detailsPairs(lines));
-        moved = 0;
-        addedLine = -1;
+        cutLine = -1;
       }
 
-      const from = index - moved;
-      let found = pairs.get(from);
-      if (index === addedLine) {
-        // An added line was no line when the pairs were found. Opened after the line it
-        // came from (`from`, as the pairs count), it is closed by the first closing line
-        // after that which no other took, as the others opened after it nest inside it.
-        while (free[freeAt] <= from) freeAt += 1;
-        found = free[freeAt];
-        if (found !== undefined) freeAt += 1;
-      }
+      if (index !== cutLine) return pairs.get(index);
 
-      return found === undefined ? undefined : found + moved;
+      // What is left of the line was none when the pairs were found. It is closed by the first
+      // closing line after it which no other took, as the others opened after it nest inside it.
+      while (free[freeAt] <= index) freeAt += 1;
+      const found = free[freeAt];
+      if (found !== undefined) freeAt += 1;
+
+      return found;
     },
   };
 }

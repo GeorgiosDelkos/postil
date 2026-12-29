@@ -589,6 +589,8 @@ export function hubView({
     },
     isShown: () => ui.shown,
     leavesSpace,
+    // Goes to the timeline's lanes by `key`, an arrow; not while an item is open.
+    enterLine: (key) => !ui.selectedId && Boolean(ui.dom?.enterLine(key)),
     onLiveWorkChange() {
       if (ui.pendingSelectPlan || ui.pendingSelectWork) {
         selection.flushPendingSelections();

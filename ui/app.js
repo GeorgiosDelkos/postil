@@ -275,6 +275,7 @@ const runs = runPanel({
   tabEl: $("tab-run"),
   dotEl: $("run-dot"),
   detailEl: $("run-detail"),
+  repo: () => state.repo?.root ?? null,
   onChange: followRun,
   // An older run was read: the notes sent in it show its status, and the map reads an
   // analysis run that ended before the list of runs saw it live.

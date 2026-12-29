@@ -316,8 +316,9 @@ export function codeView({
     if (reply.ok) {
       state.file = reply.body;
       lastFileRaw = reply.raw ?? null;
-      codeEmptyEl.hidden = true;
-      codeEmptyEl.classList.remove("has-problem");
+      codeEmptyEl.hidden = lines > 0;
+      codeEmptyEl.classList.toggle("has-problem", lines === 0);
+      if (lines === 0) codeEmptyEl.querySelector(".problem").textContent = `${path} is empty.`;
 
       // The gutter fits the file's largest line number, and at least three digits so short
       // files keep one width.
@@ -332,7 +333,7 @@ export function codeView({
       codeEmptyEl.classList.add("has-problem");
       codeEmptyEl.querySelector(".problem").textContent = whyNotShown(path, reply, {
         root: state.repo?.root,
-        deleted: state.repo?.fileStatus?.[path] === "D",
+        gitStatus: state.repo?.fileStatus?.[path],
       });
     }
 

@@ -8,7 +8,7 @@ import { foldRun } from "./run-fold.js";
 import { CHECK_WORDS, evidence } from "./run-checks.js";
 import { isLive, onFile, stepKey, toolRow } from "./run.js";
 import { reportOf } from "./run-reply.js";
-import { detailNav, notice, openingCard, section } from "./run-dialog-parts.js";
+import { detailNav, notice, openingCard, section, stepCount } from "./run-dialog-parts.js";
 
 const capital = (word) => word.charAt(0).toUpperCase() + word.slice(1);
 
@@ -67,18 +67,20 @@ export function stepViews({
     );
   }
 
-  // The cards of `steps`, some of `stepsOf(view)`, each opening its step. `labelled`: the
+  // The cards of `listed` (`listedOf(view)`), each opening what it stands for. `labelled`: the
   // section names its turn, as one of several.
-  function stepsSection(view, steps, labelled = false) {
+  function stepsSection(view, listed, labelled = false) {
     const cards = el("div", "run-cards");
-    for (const step of steps) {
+    for (const step of listed) {
       const open = () => openDetail({ kind: "step", id: view.id, key: step.key });
       cards.append(stepCard(view, step, open));
     }
-    return section(`Steps${labelled ? ` · ${view.id}` : ""} · ${steps.length}`, cards);
+    const label = ["Steps", labelled && view.id, stepCount(listed)].filter(Boolean).join(" · ");
+
+    return section(label, cards);
   }
 
-  // A step's card: what it did and how it went, in one line. `step` is one of `stepsOf(view)`.
+  // A step's card: what it did and how it went, in one line. `step` is one of `listedOf(view)`.
   function stepCard(view, { item, index }, open) {
     const card = (...parts) => openingCard("run-card step", parts, open);
     switch (item.type) {
@@ -136,8 +138,9 @@ export function stepViews({
     }
   }
 
-  // The line over step `index` of the `count` of run `view`, with the ways to the ones beside it.
-  function stepNav(view, index, count) {
+  // The line over one of what run `view` lists, with the ways to those beside it: which of its
+  // `count` steps it is, `number` null for a thought or a question, which is none.
+  function stepNav(view, { number, count, isFirst, isLast }) {
     const beside = (mark, label, by, off) => {
       const button = plainButton("button", mark);
       button.setAttribute("aria-label", label);
@@ -149,24 +152,25 @@ export function stepViews({
     const nav = detailNav(
       view.id,
       () => openDetail({ kind: "run", id: view.id }),
-      `Step ${index + 1} of ${count} · ← → to move`,
-      beside("‹", "The step before", -1, index === 0),
-      beside("›", "The step after", 1, index === count - 1),
+      [number && `Step ${number} of ${count}`, "← → to move"].filter(Boolean).join(" · "),
+      beside("‹", "The step before", -1, isFirst),
+      beside("›", "The step after", 1, isLast),
     );
     nav.firstChild.setAttribute("aria-label", `Back to ${view.id}`);
 
     return nav;
   }
 
-  function stepDetail(view, item, index, count, itemIndex) {
+  // `item` of run `view`, the one at `index` among its items; `place` is as `stepNav` takes it.
+  function stepDetail(view, item, place, index) {
     const body = el("div", "note-dialog-body");
-    body.append(stepNav(view, index, count));
+    body.append(stepNav(view, place));
 
     if (item.type === "thought") {
       const text = markdownView(item.text, "md-soft");
       stream(
         markdownStream(text, item.text, () => {
-          const now = foldRun((store.byId(view.id) ?? view).entries).items[itemIndex];
+          const now = foldRun((store.byId(view.id) ?? view).entries).items[index];
           return now?.type === "thought" ? now.text : null;
         }),
       );
@@ -200,7 +204,7 @@ export function stepViews({
       return [detailHeader(null, "Question", `${view.id} · ${questionState(item)}`), body];
     }
 
-    // A failure or a notice is a step too (`stepsOf`), which ← and → reach from the step
+    // A failure or a notice is listed too (`listedOf`), which ← and → reach from the step
     // beside it though its card opens nothing: it is no tool call, and has only its text.
     if (item.type !== "tool") {
       const failed = item.type === "error";

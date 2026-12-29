@@ -119,12 +119,16 @@ test("natural sort handles leading zeros, unequal digit runs, and >53-bit number
 });
 
 test("a file that cannot be shown is named by its place in the repository", () => {
-  const where = { root: "/home/me/repo", deleted: false };
+  const where = { root: "/home/me/repo" };
   const gone = { status: 404, body: "cannot read /home/me/repo/a/b.sh as text: No such file" };
   assert.equal(whyNotShown("a/b.sh", gone, where), "a/b.sh is not there any more.");
   assert.equal(
-    whyNotShown("a/b.sh", gone, { ...where, deleted: true }),
+    whyNotShown("a/b.sh", gone, { ...where, gitStatus: "D" }),
     "a/b.sh is deleted, and that is not committed yet.",
+  );
+  assert.equal(
+    whyNotShown("a/b.sh", gone, { ...where, gitStatus: "U" }),
+    "a/b.sh is deleted, and its conflict is not resolved yet.",
   );
   const binary = {
     status: 422,

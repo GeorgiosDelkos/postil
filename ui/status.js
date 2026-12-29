@@ -355,10 +355,14 @@ export function turnLabel(turn) {
   return turn.prompt ? `Prompt · ${turn.id}` : null;
 }
 
-// Whether `item`, one of a run's `foldRun` items, is a step its dialog's Steps tab lists: all
-// but the agent's messages and, while the run goes on (`live`), a permission or a question not
-// answered yet, which shows above the tabs.
-export function isStep(item, live) {
+// Whether `item`, one of a run's `foldRun` items, is a step: a call of a tool. Every count of a
+// run's steps is of these, in the Hub, the Runs view and the run's dialog alike.
+export const isStep = (item) => item.type === "tool";
+
+// Whether `item` is listed in the Steps tab of its run's dialog, where what the agent thought and
+// what it asked stand between the steps: all but the agent's messages and, while the run goes on
+// (`live`), a permission or a question not answered yet, which shows above the tabs.
+export function isListed(item, live) {
   if (item.type === "message") return false;
   const asking = item.type === "permission" || item.type === "question";
   return !(live && asking && item.answer === undefined);
@@ -369,9 +373,8 @@ export function isStep(item, live) {
 // run stands, how far it got, and what came of it, so nobody scrolls past every step to learn
 // it. `run` is the turn shown (the thread's latest), `review` its thread's review
 // (`reviewOf`) or null. `thread`, the thread's turns with `run` last, is the dialog's: its steps
-// are counted over them all, as its Steps tab counts them (`isStep`), and say how many turns
-// they are in when more than one (issue #263). Without it, the Runs view's, they are `run`'s
-// tools, as its steps card counts them (cockpit-parts.js, `stepsCard`). Returns
+// (`isStep`) are counted over them all, as its Steps tab counts them, and say how many turns they
+// are in when more than one (issue #263). Without it, the Runs view's, they are `run`'s. Returns
 // `{ tone, text, progress, facts }`: `tone` and `text` as `statusLine` gives them; `progress`
 // the bar's fill from 0 to 1, or null while a live run has no plan to measure by; `facts`
 // each a `{ label, tone }`, for its plan, its steps, its checks and its review, each only when
@@ -396,13 +399,9 @@ export function runSummary(run, review = null, thread = null) {
   let failed = 0;
   for (const turn of thread ?? [run]) {
     const going = isLive(turn);
-    const steps = (turn === run ? items : foldRun(turn.entries).items).filter((item) =>
-      thread ? isStep(item, going) : item.type === "tool",
-    );
+    const steps = (turn === run ? items : foldRun(turn.entries).items).filter(isStep);
     count += steps.length;
-    failed += steps.filter(
-      (step) => step.type === "tool" && toolRow(step, going).state === "failed",
-    ).length;
+    failed += steps.filter((step) => toolRow(step, going).state === "failed").length;
   }
 
   if (count) {

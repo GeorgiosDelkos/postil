@@ -921,18 +921,16 @@ test("a thread's summary counts the steps of every turn, as Steps does, and says
     { label: "3 steps in 2 turns", tone: "idle" },
   ]);
 
-  // A request still open shows above the tabs, not as a step; one answered is a step.
+  // A request still open shows above the tabs, and one answered in Steps: neither is a
+  // step, nor is a thought or a failure, in the dialog or in the Runs view.
   const asked = { kind: "permission", request: 1, title: "Edit a.rs", options: [] };
   const waiting = run("R3", "waiting", [asked]);
   assert.deepEqual(runSummary(waiting, null, [waiting]).facts, []);
   const answered = run("R3", "running", [asked, { kind: "answer", request: 1, option: "once" }]);
-  assert.deepEqual(runSummary(answered, null, [answered]).facts, [
-    { label: "1 step", tone: "idle" },
-  ]);
-  // The Runs view counts a run's tools, as its steps card does: not a request, nor a failure.
+  assert.deepEqual(runSummary(answered, null, [answered]).facts, []);
   assert.deepEqual(runSummary(answered).facts, []);
   const broke = run("R4", "failed", [{ kind: "failed", error: "It broke." }]);
-  assert.deepEqual(runSummary(broke, null, [broke]).facts, [{ label: "1 step", tone: "idle" }]);
+  assert.deepEqual(runSummary(broke, null, [broke]).facts, []);
   assert.deepEqual(runSummary(broke).facts, []);
   assert.deepEqual(runSummary(second).facts, [{ label: "1 step", tone: "idle" }], "tools alone");
 });

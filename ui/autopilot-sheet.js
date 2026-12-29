@@ -18,6 +18,7 @@ import {
   autopilotRule,
   autopilotState,
   autopilotTurnOnSays,
+  rulesOn,
 } from "./autopilot-says.js";
 import { pill } from "./cockpit-parts.js";
 import { el, plainButton } from "./dom.js";
@@ -116,14 +117,20 @@ function notes(ap, rules) {
     .map(([className, says]) => el("p", `hub-ap-note ${className}`.trim(), says));
 }
 
-// The switches of the state `ap` is in, none before it is read.
-function switches({ ap, busy, change }) {
-  if (!ap) return [];
+// The sheet's buttons in the state `ap` is in, the one to press next last: only Rules before it
+// is read, and Rules after Turn on while no rule is on, as turned on it would do nothing.
+function buttons({ ap, rules, busy, change, openRules }) {
+  const isRuleless = Boolean(ap && !ap.enabled && rules && rulesOn(rules).length === 0);
+  const look = isRuleless ? { main: true, tone: "auto" } : {};
+  const toRules = pill("Rules", openRules, { ...look, key: "ap-rules", icon: "sliders" });
+  if (!ap) return [toRules];
 
   if (!ap.enabled) {
-    const on = { main: true, tone: "auto", key: "ap-on", disabled: busy };
+    const lead = isRuleless ? {} : { main: true, tone: "auto" };
+    const on = { ...lead, key: "ap-on", disabled: busy };
+    const turnOn = pill("Turn on", () => change({ enabled: true, paused: false }), on);
 
-    return [pill("Turn on", () => change({ enabled: true, paused: false }), on)];
+    return isRuleless ? [turnOn, toRules] : [toRules, turnOn];
   }
 
   const off = pill("Turn off", () => change({ enabled: false, paused: false }), {
@@ -133,6 +140,7 @@ function switches({ ap, busy, change }) {
   off.title = AUTOPILOT_OFF_SAYS;
 
   return [
+    toRules,
     off,
     pill(ap.paused ? "Resume" : "Pause", () => change({ paused: !ap.paused }), {
       main: true,
@@ -167,8 +175,5 @@ export function fillAutopilot(sheet, { ap, rules, busy, change, openRules, openI
   }
 
   sheet.body.replaceChildren(...rows);
-  sheet.foot.replaceChildren(
-    pill("Rules", openRules, { key: "ap-rules", icon: "sliders" }),
-    ...switches({ ap, busy, change }),
-  );
+  sheet.foot.replaceChildren(...buttons({ ap, rules, busy, change, openRules }));
 }

@@ -256,6 +256,142 @@ fn is_too_deep_python(text: &str) -> bool {
 /// tells the number from it, as the other languages' queries do.
 const RUST_NUMBERS: &str = "\n[(integer_literal) (float_literal)] @number\n";
 
+/// The Rust names that are bound, and where they are used: the grammar crate has no such query, and
+/// without one only a parameter's declaration has its colour, not its uses as in JavaScript.
+///
+/// A name bound anew hides the parameter of that name. Where a pattern takes a value apart into the
+/// name it had (`if let Some(near) = near`), the value itself is plain: a query cannot tell it from
+/// what comes after. Nor is it told from the name in the `else` of such an `if`.
+///
+/// A path's name (`near::f`), a macro's, a label's and a lifetime's are never a parameter's: each
+/// is a scope of its own that sees none around it.
+const RUST_LOCALS: &str = "
+[
+  (function_item) (function_signature_item) (closure_expression) (block) (match_arm)
+  (for_expression) (if_expression) (while_expression) (function_type)
+] @local.scope
+
+(parameter pattern: (identifier) @local.definition)
+(closure_parameters (identifier) @local.definition)
+(let_declaration
+  pattern: (identifier) @local.definition value: (_) @local.definition-value)
+(let_declaration pattern: (identifier) @local.definition !value)
+(for_expression pattern: (identifier) @local.definition)
+(match_pattern . (identifier) @local.definition)
+(field_pattern name: (shorthand_field_identifier) @local.definition)
+(field_pattern pattern: (identifier) @local.definition)
+[
+  (captured_pattern . (identifier) @local.definition)
+  (mut_pattern (identifier) @local.definition)
+  (or_pattern (identifier) @local.definition)
+  (ref_pattern (identifier) @local.definition)
+  (reference_pattern (identifier) @local.definition)
+  (slice_pattern (identifier) @local.definition)
+  (tuple_pattern (identifier) @local.definition)
+  (tuple_struct_pattern type: (_) (identifier) @local.definition)
+]
+
+([
+  (scoped_identifier) (scoped_type_identifier) (lifetime) (label)
+] @local.scope (#set! local.scope-inherits false))
+((macro_invocation macro: (identifier) @local.scope)
+  (#set! local.scope-inherits false))
+(identifier) @local.reference
+";
+
+/// Every Rust name, first, so that the crate's own patterns win: a use of a parameter is coloured
+/// only where some pattern captures the name.
+const RUST_NAMES: &str = "(identifier) @variable\n";
+
+/// The Rust parameters the crate's query leaves out: a closure's, and those taken apart, one level
+/// deep.
+const RUST_PARAMETERS: &str = "
+(closure_parameters (identifier) @variable.parameter)
+(closure_parameters [
+  (reference_pattern (identifier) @variable.parameter)
+  (tuple_pattern (identifier) @variable.parameter)
+  (tuple_struct_pattern type: (_) (identifier) @variable.parameter)
+  (struct_pattern
+    (field_pattern name: (shorthand_field_identifier) @variable.parameter))
+])
+(parameter pattern: [
+  (reference_pattern (identifier) @variable.parameter)
+  (tuple_pattern (identifier) @variable.parameter)
+  (tuple_struct_pattern type: (_) (identifier) @variable.parameter)
+  (struct_pattern
+    (field_pattern name: (shorthand_field_identifier) @variable.parameter))
+])
+";
+
+/// The parameters of a JavaScript function, those it takes apart one level deep too. The grammar
+/// crate has a query for them, `highlights-params.scm`, but does not export it.
+const JS_PARAMETERS: &str = "
+(arrow_function parameter: (identifier) @variable.parameter)
+(formal_parameters [
+  (identifier) @variable.parameter
+  (assignment_pattern left: (identifier) @variable.parameter)
+  (rest_pattern (identifier) @variable.parameter)
+  (array_pattern (identifier) @variable.parameter)
+  (object_pattern [
+    (shorthand_property_identifier_pattern) @variable.parameter
+    (object_assignment_pattern
+      left: (shorthand_property_identifier_pattern) @variable.parameter)
+    (pair_pattern value: (identifier) @variable.parameter)
+    (rest_pattern (identifier) @variable.parameter)
+  ])
+])
+";
+
+/// As [`JS_PARAMETERS`], for the forms the TypeScript query leaves out: its grammar has each
+/// parameter in a node with its type.
+const TS_PARAMETERS: &str = "
+(arrow_function parameter: (identifier) @variable.parameter)
+(required_parameter pattern: [
+  (rest_pattern (identifier) @variable.parameter)
+  (array_pattern (identifier) @variable.parameter)
+  (object_pattern [
+    (shorthand_property_identifier_pattern) @variable.parameter
+    (object_assignment_pattern
+      left: (shorthand_property_identifier_pattern) @variable.parameter)
+    (pair_pattern value: (identifier) @variable.parameter)
+    (rest_pattern (identifier) @variable.parameter)
+  ])
+])
+";
+
+/// A name alone in braces (`f({ a })`), first, as [`RUST_NAMES`]: the JavaScript query captures
+/// only the constants among them.
+const JS_NAMES: &str = "(shorthand_property_identifier) @variable\n";
+
+/// What the JavaScript locals query leaves out: a name alone in braces, bound (`{ a } = b`) and
+/// used (`f({ a })`), the rest of the arguments, an arrow function's bare parameter, and the
+/// generators.
+const JS_LOCALS: &str = "
+[(generator_function) (generator_function_declaration)] @local.scope
+(arrow_function parameter: (identifier) @local.definition)
+(rest_pattern (identifier) @local.definition)
+(shorthand_property_identifier_pattern) @local.definition
+(shorthand_property_identifier) @local.reference
+";
+
+/// A JSX tag in lower case is an element's (`<label>`), never a parameter's of that name.
+const JSX_LOCALS: &str = "
+([
+  (jsx_opening_element name: (identifier) @local.scope)
+  (jsx_closing_element name: (identifier) @local.scope)
+  (jsx_self_closing_element name: (identifier) @local.scope)
+] (#match? @local.scope \"^[a-z]\") (#set! local.scope-inherits false))
+";
+
+/// The TypeScript nodes that have parameters and no body: without a scope of their own these would
+/// be parameters of what is around them.
+const TS_LOCALS: &str = "
+[
+  (function_type) (constructor_type) (function_signature) (method_signature)
+  (abstract_method_signature) (call_signature) (construct_signature)
+] @local.scope
+";
+
 const GRAMMARS: &[Grammar] = &[
     Grammar {
         extensions: &["rs"],
@@ -263,8 +399,13 @@ const GRAMMARS: &[Grammar] = &[
         build: highlights!(
             tree_sitter_rust::LANGUAGE,
             "rust",
-            [tree_sitter_rust::HIGHLIGHTS_QUERY, RUST_NUMBERS],
-            []
+            [
+                RUST_NAMES,
+                tree_sitter_rust::HIGHLIGHTS_QUERY,
+                RUST_NUMBERS,
+                RUST_PARAMETERS
+            ],
+            [RUST_LOCALS]
         ),
         tags: Some(tags!(
             tree_sitter_rust::LANGUAGE,
@@ -278,10 +419,12 @@ const GRAMMARS: &[Grammar] = &[
             tree_sitter_javascript::LANGUAGE,
             "javascript",
             [
+                JS_NAMES,
                 tree_sitter_javascript::HIGHLIGHT_QUERY,
-                tree_sitter_javascript::JSX_HIGHLIGHT_QUERY
+                tree_sitter_javascript::JSX_HIGHLIGHT_QUERY,
+                JS_PARAMETERS
             ],
-            [tree_sitter_javascript::LOCALS_QUERY]
+            [JSX_LOCALS, tree_sitter_javascript::LOCALS_QUERY, JS_LOCALS]
         ),
         tags: Some(tags!(
             tree_sitter_javascript::LANGUAGE,
@@ -295,12 +438,16 @@ const GRAMMARS: &[Grammar] = &[
             tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
             "typescript",
             [
+                JS_NAMES,
                 tree_sitter_javascript::HIGHLIGHT_QUERY,
-                tree_sitter_typescript::HIGHLIGHTS_QUERY
+                tree_sitter_typescript::HIGHLIGHTS_QUERY,
+                TS_PARAMETERS
             ],
             [
                 tree_sitter_javascript::LOCALS_QUERY,
-                tree_sitter_typescript::LOCALS_QUERY
+                JS_LOCALS,
+                tree_sitter_typescript::LOCALS_QUERY,
+                TS_LOCALS
             ]
         ),
         tags: Some(tags!(
@@ -318,13 +465,18 @@ const GRAMMARS: &[Grammar] = &[
             tree_sitter_typescript::LANGUAGE_TSX,
             "tsx",
             [
+                JS_NAMES,
                 tree_sitter_javascript::HIGHLIGHT_QUERY,
                 tree_sitter_javascript::JSX_HIGHLIGHT_QUERY,
-                tree_sitter_typescript::HIGHLIGHTS_QUERY
+                tree_sitter_typescript::HIGHLIGHTS_QUERY,
+                TS_PARAMETERS
             ],
             [
+                JSX_LOCALS,
                 tree_sitter_javascript::LOCALS_QUERY,
-                tree_sitter_typescript::LOCALS_QUERY
+                JS_LOCALS,
+                tree_sitter_typescript::LOCALS_QUERY,
+                TS_LOCALS
             ]
         ),
         tags: Some(tags!(
@@ -970,6 +1122,95 @@ mod tests {
         assert!(numbers[0].contains(&("nu", "1.5")), "{:?}", &numbers[0]);
         assert!(numbers[0].contains(&("nu", "2")), "{:?}", &numbers[0]);
         assert!(numbers[1].contains(&("o", "true")), "{:?}", &numbers[1]);
+    }
+
+    /// The parameters `text`, the file `path`, has coloured, in order, those of a line together.
+    fn parameters(path: &str, text: &str) -> Vec<String> {
+        let highlighter = Highlighter::new();
+        let lines = highlighter.lines(path, text).unwrap();
+        let of = |line: &[Token<'_>]| {
+            let named = line.iter().filter(|(class, _)| *class == "pa");
+            named.map(|(_, text)| *text).collect::<Vec<_>>().join(" ")
+        };
+
+        lines.iter().map(of).collect()
+    }
+
+    #[test]
+    fn a_parameter_has_its_colour_where_it_is_used_too_in_each_language() {
+        let rust = "\
+fn f(near: &str, cb: fn(u8), config: C) -> S {
+    cb(near.len());
+    println!(\"{}\", near);
+    let far = |near, by| near + by;
+    config::load(far.near);
+    let cb = cb;
+    cb(1);
+    if let Some(near) = other { use_it(near) }
+    S { config, near: near }
+}
+fn g() { near; }
+fn h((a, b): P, &c: &u8, S { d }: S) { a + b + c + d; a::x(); }
+";
+        assert_eq!(
+            parameters("a.rs", rust),
+            [
+                "near cb config",
+                "cb near",
+                "near",
+                "near by near by",
+                "",
+                "cb",
+                "",
+                "",
+                "config near",
+                "",
+                "",
+                "a b c d a b c d"
+            ]
+        );
+
+        // A name that is no parameter, though one is called the same.
+        let others = "\
+type F = fn(path: u8);
+fn f() { path(1); }
+fn g<'a>(a: &'a str, format: u8, ended: &ended::Ends) { format!(\"{}\", format); }
+";
+        assert_eq!(
+            parameters("a.rs", others),
+            ["path", "", "a format ended format"]
+        );
+        let tags = "function f({ label }) { return <label>{label}</label>; }\n";
+        for path in ["a.jsx", "a.tsx"] {
+            assert_eq!(parameters(path, tags), ["label label"], "{path}");
+        }
+
+        let js = "\
+function f(near, cb = 1, ...rest) { cb(near, rest); }
+const g = near => near + far;
+const h = ({ a, b: c, d = 1 }, [e]) => ({ a, b: c, k: d + e });
+function* i(near) { yield near; }
+near;
+function j(near) { { const near = 1; k(near); } return near.near; }
+";
+        let every = [
+            "near cb rest cb near rest",
+            "near near",
+            "a c d e a c d e",
+            "near near",
+            "",
+            "near near",
+        ];
+        for path in ["a.js", "a.ts", "a.tsx"] {
+            assert_eq!(parameters(path, js), every, "{path}");
+        }
+
+        let ts = "\
+type F = (near: string) => void;
+near;
+function f(near: string, far?: number) { return g(near, far); }
+";
+        assert_eq!(parameters("a.ts", ts), ["near", "", "near far near far"]);
     }
 
     #[test]

@@ -256,11 +256,13 @@
 .board-head {
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 0 6px;
   min-width: 0;
-  height: 20px;
+  min-height: 20px;
   color: var(--text-muted);
   font-size: var(--fs-sm);
+  line-height: 20px;
   white-space: nowrap;
 }
 
@@ -274,7 +276,8 @@
   height: 14px;
 }
 
-/* The repository's name takes the room its card has, and gives way before the numbers do. */
+/* The repository's name takes the room its card has: what does not fit beside it goes on a line of
+   its own, and only a name longer than the card is cut. */
 .board .line-tag.is-repo {
   display: flex;
   gap: 4px;

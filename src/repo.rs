@@ -541,6 +541,10 @@ pub(crate) struct Repo {
 /// Maximum number of matches returned by [`Repo::grep`].
 const MAX_SEARCH_MATCHES: usize = 200;
 
+/// How many new files one `git grep` is given by name. A path is at most 1024 bytes on macOS and
+/// a command line 1 MB, so this many always fit, with the environment beside them.
+const MAX_GREP_PATHS: usize = 500;
+
 /// Whether `git grep`'s fatal error is about the query typed: a regular expression it cannot
 /// read (the system's regex library, or PCRE's "command line, '…'") or a path it refuses,
 /// rather than the repository (a corrupt or locked index, a missing object).
@@ -3041,8 +3045,12 @@ impl Repo {
         Clashes { conflicts, kept }
     }
 
-    /// Searches tracked files in the repository with `git grep`, returning up to
-    /// [`MAX_SEARCH_MATCHES`] matches.
+    /// Searches the repository's files with `git grep`, those git does not have yet after the
+    /// tracked ones and the ignored ones not at all, returning up to [`MAX_SEARCH_MATCHES`]
+    /// matches.
+    ///
+    /// The new files are listed and searched by name: `git grep --untracked` leaves out tracked
+    /// files that an ignore rule matches, and fails on a folder it cannot open.
     ///
     /// # Errors
     ///
@@ -3059,6 +3067,7 @@ impl Repo {
             return Err(Error::BadRequest("search query cannot be empty".to_owned()));
         }
 
+        let glob = path_glob.map(str::trim).filter(|glob| !glob.is_empty());
         let mut args: Vec<&str> = vec!["grep", "-z", "-n", "--column", "-I", "--no-color"];
         if !case_sensitive {
             args.push("--ignore-case");
@@ -3069,13 +3078,55 @@ impl Repo {
             args.push("--fixed-strings");
         }
         args.extend(["-e", query]);
-        if let Some(glob) = path_glob.map(str::trim).filter(|g| !g.is_empty()) {
-            args.extend(["--", glob]);
+
+        // A file that cannot be read fails git where it finds nothing: said only when no other
+        // file has a match either.
+        let mut failed = None;
+        let mut matches = Vec::new();
+        let in_tracked = [&args[..], &["--"], glob.as_slice()].concat();
+        match self.grep_with(&in_tracked, MAX_SEARCH_MATCHES) {
+            Ok(found) => matches = found,
+            Err(error @ Error::Git { .. }) => failed = Some(error),
+            Err(error) => return Err(error),
+        }
+        if matches.len() >= MAX_SEARCH_MATCHES {
+            return Ok(matches);
         }
 
+        // Listed after the tracked files were searched, which has refused a glob git cannot read.
+        let others = ["ls-files", "-z", "--others", "--exclude-standard", "--"];
+        let listed = git(self.place(), &[&others[..], glob.as_slice()].concat())?;
+        // git lists an untracked repository as its directory, with a trailing slash.
+        let new_files: Vec<&str> = listed
+            .split_terminator('\0')
+            .filter(|path| !path.ends_with('/'))
+            .collect();
+        // `submodule.recurse` in the engineer's settings makes git refuse `--untracked`.
+        args.extend(["--untracked", "--no-recurse-submodules"]);
+        for paths in new_files.chunks(MAX_GREP_PATHS) {
+            // As they are named: a `*` in a name is no glob.
+            let in_new = [&["--literal-pathspecs"], &args[..], &["--"], paths].concat();
+            match self.grep_with(&in_new, MAX_SEARCH_MATCHES - matches.len()) {
+                Ok(found) => matches.extend(found),
+                Err(error @ Error::Git { .. }) => failed = failed.or(Some(error)),
+                Err(error) => return Err(error),
+            }
+            if matches.len() >= MAX_SEARCH_MATCHES {
+                break;
+            }
+        }
+
+        match failed {
+            Some(error) if matches.is_empty() => Err(error),
+            _ => Ok(matches),
+        }
+    }
+
+    /// The first `most` matches of `git` run with `args`, a `grep` that writes them with `-z`.
+    fn grep_with(&self, args: &[&str], most: usize) -> Result<Vec<SearchMatch>> {
         let mut command = git_command(self.place(), Search::Here);
         command
-            .args(&args)
+            .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -3114,7 +3165,7 @@ impl Repo {
                 }
                 if let Some(found) = parse_grep_line(&line) {
                     matches.push(found);
-                    if matches.len() >= MAX_SEARCH_MATCHES {
+                    if matches.len() >= most {
                         capped = true;
                         drop(child.kill());
                         break;

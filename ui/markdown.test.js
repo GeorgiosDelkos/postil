@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { assertLinear } from "../tests/e2e/linear-time.js";
 import { setFileLinks } from "./markdown-links.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
 import { markdownBlocks } from "./markdown.js";
@@ -195,7 +196,6 @@ test("a link or a mark not yet closed, as a reply streams it, is read in no time
   // The URL's pattern once backtracked without end on this: 26 characters took 200 ms, and
   // each two more four times as long.
   const open = `see [docs](https://example.com/${"a".repeat(200)} and more`;
-  const before = performance.now();
   assert.equal(plainText(inline(open)), open);
   const href = `https://example.com/${"a".repeat(200)}_(x)`;
   assert.deepEqual(inline(`[docs](${href})`), [{ type: "link", href, parts: [text("docs")] }]);
@@ -203,11 +203,14 @@ test("a link or a mark not yet closed, as a reply streams it, is read in no time
   for (const mark of ["*a ", "**a ", "~~a ", "[a](https://b ", "[a ", "[a [b] ", "_a "]) {
     const long = mark.repeat(20000);
     assert.equal(plainText(inline(long)), long);
+    assertLinear(inline, (n) => mark.repeat(n), 20_000);
   }
 
+  // Nested ever deeper: read at all, in a time far over what it takes on a machine that is busy.
+  const before = performance.now();
   markdownBlocks("> ".repeat(5000) + "deep");
   markdownBlocks(Array.from({ length: 400 }, (_, depth) => `${" ".repeat(depth)}- x`).join("\n"));
-  assert.ok(performance.now() - before < 2000, "unclosed marks must not hang the page");
+  assert.ok(performance.now() - before < 10_000, "deep nesting must not hang the page");
 });
 
 test("markdown blocks: heading levels, code lang, blockquotes, and rules", () => {
@@ -645,10 +648,9 @@ test("review of PR #143: indented code, empty items, what follows an item's code
 });
 
 test("review of PR #143: an address before many brackets is read in no time", () => {
-  const before = performance.now();
-  const parts = inline(`https://a.io/x_(y)${")".repeat(50000)}`);
-  assert.equal(parts[0].href, "https://a.io/x_(y)");
-  assert.ok(performance.now() - before < 1000);
+  const address = (n) => `https://a.io/x_(y)${")".repeat(n)}`;
+  assert.equal(inline(address(50_000))[0].href, "https://a.io/x_(y)");
+  assertLinear(inline, address, 50_000);
 });
 
 test("review of PR #143: a link's label holds no button, and other repositories no files", () =>
@@ -1116,9 +1118,7 @@ test("<details> never closed, or written to do harm, is read as text", () =>
     }
 
     // Many that open and none that closes: read once, not once for each.
-    const started = Date.now();
-    markdownBlocks("<details>\n".repeat(20_000));
-    assert.ok(Date.now() - started < 2000);
+    assertLinear(markdownBlocks, (n) => "<details>\n".repeat(n), 20_000);
   }));
 
 test("a file's images: one of the repository is drawn, and any other is its label", () =>
@@ -1423,29 +1423,22 @@ test("a sentence about <details> is a sentence: only GitHub's forms of the tags 
   }));
 
 test("<details> that never close, or close out of step, are read in no time", () => {
-  const timed = (source) => {
-    const started = performance.now();
-    const blocks = markdownBlocks(source);
-    return [performance.now() - started, blocks];
-  };
-  // Ten times the text that took a second or more when each opening searched the lines
-  // after it: read in one pass it takes a few dozen milliseconds, and the bounds leave room
-  // for a machine busy with other tests.
-  for (const source of [
-    `${"<details>x\n".repeat(40_000)}</details>`,
-    "<details> a </details> <details>\n".repeat(30_000),
-    "<details>\n".repeat(40_000),
-    `${"<details>\n".repeat(40_000)}</details>`,
-    "<details><summary>a</summary>\n".repeat(40_000),
+  // Each opening once searched the lines after it: a second or more for a tenth of this text.
+  for (const make of [
+    (n) => `${"<details>x\n".repeat(n)}</details>`,
+    (n) => "<details> a </details> <details>\n".repeat(n),
+    (n) => "<details>\n".repeat(n),
+    (n) => `${"<details>\n".repeat(n)}</details>`,
+    (n) => "<details><summary>a</summary>\n".repeat(n),
   ]) {
-    const [took] = timed(source);
-    assert.ok(took < 5000, `${took} ms for ${source.slice(0, 40)}`);
+    assertLinear(markdownBlocks, make, 20_000);
   }
 
   // Two open and one closes, sixty thousand times: each inner one folds, and each outer
   // one, which nothing closes, is text.
-  const [took, blocks] = timed("<details>\n<details>\nx\n</details>\n".repeat(60_000));
-  assert.ok(took < 10_000, `${took} ms`);
+  const inTwos = (n) => "<details>\n<details>\nx\n</details>\n".repeat(n);
+  assertLinear(markdownBlocks, inTwos, 20_000);
+  const blocks = markdownBlocks(inTwos(60_000));
   assert.equal(blocks.filter((block) => block.type === "details").length, 60_000);
   assert.equal(blocks.filter((block) => block.type === "paragraph").length, 60_000);
 
@@ -1638,14 +1631,11 @@ test("a <details> whose tag follows another block's closing tag folds, as on mai
     assert.deepEqual(blocks[2].blocks, [paragraph(text("body"))]);
   }
   // Many of them, each closed or none closed, are still read in one pass.
-  for (const many of [
-    `${"<div>x</div><details>\n".repeat(20_000)}${"</details>\n".repeat(20_000)}`,
-    "<div>x</div> <details>\n<details>\nx\n</details>\n".repeat(10_000),
+  for (const make of [
+    (n) => `${"<div>x</div><details>\n".repeat(n)}${"</details>\n".repeat(n)}`,
+    (n) => "<div>x</div> <details>\n<details>\nx\n</details>\n".repeat(n),
   ]) {
-    const started = performance.now();
-    markdownBlocks(many);
-    const took = performance.now() - started;
-    assert.ok(took < 5000, `${took} ms`);
+    assertLinear(markdownBlocks, make, 32_000);
   }
 });
 
@@ -1670,13 +1660,10 @@ test("footnotes cited in an HTML block right under a paragraph are numbered afte
 });
 
 test("many tags nested, or closed on one line, are read in time", () => {
-  for (const many of [
-    `${"<b>".repeat(16_000)}x${"</b>".repeat(16_000)}`,
-    "<div>x</div>".repeat(8_000),
+  for (const make of [
+    (n) => `${"<b>".repeat(n)}x${"</b>".repeat(n)}`,
+    (n) => "<div>x</div>".repeat(n),
   ]) {
-    const started = performance.now();
-    markdownBlocks(many);
-    const took = performance.now() - started;
-    assert.ok(took < 1000, `${took} ms`);
+    assertLinear(markdownBlocks, make, 8000);
   }
 });

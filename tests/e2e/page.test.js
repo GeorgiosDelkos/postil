@@ -3083,6 +3083,16 @@ test("the timeline's lanes are lists, and the arrows step through them", async (
   const lanes = await hub
     .locator(".line-lane")
     .evaluateAll((nodes) => nodes.map((node) => node.dataset.unifiedId));
+  // With the focus nowhere, Down goes to the first lane and Up to the last.
+  for (const [key, to] of [
+    ["ArrowDown", 0],
+    ["ArrowUp", 2],
+  ]) {
+    await page.evaluate(() => document.activeElement.blur());
+    await page.keyboard.press(key);
+    assert.equal((await at())[0], lanes[to], key);
+  }
+
   await hub.locator(".line-title").first().focus();
   await page.keyboard.press("ArrowUp");
   assert.deepEqual(await at(), [lanes[0], "line-title"], "nothing over the first");
@@ -5394,6 +5404,45 @@ test("a repository's check command is saved on leaving its field, and on closing
   assert.deepEqual(await commands(), {});
 });
 
+test("Autopilot's sheet leads to Rules while none is on, and to Turn on once one is", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const setRules = async (autoReviewPrs) => {
+    const { revision, settings } = await api("api/settings");
+    const autopilot = {
+      ...settings.autopilot,
+      enabled: false,
+      autoReviewPrs,
+      autoPlanHighPriorityIssues: false,
+      autoFixMyFailingCi: false,
+      autoImplementLabel: null,
+    };
+    const body = JSON.stringify({ revision, settings: { ...settings, autopilot } });
+    await api("api/settings", { method: "PUT", body });
+  };
+
+  for (const [isOn, lead] of [
+    [false, "Rules"],
+    [true, "Turn on"],
+  ]) {
+    await setRules(isOn);
+    await page.reload();
+    await openHubView(page);
+    await page.locator('#hub .hub-autopilot-btn[title="Autopilot: off"]').click();
+    const buttons = page.locator("#hub-autopilot .pill");
+    await buttons.filter({ hasText: "Turn on" }).waitFor();
+    await until(
+      page,
+      (lead) => {
+        const pills = [...document.querySelectorAll("#hub-autopilot .pill")];
+        const main = pills.filter((pill) => pill.classList.contains("is-main"));
+
+        return main.length === 1 && main[0].textContent === lead && pills.at(-1) === main[0];
+      },
+      lead,
+    );
+  }
+});
+
 test("Autopilot's rules are chosen while it is off, and its sheet says what turning it on takes up", async (t) => {
   const { page, api } = await openProject(t, "plain");
   const current = await api("api/settings");
@@ -7226,13 +7275,13 @@ test("a run's card marks its worst check, and a Checks row opens the step that r
   await detail.getByText("Step 2 of 2").waitFor();
 });
 
-test("a step opened while its run goes on counts the steps the run gains", async (t) => {
+test("a step opened while its run goes on leads on to what the run gains, and counts steps alone", async (t) => {
   const { page, api } = await openProject(t, "step-then-ask");
   const note = await addNote(api, "Read it.");
   await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
   await page.locator("#tab-run").click();
 
-  // The question waits, and is no step until it is answered.
+  // The question waits, and is not listed until it is answered.
   await page.locator("#run .run-card.needs").waitFor();
   const detail = await openRunDetail(page);
   await showTab(detail, "Steps");
@@ -7245,8 +7294,13 @@ test("a step opened while its run goes on counts the steps the run gains", async
     method: "POST",
     body: JSON.stringify({ run: "R1", request: asked.request, content: null }),
   });
-  await detail.getByText("Step 1 of 2").waitFor();
-  assert.equal(await detail.getByRole("button", { name: "The step after" }).isEnabled(), true);
+  // Answered, it is listed after the step, and is none itself.
+  const after = detail.getByRole("button", { name: "The step after" });
+  await until(page, () => !document.querySelector('[aria-label="The step after"]').disabled);
+  await detail.getByText("Step 1 of 1").waitFor();
+  await after.click();
+  await detail.locator("#run-detail-title", { hasText: "Question" }).waitFor();
+  assert.equal(await detail.getByText(/Step \d+ of/).count(), 0);
   await api("api/run/cancel", { method: "POST", body: JSON.stringify({ run: "R1" }) });
 });
 
@@ -8423,6 +8477,19 @@ test("in a file longer than the pane, ticks stand where their lines are in it an
   await page.mouse.wheel(0, 300);
   await until(page, () => document.querySelector("#code").scrollTop > 0);
   assert.ok((await scrolled()) <= 300);
+});
+
+test("a file with nothing in it says so, and the next one has the pane to itself", async (t) => {
+  const { page } = await openProject(t, "plain", "new", {
+    files: { "a.txt": "one\n", "empty.txt": "" },
+  });
+  await page.locator('#files [data-path="empty.txt"]').click();
+  await page.getByText("empty.txt is empty.").waitFor();
+  assert.equal(await page.getByText("Nothing open.").isVisible(), false);
+
+  await page.locator('#files [data-path="a.txt"]').click();
+  await page.locator("#code-rows .ln", { hasText: "one" }).waitFor();
+  assert.equal(await page.locator("#code-empty").isVisible(), false);
 });
 
 test("a line asked for in the finder or the palette is scrolled to", async (t) => {
