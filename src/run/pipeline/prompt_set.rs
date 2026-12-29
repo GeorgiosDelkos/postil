@@ -1176,12 +1176,19 @@ fn a_run_reports_the_effort_it_ran_at() {
 fn a_run_that_hangs_or_never_starts_is_an_error() {
     let path = agents::search_path();
     let agent = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-agent.mjs");
-    for (command, error) in [
+    // Only the agent that hangs has a short limit: on a busy machine, finding out that the other
+    // cannot start took more than a second.
+    for (command, limit, error) in [
         (
             format!("node {} cancel", agent.display()),
+            Duration::from_secs(1),
             "stopped after 1 s",
         ),
-        ("no-such-agent-program".to_owned(), "no-such-agent-program"),
+        (
+            "no-such-agent-program".to_owned(),
+            Duration::from_mins(1),
+            "no-such-agent-program",
+        ),
     ] {
         let who = Who::new(&Options {
             command: Some(command),
@@ -1189,7 +1196,7 @@ fn a_run_that_hangs_or_never_starts_is_an_error() {
         })
         .unwrap();
         for name in ["plan-import", "build-range"] {
-            let scored = run_task(&task(name), &who, Duration::from_secs(1), &path);
+            let scored = run_task(&task(name), &who, limit, &path);
             assert!(
                 scored
                     .error

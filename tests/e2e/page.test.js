@@ -18150,6 +18150,15 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   said = later;
   await talk.locator("button", { hasText: "Try again" }).click();
   await talk.locator(".brief-says").waitFor({ state: "detached" });
+  // Once as it opened, once for each change, and once when asked.
+  assert.deepEqual(listens, ["55", "55", "55", "55"]);
+
+  // A change that says nothing new leaves the conversations as they are drawn, with the pull
+  // request as it was: what is done in them reads once too.
+  const readOfChange = page.waitForResponse(/\/api\/hub\/pull\/comments/);
+  items = items.map((each) => ({ ...each, updatedAt: "2026-12-26T11:30:00Z" }));
+  await page.evaluate(() => window.postil.hubChanged());
+  await readOfChange;
 
   // A reply is written in the conversation: one refused keeps its words, one posted is read back.
   const answers = [];
@@ -18176,6 +18185,7 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   assert.equal(await asking.locator("textarea").inputValue(), "Moved it");
   const focusKey = () => page.evaluate(() => document.activeElement.dataset.focusKey);
   assert.equal(await focusKey(), "brief-reply-text:T1");
+  assert.equal(listens.length, 6);
   isRefused = false;
   await asking.locator("button", { hasText: "Post reply" }).click();
   await asking.locator(".is-reply", { hasText: "Moved it" }).waitFor();
