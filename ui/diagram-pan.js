@@ -2,6 +2,7 @@
 // glide to a node.
 
 import { centreOn, clampTransform, fitTransform, resizedTransform, zoomAt } from "./diagram.js";
+import { READABLE } from "./diagram-near.js";
 import { el, plainButton } from "./dom.js";
 
 // A click's pan to a node, in ms: as the side panes move (docs/design.md, "Motion").
@@ -27,7 +28,7 @@ export function diagramPan({ view, body, onDrag, onResize }) {
   // Where the last glide goes.
   let glideTarget = null;
 
-  // The size of `body` each diagram's transform was last placed in, by the diagram's id.
+  // The size of `body` each drawing's transform was last placed in, by its key.
   const placedIn = new Map();
 
   // The size of `body` as last measured, by the ResizeObserver or `placeDrawn`.
@@ -38,12 +39,12 @@ export function diagramPan({ view, body, onDrag, onResize }) {
   }
 
   function transform() {
-    return view.transforms.get(view.drawn.diagram.id) ?? { x: 0, y: 0, scale: 1 };
+    return view.transforms.get(view.drawn.key) ?? { x: 0, y: 0, scale: 1 };
   }
 
   // Keeps `next` as the drawn diagram's pan and zoom, drawn with the next frame.
   function setTransform(next) {
-    view.transforms.set(view.drawn.diagram.id, next);
+    view.transforms.set(view.drawn.key, next);
     scheduled ??= requestAnimationFrame(() => {
       scheduled = null;
       if (view.drawn) drawTransform(transform());
@@ -53,10 +54,10 @@ export function diagramPan({ view, body, onDrag, onResize }) {
   // Draws the diagram at `next`, brought back if that would lose every node. In a pane hidden
   // meanwhile, which has no size, no node is in view and `next` is kept as it is.
   function drawTransform(next) {
-    const { diagram, positioned } = view.drawn;
+    const { key, positioned } = view.drawn;
     const size = viewport();
     const kept = size.width > 0 ? clampTransform(positioned, size, next) : next;
-    view.transforms.set(diagram.id, kept);
+    view.transforms.set(key, kept);
     applyTransform();
   }
 
@@ -113,12 +114,31 @@ export function diagramPan({ view, body, onDrag, onResize }) {
     glideTo(centreOn(box, viewport(), transform()));
   }
 
-  // Fits a diagram drawn for the first time, once the pane has a size.
+  // Fits a diagram drawn for the first time, once the pane has a size. The part near a file
+  // (diagram-near.js) that is too long for that is shown at a size to read, from the file's own
+  // nodes on.
   function fitOnce() {
-    const { diagram, positioned } = view.drawn;
-    if (!view.transforms.has(diagram.id) && viewport().width > 0) {
-      view.transforms.set(diagram.id, fitTransform(positioned, viewport()));
-    }
+    const { key, positioned, part } = view.drawn;
+    if (view.transforms.has(key) || viewport().width === 0) return;
+
+    const whole = fitTransform(positioned, viewport());
+    const own = part && whole.scale < READABLE && middleOf(part.own, positioned);
+    const placed = own ? centreOn(own, viewport(), { ...whole, scale: READABLE }) : whole;
+    view.transforms.set(key, placed);
+  }
+
+  // The box around the nodes `ids`.
+  function middleOf(ids, { byId }) {
+    const boxes = [...ids].map((id) => byId.get(id));
+    const x = Math.min(...boxes.map((box) => box.x));
+    const y = Math.min(...boxes.map((box) => box.y));
+
+    return {
+      x,
+      y,
+      width: Math.max(...boxes.map((box) => box.x + box.width)) - x,
+      height: Math.max(...boxes.map((box) => box.y + box.height)) - y,
+    };
   }
 
   // Moves the drawn diagram's transform to the size of the pane now, when it was placed in
@@ -126,20 +146,20 @@ export function diagramPan({ view, body, onDrag, onResize }) {
   // place in the pane too: a map shown again has its new size before the ResizeObserver says so,
   // which would then move what was aimed for that size already.
   function followSize() {
-    const { diagram, positioned } = view.drawn;
-    const from = placedIn.get(diagram.id);
+    const { key, positioned } = view.drawn;
+    const from = placedIn.get(key);
     const to = viewport();
     if (to.width === 0) return;
 
-    placedIn.set(diagram.id, to);
-    if (!from || !view.transforms.has(diagram.id)) return;
+    placedIn.set(key, to);
+    if (!from || !view.transforms.has(key)) return;
 
     if (from.width === to.width && from.height === to.height) return;
 
     const placed = glide ? glideTarget : transform();
     stopGlide();
     const moved = resizedTransform(positioned, from, to, placed);
-    view.transforms.set(diagram.id, moved);
+    view.transforms.set(key, moved);
 
     // A drag under way goes on from there.
     if (panning) panning = { ...panning, x: panning.atX, y: panning.atY, from: moved };
@@ -209,13 +229,13 @@ export function diagramPan({ view, body, onDrag, onResize }) {
     stopGlide();
     body.setPointerCapture(event.pointerId);
     const { clientX: x, clientY: y } = event;
-    panning = { x, y, atX: x, atY: y, from: transform(), id: view.drawn.diagram.id };
+    panning = { x, y, atX: x, atY: y, from: transform(), id: view.drawn.key };
     body.classList.add("panning");
   });
   body.addEventListener("pointermove", (event) => {
     // A redraw while the button is down (a run ended) may have put a card, or another
     // diagram, in its place: the drag pans only the diagram it started on.
-    if (!panning || view.drawn?.diagram.id !== panning.id) return;
+    if (!panning || view.drawn?.key !== panning.id) return;
     if (event.clientX !== panning.x || event.clientY !== panning.y) onDrag();
     const { from } = panning;
     panning.atX = event.clientX;
@@ -313,7 +333,8 @@ export function diagramPan({ view, body, onDrag, onResize }) {
 
     view.pendingCentre = null;
     followSize();
-    setTransform(centreOn(box, viewport(), transform()));
+    if (view.drawn.part) glideInto(box, 0);
+    else setTransform(centreOn(box, viewport(), transform()));
     view.drawn.cards.get(box.id)?.focus({ preventScroll: true });
   }
 

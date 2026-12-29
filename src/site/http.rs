@@ -268,6 +268,7 @@ pub(super) const PAGE: &[(&str, &str, &[u8])] = &[
     page_file!("/diagram-highlight.js", "text/javascript"),
     page_file!("/diagram-layout.js", "text/javascript"),
     page_file!("/diagram-marks.js", "text/javascript"),
+    page_file!("/diagram-near.js", "text/javascript"),
     page_file!("/diagram-node-dialog.js", "text/javascript"),
     page_file!("/diagram-nodes.js", "text/javascript"),
     page_file!("/diagram-pan.js", "text/javascript"),

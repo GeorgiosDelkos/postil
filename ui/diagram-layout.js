@@ -58,7 +58,12 @@ export function layoutDiagram(diagram, dagre, cache, isWide = false) {
     cache.set(key, geometry);
   }
 
-  const parents = boundaries(diagram);
+  return placeDiagram(diagram, geometry, boundaries(diagram));
+}
+
+// The nodes and edges of `diagram` at the coordinates of `geometry` (`layoutWith`), as
+// `layoutDiagram` returns them, those of `parents` drawn as boundaries.
+export function placeDiagram(diagram, geometry, parents) {
   const byId = new Map();
   const nodes = [];
   const groups = [];
@@ -105,6 +110,9 @@ function layoutWith(diagram, dagre, isWide) {
 
   return fits(across, pane) > fits(down, pane) ? across : down;
 }
+
+// How large the laid out `positioned` is drawn when the whole of it is shown beside the code.
+export const shownBeside = (positioned) => fits(positioned, NARROW);
 
 // How large a layout is drawn when the whole of it is shown in `pane`.
 const fits = ({ width, height }, pane) => Math.min(pane.width / width, pane.height / height, 1);

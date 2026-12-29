@@ -10479,6 +10479,7 @@ test("the menu item on a folder starts a run, and Data and a node's Analyze deep
 
   // A right-click on Store analyzes its inside, which opens under it.
   await page.locator(".map-crumb", { hasText: /^System$/ }).click();
+  await page.locator(".map-near").getByRole("button", { name: "Show the whole map" }).click();
   const store = await node(page, "Store").getAttribute("data-node-id");
   await node(page, "Store").click({ button: "right" });
   await menuItem(page, "Analyze Deeper").click();
@@ -16020,6 +16021,76 @@ test("the map is a view of its own, a node opens the code, and it can be put bes
   await dockTool(page, "beside").click();
   await page.locator("#code").waitFor();
   assert.ok(await page.locator("#map").isVisible(), "both");
+});
+
+test("beside the code a large map shows the part near the file, and the whole when asked", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const [diagram] = ANALYSIS.diagrams;
+  const [parser, cache] = diagram.nodes;
+  // Parser fills Cache, which a chain of ten more follows: too long to be read whole.
+  const links = Array.from({ length: 10 }, (_, index) => ({
+    ...cache,
+    id: `D1.${index + 3}`,
+    label: `Link ${index + 1}`,
+    anchors: [],
+  }));
+  const nodes = [{ ...parser, group: undefined }, cache, ...links];
+  const edges = nodes
+    .slice(1)
+    .map(({ id }, index) => ({ from: nodes[index].id, to: id, label: "" }));
+  await writeAnalysis(api, { ...ANALYSIS, diagrams: [{ ...diagram, nodes, edges }] });
+  await openFile(page, "src/a.rs");
+  await page.locator("#toggle-map").click();
+
+  const bar = page.locator(".map-near");
+  const cards = page.locator("#map .map-node");
+  const labels = () => cards.locator(".map-node-label").allTextContents();
+  await bar.getByText("Near a.rs · 2 of 12 nodes").waitFor();
+  assert.deepEqual(await labels(), ["Parser", "Cache"]);
+  assert.equal(await page.locator(".map-node.own .map-node-label").textContent(), "Parser");
+
+  // A card's click opens its file, and the part near that one is drawn.
+  await node(page, "Cache").click();
+  await page.locator("#crumbs b").filter({ hasText: "b.rs" }).waitFor();
+  await bar.getByText("Near b.rs · 3 of 12 nodes").waitFor();
+  assert.deepEqual(await labels(), ["Parser", "Cache", "Link 1"]);
+  await page.locator(".map-node.own.selected", { hasText: "Cache" }).waitFor();
+
+  await bar.getByRole("button", { name: "Show the whole map" }).click();
+  await bar.getByText("The whole map").waitFor();
+  assert.equal(await cards.count(), 12);
+
+  // Shown whole, it goes to the node of another file that is out of view.
+  await openFile(page, "src/a.rs");
+  const isInPane = () =>
+    node(page, "Cache").evaluate((card) => {
+      const pane = document.querySelector("#map .map-body").getBoundingClientRect();
+      const { top, bottom } = card.getBoundingClientRect();
+
+      return bottom > pane.top && top < pane.bottom;
+    });
+  const reach = async (is) => {
+    for (let i = 0; i < 80 && (await isInPane()) !== is; i++) await page.waitForTimeout(50);
+    assert.equal(await isInPane(), is);
+  };
+  await page.locator("#map .map-body").hover();
+  for (let i = 0; i < 3; i++) await page.locator(".map-zoom-btn", { hasText: "+" }).click();
+  await page.locator("#map .map-body").hover();
+  await page.mouse.wheel(0, 700);
+  await reach(false);
+  await openFile(page, "src/b.rs");
+  await reach(true);
+  await openFile(page, "src/a.rs");
+  await bar.getByRole("button", { name: "Show only near a.rs" }).click();
+  await bar.getByText("Near a.rs").waitFor();
+
+  // A node is found on the whole map, and the search's end leads back.
+  await page.locator(".map-search").fill("Link 7");
+  await page.locator(".map-node.ringed", { hasText: "Link 7" }).waitFor();
+  assert.equal(await cards.count(), 12);
+  await page.keyboard.press("Escape");
+  await bar.getByText("Near a.rs").waitFor();
+  assert.equal(await cards.count(), 2);
 });
 
 test("Markdown files render with GitHub alerts, toggle to Source, and switch on Cmd-G or a line note", async (t) => {
