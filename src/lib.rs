@@ -6,6 +6,7 @@
 //! design's "Milestones" section.
 
 mod acp;
+mod adapters;
 mod agents;
 mod analysis;
 mod anchor;
