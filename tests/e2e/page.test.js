@@ -4575,7 +4575,7 @@ test("with two repositories, the stages of a lane ended in the one not open say 
 test("with two repositories, the one not open shows its finished work and opens its pull request in place", async (t) => {
   const { page, api } = await openProject(t, "plain");
   const repo = await api("api/repo");
-  const state = { tip: "a".repeat(40), pullRequest: null, reads: 0 };
+  const state = { tip: "a".repeat(40), pullRequest: null, reads: 0, followUps: 0 };
   const issue = () => ({
     repoPath: "/api",
     repoName: "api",
@@ -4612,6 +4612,7 @@ test("with two repositories, the one not open shows its finished work and opens 
       activeRunId: null,
       createdAt: 1,
       prReviewSubmitted: false,
+      historyCount: state.followUps,
       writablePr: false,
       threadState: "open",
       pullRequest: state.pullRequest,
@@ -4641,7 +4642,7 @@ test("with two repositories, the one not open shows its finished work and opens 
       "--- /dev/null",
       "+++ b/src/greet.rs",
       "@@ -0,0 +1,1 @@",
-      `+// ${state.reads === 1 ? "first" : "second"} try`,
+      `+// ${["first", "second", "third"][state.reads - 1]} try`,
       "",
     ].join("\n");
 
@@ -4689,6 +4690,11 @@ test("with two repositories, the one not open shows its finished work and opens 
   await open.click();
   await pane.locator(".hub-banner", { hasText: "the work went on" }).waitFor();
   await pane.locator(".changes-line.add", { hasText: "second try" }).waitFor();
+
+  // A follow-up there ended: what it left is read without being asked for.
+  state.followUps = 1;
+  await page.evaluate(() => window.postil.hubChanged());
+  await pane.locator(".changes-line.add", { hasText: "third try" }).waitFor();
 
   await open.click();
   // Opened, the page goes on to its review.

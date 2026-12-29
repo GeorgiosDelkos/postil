@@ -3055,6 +3055,7 @@ rl.on('line', (line) => {{
                 pull_request: pr,
                 pr_review_submitted: None,
                 findings_count: 0,
+                history_count: 0,
                 decision: None,
                 writable_pr: false,
                 head_oid: None,

@@ -43,7 +43,7 @@ export function pullOpening({ load, render }) {
     }
 
     const work = works.get(key);
-    const version = JSON.stringify([pipe.activeRunId, pipe.stages, pipe.historyRunIds]);
+    const version = JSON.stringify([pipe.activeRunId, pipe.stages, pipe.historyCount]);
     if (work.version !== version && !work.isOpening) {
       Object.assign(work, { version, error: null, failed: null, isOpened: false });
       void read(repoPath, pipe.id, work);

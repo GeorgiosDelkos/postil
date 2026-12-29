@@ -77,6 +77,10 @@ pub(crate) struct HubPipelineSummary {
     /// without it a review of another repository would read as clean.
     #[serde(default)]
     pub(crate) findings_count: usize,
+    /// How many earlier runs it holds, a follow-up that could write among them: the page reads the
+    /// work of a repository that is not open again when one more ended.
+    #[serde(default)]
+    pub(crate) history_count: usize,
     /// What it asks the engineer to decide, while it waits for that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) decision: Option<DecisionRequest>,
@@ -140,6 +144,7 @@ pub(crate) struct PipelineBrief {
     created_at: u64,
     pr_review_submitted: Option<PrSubmitted>,
     findings_count: usize,
+    history_count: usize,
     decision: Option<DecisionRequest>,
     writable_pr: bool,
     head_oid: Option<String>,
@@ -192,6 +197,7 @@ impl PipelineBrief {
                 _ => None,
             },
             findings_count: p.findings.len(),
+            history_count: p.history_run_ids.len(),
             decision: p
                 .decision
                 .clone()
@@ -586,6 +592,7 @@ fn summarize_pipeline(
         pull_request,
         pr_review_submitted: best.pr_review_submitted.clone(),
         findings_count: best.findings_count,
+        history_count: best.history_count,
         decision: best.decision.clone(),
         writable_pr: best.writable_pr,
         head_oid: best.head_oid.clone(),
