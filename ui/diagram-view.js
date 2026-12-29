@@ -15,12 +15,13 @@ import { diagramFlows } from "./diagram-flows.js";
 import { diagramHighlight } from "./diagram-highlight.js";
 import { nodeDialog } from "./diagram-node-dialog.js";
 import { edgeLine, groupBox, mapLegend, nodeCard } from "./diagram-nodes.js";
+import { layoutPart, nearPart, READABLE } from "./diagram-near.js";
 import { diagramPan } from "./diagram-pan.js";
 import { diagramPeek } from "./diagram-peek.js";
 import { diagramRun } from "./diagram-run.js";
 import { mapDefs, svgEl } from "./diagram-svg.js";
 import { diagramUnmapped } from "./diagram-unmapped.js";
-import { layoutDiagram } from "./diagram-layout.js";
+import { layoutDiagram, shownBeside, WIDE_PANE } from "./diagram-layout.js";
 import { nodeAtLine } from "./diagram-marks.js";
 import { nodeTouchesHunk } from "./diagram-touched.js";
 import {
@@ -37,10 +38,8 @@ import { isLive } from "./run.js";
 import { formatSlot } from "./settings.js";
 import { uiIcon } from "./ui-icons.js";
 
-// The width of the pane from which a diagram is laid out for a wide one, in CSS px: the map alone
-// has more in every window, and beside the code it has less until its divider is dragged there.
-const WIDE_PANE = 640;
-// The same for a flow, whose rows of three cards are smaller than a column of them below this.
+// As `WIDE_PANE`, for a flow, whose rows of three cards are smaller than a column of them below
+// this.
 const WIDE_FLOW_PANE = 800;
 
 // The kinds a diagram is, as the switcher names them.
@@ -91,7 +90,7 @@ export function diagramView({
     diagramId: null,
     selected: null,
     search: "",
-    // Pan and zoom per diagram id, for the session.
+    // Pan and zoom per drawing (`drawn.key`), for the session.
     transforms: new Map(),
     // The analysis run this page started, followed until it ends, and the last one whose end
     // was read, so its analysis is read once.
@@ -111,6 +110,12 @@ export function diagramView({
     // the node of the drawn diagram that stands for it, ringed (`followCode`).
     code: null,
     codeNode: null,
+    // The file the map beside the code shows the near part for (`partOf`): the code pane's last,
+    // which stays while another is read. `isWhole` when the engineer asked for the whole diagram,
+    // and `wholeFor` the file it is shown whole for, a node away from it having been asked for.
+    file: null,
+    isWhole: false,
+    wholeFor: null,
     // The Flows list's box (`renderFlows`): where the flow asked for starts, `{ of, label }`
     // with `of` a node id or a path as `POST api/analysis` takes it, or null; why the page
     // refused the question, or null; and whether `focus` gives the box the focus, until it
@@ -124,7 +129,8 @@ export function diagramView({
     // diff touches there (diagram-touched.js, `touched`). `analysis` above stays the checkout's,
     // which the code's stripes and chips show, and which the code pane's lines are compared with.
     change: null,
-    // The drawn diagram: its layout, the SVG's viewport group, and the node elements by id.
+    // The drawn diagram: its layout, the SVG's viewport group, the node elements by id, the
+    // `part` of it drawn, or null for the whole, and the `key` of the two.
     drawn: null,
     // A node to centre once its diagram is drawn: `revealNode` asked for it while the layout
     // library or the analysis was still loading.
@@ -152,9 +158,11 @@ export function diagramView({
   const flows = el("section", "map-flows");
   const unmapped = el("details", "map-unmapped");
   const strip = el("div", "map-run");
+  const nearBar = el("div", "map-near");
+  nearBar.hidden = true;
   const body = el("div", "map-body");
   body.tabIndex = -1;
-  mapEl.replaceChildren(header, tools, flows, unmapped, strip, body);
+  mapEl.replaceChildren(header, tools, flows, unmapped, strip, nearBar, body);
 
   // The toolbar's persistent controls (`renderTools`): built once and updated in place so
   // `.map-search` never loses focus or caret during refreshes or streaming updates.
@@ -173,8 +181,7 @@ export function diagramView({
   searchInput.placeholder = "Find node  /";
   searchInput.setAttribute("aria-label", "Find a node");
   searchInput.addEventListener("input", () => {
-    view.search = searchInput.value;
-    syncRings();
+    searchFor(searchInput.value);
   });
   searchInput.addEventListener("keydown", (event) => {
     if (isComposing(event)) return;
@@ -190,8 +197,7 @@ export function diagramView({
       // open over the code but, from a text box, never stops the run (run.js, `escapeAction`).
       event.stopPropagation();
       searchInput.value = "";
-      view.search = "";
-      syncRings();
+      searchFor("");
     }
   });
   const updateButton = plainButton("button map-update", "Update");
@@ -213,8 +219,10 @@ export function diagramView({
       dragged = true;
     },
     onResize: () => {
-      const { drawn } = view;
-      if (drawn && drawn.isWide !== isWidePane(drawn.diagram)) drawDiagram(drawn.diagram);
+      if (!view.drawn) return;
+
+      if (isDrawnRight()) renderNear(view.drawn.diagram);
+      else drawDiagram(view.drawn.diagram);
     },
   });
   const {
@@ -663,6 +671,7 @@ export function diagramView({
     pan.stopMoving();
     peek.close();
     view.drawn = null;
+    nearBar.hidden = true;
     keepFocus(body, () => body.replaceChildren(card), { byLook: true });
   }
 
@@ -743,12 +752,90 @@ export function diagramView({
   const isWidePane = ({ kind }) =>
     body.clientWidth >= (kind === "flow" ? WIDE_FLOW_PANE : WIDE_PANE);
 
+  // The part of `diagram` near the code pane's file, `{ key, diagram, own }` (`nearPart`), or null
+  // where the whole is shown however it is asked for: with the map alone in the window, on a
+  // change map, and for a diagram that is read whole beside the code.
+  function nearOf(diagram) {
+    if (!view.file || view.change || isAlone()) return null;
+
+    const part = nearPart(diagram, view.file);
+    if (!part) return null;
+
+    try {
+      const isWide = isWidePane(diagram);
+      const whole = layoutDiagram(diagram, window.dagre, layouts, isWide);
+
+      return shownBeside(whole, isWide) < READABLE ? part : null;
+    } catch {
+      // The whole could not be led to: `drawDiagram` says so.
+      return null;
+    }
+  }
+
+  // The part of `diagram` to draw, or null for the whole: asked for, or to search in, or for a
+  // node that is not in the part.
+  function partOf(diagram) {
+    const part = nearOf(diagram);
+    if (!part || view.isWhole || view.search || view.wholeFor === view.file) return null;
+
+    if (view.pendingCentre && !part.diagram.nodes.some(({ id }) => id === view.pendingCentre)) {
+      view.wholeFor = view.file;
+
+      return null;
+    }
+
+    return part;
+  }
+
+  // What tells one drawing of `diagram` from another.
+  const keyOf = (diagram, part) => part?.key ?? diagram.id;
+
+  // Whether what is drawn is what the pane, and the code beside it, ask for now.
+  function isDrawnRight() {
+    const { diagram, isWide, key } = view.drawn;
+
+    return isWide === isWidePane(diagram) && key === keyOf(diagram, partOf(diagram));
+  }
+
+  // What the bar over the diagram says, as `renderNear` last wrote it.
+  let nearShown = null;
+
+  // Says over the diagram that it is only a part, and leads to the whole and back.
+  function renderNear(diagram) {
+    const part = nearOf(diagram);
+    nearBar.hidden = !part;
+    const isPart = Boolean(view.drawn.part);
+    const shows = part && JSON.stringify([part.key, view.file, isPart, diagram.nodes.length]);
+    if (!part || shows === nearShown) return;
+
+    nearShown = shows;
+    const name = view.file.split("/").at(-1);
+    const count = `${part.diagram.nodes.length} of ${diagram.nodes.length} nodes`;
+    const says = el("span", "map-near-says", isPart ? `Near ${name} · ${count}` : "The whole map");
+    says.title = isPart ? `What ${view.file} holds, and what that is joined to` : "";
+    const turn = plainButton("button", isPart ? "Show the whole map" : `Show only near ${name}`);
+    turn.addEventListener("click", () => {
+      view.isWhole = isPart;
+      view.wholeFor = null;
+      // A search is what shows the whole: going back ends it.
+      if (!isPart) searchInput.value = view.search = "";
+      drawDiagram(view.drawn.diagram);
+    });
+    keepFocus(nearBar, () => nearBar.replaceChildren(says, turn), { byLook: true });
+  }
+
+  // Finds `text` among the nodes: of the whole diagram, whatever part of it was drawn.
+  function searchFor(text) {
+    view.search = text;
+    if (view.drawn && !isDrawnRight()) drawDiagram(view.drawn.diagram);
+    else syncRings();
+  }
+
   function drawDiagram(diagram) {
     // Skip tearing down and rebuilding the entire SVG when the same diagram and change state
     // are already drawn (e.g. when `render()` runs for a status-strip update or map open).
-    const isWide = isWidePane(diagram);
     const { drawn } = view;
-    if (drawn?.diagram === diagram && drawn.change === view.change && drawn.isWide === isWide) {
+    if (drawn?.diagram === diagram && drawn.change === view.change && isDrawnRight()) {
       syncDrawn();
 
       return;
@@ -757,9 +844,12 @@ export function diagramView({
     // A glide under way is towards a node of the diagram drawn before: it would pan this one.
     pan.stopMoving();
 
+    const isWide = isWidePane(diagram);
+    let part;
     let positioned;
     try {
-      positioned = layoutDiagram(diagram, window.dagre, layouts, isWide);
+      part = partOf(diagram);
+      positioned = part ? layoutPart(part) : layoutDiagram(diagram, window.dagre, layouts, isWide);
     } catch (error) {
       // dagre has thrown on shapes of graph no test foresaw (diagram-layout.js,
       // `layoutDiagram`): the pane says so, and the rest of the page goes on.
@@ -772,15 +862,15 @@ export function diagramView({
     // Arranged another way than when it was last drawn, for a pane of another width, its cards are
     // elsewhere: it is fitted again.
     const { arrangement } = positioned;
-    if ((arranged.get(diagram.id) ?? arrangement) !== arrangement) {
-      view.transforms.delete(diagram.id);
-    }
+    const key = keyOf(diagram, part);
+    if ((arranged.get(key) ?? arrangement) !== arrangement) view.transforms.delete(key);
 
-    arranged.set(diagram.id, arrangement);
+    arranged.set(key, arrangement);
 
     if (!positioned.byId.has(view.selected)) view.selected = null;
     dropHover();
     const parts = diagramSvg(diagram, positioned);
+    for (const id of part?.own ?? []) parts.cards.get(id).classList.add("own");
     const zoom = pan.zoomControls();
     const legend = mapLegend(positioned, Boolean(view.change));
 
@@ -792,6 +882,8 @@ export function diagramView({
     view.drawn = {
       ...parts,
       diagram,
+      part,
+      key,
       isWide,
       change: view.change,
       positioned,
@@ -799,14 +891,18 @@ export function diagramView({
       zoomPercent: null,
     };
     peek.redraw();
-    if (focused) focusSelected();
+    // The line over the diagram first: it takes of the pane's height. And the focus last: a card
+    // that takes it is brought into view from where the diagram was placed.
+    renderNear(diagram);
     pan.placeDrawn();
+    if (focused) focusSelected();
     syncDrawn();
   }
 
   // Shows on the drawn diagram what may have changed since: the selection, which goes when the
   // diagram is opened again (`openDiagram`), the search, and the code pane's line.
   function syncDrawn() {
+    renderNear(view.drawn.diagram);
     view.codeNode = codeNodeNow();
     peek.sync();
     syncSelected();
@@ -878,7 +974,8 @@ export function diagramView({
   // Space's, its code is shown beside the map. A map that has the window to itself keeps it, and
   // moves no further than it must: a card over it says what the node is and leads to its code,
   // and follows the selection until it is closed. With `centre`, for a node asked for by name or
-  // from the code, it is put in the middle there too.
+  // from the code, it is put in the middle there too. The part of a map near a file is small enough
+  // to stay where it is as well.
   function select(id, { show, centre = false }) {
     if (!view.drawn) return;
 
@@ -892,7 +989,8 @@ export function diagramView({
     // The focus first: one that lands on a card out of view centres it, without regard to what
     // covers the diagram.
     view.drawn.cards.get(id)?.focus({ preventScroll: true });
-    if (alone && !centre) pan.glideInto(box, peek.room());
+    if (view.drawn.part) pan.glideInto(box, 0);
+    else if (alone && !centre) pan.glideInto(box, peek.room());
     else pan.glideToBox(box);
 
     if (show && !alone) showCode(box);
@@ -978,8 +1076,7 @@ export function diagramView({
     // A stripe or chip of the code is the checkout's: shown on the repository's map.
     const left = leaveChange();
     const { drawn } = view;
-    const isPlaced = drawn?.diagram.id === diagramId && drawn.isWide === isWidePane(drawn.diagram);
-    if (!left && isPlaced && drawn.cards.has(nodeId)) {
+    if (!left && drawn?.diagram.id === diagramId && isDrawnRight() && drawn.cards.has(nodeId)) {
       select(nodeId, { show: false, centre: true });
 
       return;
@@ -996,7 +1093,8 @@ export function diagramView({
   let codeSynced = null;
 
   // Follows the code pane's line `line` (1-based) of the file at `path`, or nothing with null:
-  // rings the drawn diagram's node for it, and pans to that node when it is wholly off screen.
+  // rings the drawn diagram's node for it, and pans to that node when it is wholly off screen. The
+  // part of the diagram near the file is drawn when it is another file's (`partOf`).
   // It never opens another diagram, and never pans while the pane is dragged.
   function followCode(path, line) {
     const nextCode = path && line ? { path, line } : null;
@@ -1009,11 +1107,17 @@ export function diagramView({
     }
 
     view.code = nextCode;
+    const isOther = path !== null && path !== view.file;
+    if (isOther) Object.assign(view, { file: path, wholeFor: null });
     if (!view.shown || !view.drawn) return;
+
+    const before = view.codeNode;
+    if (isOther) drawDiagram(view.drawn.diagram);
+    if (!view.drawn) return;
 
     codeSynced = view.drawn;
     const next = codeNodeNow();
-    if (next === view.codeNode) return;
+    if (next === before) return;
 
     view.codeNode = next;
     syncRings();
