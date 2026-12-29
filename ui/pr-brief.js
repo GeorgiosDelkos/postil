@@ -4,13 +4,25 @@
 
 import { changedImages } from "./changed-images.js";
 import { hero, pill } from "./cockpit-parts.js";
-import { highlightDiffContainer, languageForPath, renderDiffText } from "./diff-parts.js";
-import { countText, el, errorText, plainButton, seenCode } from "./dom.js";
+import { highlightDiffContainer } from "./diff-parts.js";
+import { countText, el, errorText, plainButton } from "./dom.js";
+import {
+  diffLine,
+  drawLines,
+  entriesOf,
+  FILE_LINES,
+  fileHead,
+  FILES_SHOWN,
+  foldsInSight,
+  hiddenFlag,
+  OPEN_LINES,
+  sizeText,
+} from "./file-diff.js";
 import { briefOf, filesLabel, formatAge, isReviewAsked, reviewNeed } from "./hub.js";
 import { fetchJson, queryOf } from "./hub-load.js";
 import { plainTitle } from "./line-model.js";
 import { fillInlineMarkdown, fillMarkdown, isLongText, wordsOf } from "./markdown-view.js";
-import { movedSays, noLinesSays, parsePatch } from "./patch.js";
+import { movedSays, parsePatch } from "./patch.js";
 import { prConversations } from "./pr-comments.js";
 import { reviewFindings, showsFound } from "./pr-found.js";
 import { ownReviews } from "./pr-own-review.js";
@@ -18,29 +30,13 @@ import { filesSince, placeAmongAll, sinceReviews } from "./pr-since.js";
 import { viewedFiles } from "./pr-viewed.js";
 import { segmented } from "./settings-controls.js";
 import { uiIcon } from "./ui-icons.js";
-import { hasUnseen, written } from "./unseen.js";
+import { written } from "./unseen.js";
 
-// A change of this many lines at most is shown whole at once; of a longer one, each file opens
-// with a click.
-const OPEN_LINES = 80;
-// The most lines of a file drawn at first, and the most files listed.
-const FILE_LINES = 400;
-// How many more a click draws, and the most of one line: a file may be 1 MiB of either.
-const MORE_LINES = 2000;
-const LINE_CHARS = 2000;
-const FILES_SHOWN = 100;
 // The diffs kept, the last read first to stay.
 const DIFFS_KEPT = 12;
 // How long changes that are here wait to know whether the engineer reviewed them before.
 const SINCE_WAIT_MS = 3000;
 const MAX_TEXT = 60_000;
-
-const SIGNS = { add: "+", del: "−" };
-const STATUS = {
-  added: ["plus", "done", "Added"],
-  deleted: ["minus", "fail", "Deleted"],
-  modified: ["pencil", "info", "Changed"],
-};
 
 // What the head of the brief says of pull request `item`: `{ tone, icon, title, why, busy }`.
 // `reviewed` is whether a review of it as it is now is done, which ends the question, and
@@ -669,8 +665,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     const head = el("header", "brief-section-head");
     const added = item.additions ?? 0;
     const removed = item.deletions ?? 0;
-    const size = el("span", "brief-size num");
-    size.append(el("span", "is-added", `+${added}`), el("span", "is-removed", `−${removed}`));
+    const size = sizeText(added, removed);
     head.append(uiIcon("diff"), el("strong", "", "Changes"), count, size);
     if (added + removed > 0) {
       const bar = el("span", "brief-bar");
@@ -712,26 +707,9 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   // opens, `drawn` of them at least. `onViewed()` runs once it was ticked Viewed, or no longer is.
   // `from` is the commit it changed since, or null for where the pull request left its base.
   function fileRow(item, file, { notes, isOpen, drawn, onViewed, from }) {
-    const [icon, tone, word] = STATUS[file.status] ?? STATUS.modified;
     const row = el("details", "brief-file");
     row.dataset.path = file.path;
-    const head = el("summary", `tone-${tone}`);
-    head.dataset.focusKey = `brief-file:${file.path}`;
-    const moved = movedSays(file);
-    head.title = [`${word}: ${written(file.path)}`, moved].filter(Boolean).join("\n");
-    const cut = file.path.lastIndexOf("/") + 1;
-    const path = el("span", "brief-file-path");
-    path.append(
-      el("span", "brief-quiet", written(file.path.slice(0, cut))),
-      el("span", "", written(file.path.slice(cut))),
-    );
-    const size = el("span", "brief-size num");
-    size.append(
-      el("span", "is-added", `+${file.added}`),
-      el("span", "is-removed", `−${file.removed}`),
-    );
-    head.append(uiIcon(icon), path);
-    if (moved) head.append(el("span", "brief-quiet", file.from ? "Renamed" : "Mode changed"));
+    const head = fileHead(file);
     if (notes.length > 0) {
       const flag = el("span", "brief-flag");
       flag.append(uiIcon("eye"), el("span", "", "Look here"));
@@ -743,24 +721,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     said.hidden = true;
     head.append(said);
 
-    if (hidesText(file)) {
-      const flag = el("span", "brief-flag");
-      flag.append(uiIcon("alertTriangle"), el("span", "", "Hidden characters"));
-      flag.title = "It adds characters that are not drawn, and may hide what the text says";
-      head.append(flag);
-    }
-
-    // Folded from far down in it, what follows would pass by: its row stays in sight.
-    const fold = () => {
-      row.open = false;
-      row.scrollIntoView({ block: "nearest" });
-    };
-    head.addEventListener("click", (event) => {
-      if (!row.open || event.defaultPrevented) return;
-
-      event.preventDefault();
-      fold();
-    });
+    head.append(...hiddenFlag(file));
+    const fold = foldsInSight(row, head);
     const ticked = tickedOf(file);
     const onTick = (isDone) => {
       if (isDone) fold();
@@ -772,7 +734,12 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     const [news, button] = ticked
       ? viewedTick(pullOf(item), ticked, onTick)
       : [el("span", "brief-quiet", "No longer among its changes"), ""];
-    head.append(news, size, button, uiIcon("chevronDown", "brief-chevron"));
+    head.append(
+      news,
+      sizeText(file.added, file.removed),
+      button,
+      uiIcon("chevronDown", "brief-chevron"),
+    );
     row.append(head);
 
     let isDrawn = false;
@@ -787,6 +754,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
         row.append(says);
       }
 
+      const moved = movedSays(file);
       if (moved) row.append(el("div", "brief-says", moved));
 
       const images = changedImages(file, ({ path: at, isBefore }) =>
@@ -805,7 +773,11 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
           placeAmongAll(entry) &&
           isCommented(item, file.path, placeAmongAll(entry)),
       );
-      drawLines(item, box, file, 0, Math.max(FILE_LINES, last + 1, drawn));
+      drawLines(box, file, {
+        most: Math.max(FILE_LINES, last + 1, drawn),
+        rowsOf: (entry, lang) => lineRows(item, file, entry, lang),
+        onDrawn: () => showSaidSoon(item),
+      });
     };
     drawing.set(row, draw);
     row.addEventListener("toggle", draw);
@@ -825,18 +797,6 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
 
     return `api/hub/pull/image?${query}`;
   }
-
-  // Whether what `file` adds, or its name, holds a character that is not drawn, but for the mark
-  // of its encoding that a file may start with.
-  const hidesText = ({ path, hunks }) =>
-    hasUnseen(path) ||
-    hunks.some(({ lines }) =>
-      lines.some((line) => {
-        const text = line.new === 1 ? line.text.replace(/^\ufeff/u, "") : line.text;
-
-        return line.kind === "add" && hasUnseen(text);
-      }),
-    );
 
   // The button that ticks `file` of `pull` Viewed, or takes that back, and before it, when the
   // file has other changes than those viewed, a word of that. `onTick(isViewed)` runs after.
@@ -865,74 +825,19 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     return [news, button];
   }
 
-  // A hunk's header is an entry of `file`, as each of its lines is.
-  const entriesOf = (file) => file.hunks.flatMap(({ header, lines }) => [{ header }, ...lines]);
-
-  // Draws up to `most` entries of `file` of `item`'s diff into `box`, from entry `start` on.
-  function drawLines(item, box, file, start, most) {
-    const entries = entriesOf(file);
-    if (entries.length === 0) {
-      box.append(el("div", "brief-says", noLinesSays(file)));
-
-      return;
-    }
-
-    const part = el("div");
-    const lang = languageForPath(file.path);
-    const shown = entries.slice(start, start + most);
-    for (const entry of shown) {
-      part.append(entry.header === undefined ? lineRow(item, file, entry, lang) : hunkRow(entry));
-      const place = entry.header === undefined ? placeAmongAll(entry) : null;
-      const written = place && writtenOn(item, file.path, place);
-      if (written) part.append(written);
-    }
-    box.append(part);
-
-    const left = entries.length - start - shown.length;
-    if (left > 0) {
-      const step = Math.min(left, MORE_LINES);
-      const of = left > step ? ` of ${left}` : "";
-      const more = pill(`Show ${countText(step, "more line")}${of}`, () => {
-        const isFocused = document.activeElement === more;
-        more.remove();
-        drawLines(item, box, file, start + shown.length, MORE_LINES);
-        // The keyboard stays where it was: on the next such button, or on the file.
-        const next = box.querySelector(".brief-more") ?? box.parentElement.querySelector("summary");
-        if (isFocused) next.focus({ preventScroll: true });
-      });
-      more.classList.add("brief-more");
-      box.append(more);
-    }
-
-    // Once the section is on the page: what is not there is not coloured.
-    requestAnimationFrame(() => void highlightDiffContainer(part));
-    showSaidSoon(item);
-  }
-
-  const hunkRow = ({ header }) => seenCode("div", "changes-hunk", header);
-
-  // A line of `file`: its number, on the side it is on, takes a comment where all changes of the
-  // pull request hold the line.
-  function lineRow(item, file, entry, lang) {
-    const text =
-      entry.text.length > LINE_CHARS ? `${entry.text.slice(0, LINE_CHARS)}… (cut)` : entry.text;
-    const row = el("div", `changes-line ${entry.kind}`);
+  // A line of `file`, and what the engineer wrote on it: its number, on the side it is on, takes a
+  // comment where all changes of the pull request hold the line.
+  function lineRows(item, file, entry, lang) {
     const place = placeAmongAll(entry);
-    if (place && place.old !== null) row.dataset.old = place.old;
-    if (place && place.new !== null) row.dataset.new = place.new;
-    const own = entry.kind === "del" ? entry.old : entry.new;
-    const number = place
-      ? numberButton(item, file.path, place, row)
-      : el("span", "changes-number", String(own));
-    const other = entry.kind === "del" ? entry.new : entry.old;
-    const plain = el("span", "changes-number", other === null ? "" : String(other));
-    row.append(
-      ...(entry.kind === "del" ? [number, plain] : [plain, number]),
-      el("span", "changes-sign", SIGNS[entry.kind] ?? " "),
-      renderDiffText(text, null, lang),
-    );
+    if (!place) return [diffLine(entry, lang)];
 
-    return row;
+    const row = diffLine(entry, lang);
+    const [first, second] = row.querySelectorAll(".changes-number");
+    (entry.kind === "del" ? first : second).replaceWith(numberButton(item, file.path, place, row));
+    if (place.old !== null) row.dataset.old = place.old;
+    if (place.new !== null) row.dataset.new = place.new;
+
+    return [row, writtenOn(item, file.path, place)].filter(Boolean);
   }
 
   // What the pull request is for: the open issues it closes or names, each with its own words at

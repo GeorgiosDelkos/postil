@@ -28,8 +28,8 @@ import { uiIcon } from "./ui-icons.js";
 import { written } from "./unseen.js";
 import { closedWords, filesLabel, PRIORITY_META, issueHasOpenPr, openPrInfo } from "./hub.js";
 import { runToShowOf } from "./hub-model-pipelines.js";
-import { autopilotAsksWhy, isPipelineActive, prNumberOf } from "./runs-overview.js";
-import { isItemLaneDiscarded } from "./pipeline-rules.js";
+import { isPipelineActive, prNumberOf } from "./runs-overview.js";
+import { isItemLaneDiscarded, opensElsewhere } from "./pipeline-rules.js";
 
 // How long Review stays "Starting…" after its request returned, for the review to show as
 // running: after that it can be asked for again.
@@ -76,6 +76,7 @@ export function stagePages({
   linkedOpenIssuesForPr,
   markHubPrReady,
   stageMerge,
+  openPrThere,
   paletteButton,
   nextButton,
   render,
@@ -330,21 +331,8 @@ export function stagePages({
     if (endedBefore) return endedBefore;
 
     // Only work done there is ready for its draft; work under way leads to Build below.
-    const doneThere = !selected.isActiveRepo && pipe?.status === "completed";
-    const asks = autopilotAsksWhy(pipe);
-    if (doneThere && !["applied", "discarded"].includes(pipe.threadState)) {
-      return buildStageFallbackCard({
-        icon: "pr",
-        tone: asks ? "you" : "rest",
-        title: asks
-          ? "Autopilot stopped to ask you"
-          : `Ready for a pull request in ${selected.repoName}`,
-        sub: asks ? `${asks[0].toUpperCase()}${asks.slice(1)}.` : null,
-        hint: `Pipeline ${pipe.id} is done. Switch to that repository to open its draft.`,
-        primaryLabel: `Switch to ${selected.repoName}`,
-        onPrimary: at.switchRepo,
-      });
-    }
+    const opensThere = !selected.isActiveRepo && opensElsewhere(pipe);
+    if (opensThere) return openPrThere(selected, pipe, at.switchRepo);
 
     const left = laneLeft(at);
 

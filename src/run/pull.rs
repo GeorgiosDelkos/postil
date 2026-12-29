@@ -227,6 +227,18 @@ pub(crate) struct OpenedPullRequest {
     pub(crate) changed_files: u64,
 }
 
+/// What the pull request of a thread would hold if it was opened now
+/// ([`Runner::preview_pull_request`]), for the engineer to read before they open it.
+#[derive(Debug, Serialize)]
+pub(crate) struct PullPreview {
+    title: String,
+    body: String,
+    /// The commit it would be opened at, which the page sends back to open that one alone.
+    tip: String,
+    #[serde(flatten)]
+    diff: crate::repo::PageDiff,
+}
+
 /// A pull request ready to be opened: what the checks found, for the job.
 #[derive(Debug)]
 struct Opening {
@@ -350,7 +362,10 @@ impl Runner {
     /// Opens a draft pull request from thread `id`'s branch into the branch `HEAD` was on at
     /// send (module docs): checks what it can here, then pushes the branch and runs
     /// `gh pr create` on a thread of its own, which records the URL in the thread, or the
-    /// failure in [`PullWork`], and tells the page.
+    /// failure in [`PullWork`], and tells the page. `after` is called once that work has ended and
+    /// is no longer under way: with why it failed, or `None` when the pull request is open. Not
+    /// called when this returns an error, as nothing was started. With `checked`, the one commit
+    /// it may be opened at.
     ///
     /// # Errors
     ///
@@ -358,20 +373,9 @@ impl Runner {
     /// [`Error::RunElsewhere`] while another window holds its lock; [`Error::BadRequest`] for
     /// no open or evicted thread `id`, one that only reads, one with a pull request already, or
     /// one whose pull request work is under way; [`Error::PullRequestRefused`] with the reason
-    /// (module docs); as [`thread::check`], for work Postil did not commit; and the git errors.
-    pub(crate) fn open_pull_request(self: &Arc<Self>, id: &str) -> Result<()> {
-        self.open_pull_request_then(id, None, |_| {})
-    }
-
-    /// [`Runner::open_pull_request`], with `after` called once the work it started has
-    /// ended and is no longer under way: with why it failed, or `None` when the pull request
-    /// is open. Not called when this returns an error, as nothing was started. With `checked`,
-    /// the one commit it may be opened at.
-    ///
-    /// # Errors
-    ///
-    /// As [`Runner::open_pull_request`], and as [`refuse_unchecked`].
-    pub(crate) fn open_pull_request_then(
+    /// (module docs); as [`thread::check`], for work Postil did not commit; as
+    /// [`refuse_unchecked`]; and the git errors.
+    pub(crate) fn open_pull_request(
         self: &Arc<Self>,
         id: &str,
         checked: Option<&str>,
@@ -473,11 +477,37 @@ impl Runner {
         Ok(())
     }
 
-    /// The checks of [`Runner::open_pull_request`] that need no network, under the thread's
-    /// lock, which the returned opening holds.
-    fn check_opening(&self, id: &str) -> Result<Opening> {
+    /// What the pull request of thread `id` would hold if it was opened now: the title and text
+    /// [`Runner::open_pull_request`] gives it, and the changes of the commits it would push. Takes
+    /// no lock and starts nothing, so opening it checks everything again.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoHome`]; [`Error::BadRequest`] for a thread none can be opened from; as
+    /// [`thread::check`], for work Postil did not commit; and the git errors.
+    pub(crate) fn preview_pull_request(&self, id: &str) -> Result<PullPreview> {
         let home = self.home.as_deref().ok_or(Error::NoHome)?;
-        let lock = self.hold_idle_thread(id)?;
+        let thread = self.thread_to_open(id)?;
+        let tip = thread::check(&self.repo, home, &thread)?;
+        let diff = self.repo.diff(&thread.fork, &tip)?;
+        let changed = self.repo.changed_paths(&thread.fork, &tip)?;
+        let (title, body) = self.pull_request_text(id, &changed);
+
+        Ok(PullPreview {
+            title,
+            body,
+            tip,
+            diff,
+        })
+    }
+
+    /// Thread `id`, which a pull request can be opened from.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] for no open or evicted thread `id`, one that only reads, or one with
+    /// a pull request already, and as [`thread::find`].
+    fn thread_to_open(&self, id: &str) -> Result<Thread> {
         let thread = match thread::find(&self.repo, id)? {
             Some(thread) if !thread.state.ended() => thread,
             _ => return Err(Error::BadRequest(format!("there is no open thread {id}"))),
@@ -494,6 +524,16 @@ impl Runner {
                 pull.url
             )));
         }
+
+        Ok(thread)
+    }
+
+    /// The checks of [`Runner::open_pull_request`] that need no network, under the thread's
+    /// lock, which the returned opening holds.
+    fn check_opening(&self, id: &str) -> Result<Opening> {
+        let home = self.home.as_deref().ok_or(Error::NoHome)?;
+        let lock = self.hold_idle_thread(id)?;
+        let thread = self.thread_to_open(id)?;
 
         // The record is a file a hand edit can change: only Postil's branches are pushed.
         if !thread.branch.starts_with("postil/") {
@@ -711,7 +751,7 @@ impl Runner {
     }
 
     /// [`Runner::push_pull_request`], with `checked` and `after` as
-    /// [`Runner::open_pull_request_then`] takes them.
+    /// [`Runner::open_pull_request`] takes them.
     ///
     /// # Errors
     ///

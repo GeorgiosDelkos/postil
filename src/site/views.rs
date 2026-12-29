@@ -361,7 +361,7 @@ pub(super) struct ApplyThreadBody {
     pub(super) seen: Option<Vec<String>>,
 }
 
-/// The body of the `POST` routes under `/api/thread`: `apply`, `discard`, `pr`, `pr/state`,
+/// The body of the `POST` routes under `/api/thread`: `apply`, `discard`, `pr/state`,
 /// `pr/push`, `pr/ready`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -371,6 +371,15 @@ pub(super) struct ThreadBody {
     /// For `discard`: what the page told the engineer is only in the thread's worktree, which
     /// they end all the same ([`crate::run::Runner::tell_only_here`]).
     pub(super) seen: Option<Vec<String>>,
+}
+
+/// The body of `POST /api/thread/pr`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct OpenThreadPrBody {
+    pub(super) thread: String,
+    /// The commit the page showed, the only one it may be opened at.
+    pub(super) tip: Option<String>,
 }
 
 /// The body of `POST /api/thread/pr/merge`.

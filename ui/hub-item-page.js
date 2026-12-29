@@ -34,7 +34,8 @@ export function writesInPage(dom) {
 }
 
 // `work` is the Hub's items (hub-work.js), `renderStagePage` draws a stage's own page,
-// `mergeSays` what a merge from it says (hub-merge.js), and `nextKey` names what waits next.
+// `mergeSays` what a merge from it says (hub-merge.js), `openPrSays` what its Open PR stage does of
+// work elsewhere (hub-open-pr.js), and `nextKey` names what waits next.
 export function itemPage({
   ui,
   work,
@@ -43,6 +44,7 @@ export function itemPage({
   findPlanForIssue,
   renderStagePage,
   mergeSays,
+  openPrSays,
   nextKey,
   backToLine,
   render,
@@ -184,6 +186,9 @@ export function itemPage({
       mergeSubMode,
       Boolean(availEmbedKey),
       activeStage?.id === "merge" ? mergeSays(selected, availEmbedKey) : null,
+      activeStage?.id === "open_pr"
+        ? openPrSays(selected, selected.pipeline ?? selected.hubItem?.pipeline)
+        : null,
     ]);
 
     const wbFocused = dom.workbenchCol.contains(document.activeElement);

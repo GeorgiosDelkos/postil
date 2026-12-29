@@ -4570,6 +4570,136 @@ test("with two repositories, the stages of a lane ended in the one not open say 
   assert.equal(await page.locator("#repo-name").textContent(), repo.name);
 });
 
+// Work done in the repository that is not open: its Open PR stage shows what the pull request
+// would hold and opens it there, at the commit shown, never opening the repository.
+test("with two repositories, the one not open shows its finished work and opens its pull request in place", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const state = { tip: "a".repeat(40), pullRequest: null, reads: 0 };
+  const issue = () => ({
+    repoPath: "/api",
+    repoName: "api",
+    kind: "issue",
+    number: 6,
+    title: "Greet by name",
+    url: "https://github.com/o/api/issues/6",
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "sam",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+    isDraft: false,
+    checks: [],
+    additions: 0,
+    deletions: 0,
+    changedFiles: 0,
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    pipeline: {
+      id: "R9",
+      lane: "easy",
+      status: "completed",
+      currentStage: 0,
+      stages: [
+        { kind: "implement", label: "Build", agent: "Fake", status: "completed", runId: "R9" },
+      ],
+      activeRunId: null,
+      createdAt: 1,
+      prReviewSubmitted: false,
+      writablePr: false,
+      threadState: "open",
+      pullRequest: state.pullRequest,
+    },
+  });
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: {
+        ...(await response.json()),
+        repos: [
+          { path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 },
+          { path: "/api", name: "api", selected: true, exists: true, lastSynced: 1 },
+        ],
+        items: [issue()],
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  await page.route(/\/api\/thread\/pr\/preview/, (route) => {
+    state.reads += 1;
+    const patch = [
+      "diff --git a/src/greet.rs b/src/greet.rs",
+      "new file mode 100644",
+      "--- /dev/null",
+      "+++ b/src/greet.rs",
+      "@@ -0,0 +1,1 @@",
+      `+// ${state.reads === 1 ? "first" : "second"} try`,
+      "",
+    ].join("\n");
+
+    return route.fulfill({
+      json: {
+        title: "Greet by name",
+        body: "Prints a **name**.",
+        tip: state.tip,
+        patch,
+        tooLarge: [],
+        cutShort: false,
+      },
+    });
+  });
+  const asked = [];
+  await page.route(/\/api\/thread\/pr\?/, (route) => {
+    const { searchParams } = new URL(route.request().url());
+    const body = route.request().postDataJSON();
+    asked.push([searchParams.get("repo"), body]);
+    if (asked.length === 1) {
+      state.tip = "b".repeat(40);
+
+      return route.fulfill({ status: 400, body: "the work went on" });
+    }
+
+    state.pullRequest = { url: "https://github.com/o/api/pull/7", state: "open", isDraft: true };
+
+    return route.fulfill({ json: {} });
+  });
+  await page.route(/\/api\/thread\?id=R9/, (route) =>
+    route.fulfill({ json: { id: "R9", state: "open", pullRequest: state.pullRequest } }),
+  );
+  await openHubView(page);
+  const pane = page.locator("#hub .hub-stage-workbench");
+  await openLane(page, "issue:/api::6");
+  await stageOf(page, "open_pr").click();
+
+  // What it would hold, its text drawn and its short change open.
+  await pane.getByText("Ready for a pull request in api").waitFor();
+  await pane.locator(".hub-prose strong", { hasText: "name" }).waitFor();
+  await pane.locator(".changes-line.add", { hasText: "first try" }).waitFor();
+
+  // Refused, as the work went on: why is said, and the work read again.
+  const open = pane.locator(".dock-main", { hasText: "Open PR in api" });
+  await open.click();
+  await pane.locator(".hub-banner", { hasText: "the work went on" }).waitFor();
+  await pane.locator(".changes-line.add", { hasText: "second try" }).waitFor();
+
+  await open.click();
+  // Opened, the page goes on to its review.
+  await pane.getByText("Draft PR #7 · not reviewed").waitFor();
+  assert.deepEqual(asked, [
+    ["/api", { thread: "R9", tip: "a".repeat(40) }],
+    ["/api", { thread: "R9", tip: "b".repeat(40) }],
+  ]);
+  assert.equal(await page.locator("#repo-name").textContent(), repo.name, "never opened");
+});
+
 // #311: with two repositories, a pull request of the one not open is merged from its Merge
 // stage in place: the merge goes to that repository's runner by its path and the thread's id,
 // a refusal there is said in the stage, no switch is offered or made, and the open project
