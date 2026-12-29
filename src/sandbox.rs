@@ -1468,6 +1468,15 @@ mod tests {
             ),
             ("/opt/homebrew/bin/claude", AgentKind::Claude),
             ("npx -y @zed-industries/codex-acp", AgentKind::Codex),
+            // The copies Postil keeps and starts in place of `npx` (`adapters.rs`).
+            (
+                "/Users/dev/.postil/adapters/claude-agent-acp/0.120.1/node_modules/.bin/claude-agent-acp",
+                AgentKind::Claude,
+            ),
+            (
+                "/Users/dev/.postil/adapters/codex-acp/0.16.0/node_modules/.bin/codex-acp",
+                AgentKind::Codex,
+            ),
             ("/Users/claude/.grok/bin/grok agent stdio", AgentKind::Grok),
             ("/Users/dev/.local/bin/agy acp", AgentKind::Antigravity),
             ("opencode acp", AgentKind::OpenCode),

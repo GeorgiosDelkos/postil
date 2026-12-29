@@ -187,6 +187,11 @@ them in Settings (`Cmd-,`):
 | Grok        | `grok agent stdio`                             |
 | OpenCode    | `opencode acp`                                 |
 
+Claude and Codex speak ACP through an adapter from npm. Postil installs each under
+`~/.postil/adapters`, looks for a newer release as it starts and every hour, and starts the
+agent from that copy in place of `npx`, so you update only the agent's own program. Until the
+first install is done, or without `npm`, the command runs as the table shows it.
+
 You can add any other agent by name and command in Settings. Settings also choose the agent
 notes go to by default and the reviewers, in order, for a review, each with a model picked from
 the list the agent itself reports ("Agent default" keeps the agent's own). A model the agent no
@@ -373,6 +378,7 @@ Read it before a change of any size.
 | `src/anchor.rs`        | Finding a note's lines again in the file as it is now              |
 | `src/highlight.rs`     | Syntax colors (single-file & batched) with a shared watchdog       |
 | `src/definitions.rs`   | Go to definition: an index of where each name is defined           |
+| `src/adapters.rs`      | Installing Claude's and Codex's ACP adapters and keeping them current |
 | `src/agents.rs`        | Detecting the agents on the `PATH`                                 |
 | `src/sandbox.rs`       | macOS Seatbelt wrapper for PRs, Autopilot's work and issue planning |
 | `src/settings.rs`      | Settings and `settings.json`                                       |

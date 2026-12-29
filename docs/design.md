@@ -681,6 +681,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/layout.rs`, `ui/panes.js` | The pane widths (the file list, the tray, the map), `~/.config/postil/layout.json`, and the rules for dragging and fitting them. |
 | `src/kept.rs`, `ui/kept.js` | What the engineer wrote and did not send, and the files they ticked Viewed, `~/.config/postil/kept.json`, the same in every window ("What is written and not sent"). |
 | `src/settings.rs` | The settings, `~/.config/postil/settings.json`, and their rules. |
+| `src/adapters.rs` | The ACP adapters from npm that Postil installs under `~/.postil/adapters` and keeps current: asking for the latest release, installing it, and the program a catalog command starts in place of `npx`. |
 | `src/agents.rs` | The agent catalog, the login shell's `PATH`, and finding installed agents. |
 | `src/panics.rs` | The log of panics, and catching one on a thread that others wait for ("When Postil's own code panics"). |
 | `src/child.rs` | Running a program to its end (`git`, `gh`, a quota probe, a `hippius-mem` command): in a process group of its own, its output read within a cap, held to a time limit, after which the whole group is killed. |
@@ -2651,6 +2652,42 @@ Mac. Antigravity runs through its CLI, `agy`, which replaced the older `gemini` 
 | OpenCode | `opencode` | `opencode acp` | Native. Started with `OPENCODE_CONFIG_CONTENT` rules that make it ask for edits, commands and fetches, and with `OPENCODE_DISABLE_PROJECT_CONFIG`, so no plugin, tool or MCP server of the repository's runs in it ("Repository code in OpenCode"). |
 
 Cursor's CLI (`cursor-agent`) had no ACP mode on 2026-11-22, so it is not in the catalog.
+
+**Adapters Postil keeps** (`src/adapters.rs`; asked for by the owner on 2026-12-29: the engineer
+updates only the agent's own program). Claude's and Codex's adapters are packages of npm that
+bring their own copy of the agent, and `npx -y <package>` never updates what it runs: a copy
+installed globally for the `npm` it belongs to, however old, wins over the registry's. A Mac with
+claude-agent-acp 0.94.0 installed under nvm, the first `npx` on the login shell's `PATH`, offered
+Opus 5.5 while 0.120.1 offered Opus 5.6, and emptying npm's cache changed nothing. So Postil holds
+a copy of its own, `~/.postil/adapters/<bin>/<version>`, with the version agents start named in
+`<bin>/current`:
+
+- **The check** runs on a thread as the app loads and every hour after (`Site::start_keeping_adapters`),
+  for each adapter whose agent is installed: `npm view --prefix ~/.postil/adapters <package>
+  version`, and for a release it does not have `npm install --prefix <its folder>
+  --ignore-scripts <package>@<version>`. `current` is written once the install left the program,
+  and the agents are then asked for their models again. A check that fails changes nothing and
+  is made again at the next.
+- **The start** (`acp/connection.rs`, `Process::spawn`): a command that is exactly the catalog's
+  `npx -y <package>` starts the current copy's program, `node_modules/.bin/<bin>`. Any other
+  command, a custom agent's included, runs as it is written, and so does the catalog's until a
+  first install is done or where `npm` is missing. The command itself stays the agent's name in
+  the settings, the kept sessions and the model lists, so an update changes none of them.
+- **Why not `npx <package>@latest`** (tried first, PR #658): it asks the registry at every
+  start, from the worktree the agent starts in, and npm reads that folder's `.npmrc`. A
+  repository could then name the registry the adapter's code comes from at each start, and one
+  whose registry lacks the package would stop the agent there. A registry that takes the
+  connection and stays silent also held a start for minutes. With `--prefix`, npm takes its
+  project from Postil's folder and reads no repository's `.npmrc` (npm 11.20.0, 2026-12-29: an
+  install started so, from a folder whose `.npmrc` names a dead registry, went to npm's own).
+  No start asks the registry at all.
+- **In the sandbox** an agent reads and starts the copy and cannot write it: only its worktree
+  and `~/.postil/sandbox-cache` are writable there, so an untrusted run cannot change what a
+  later run starts.
+- **Old versions** stay a week after their install, since an agent started from one goes on
+  starting programs out of it, and are removed by a later check. Claude's adapter is some
+  420 MB a version (0.120.1).
+- Two windows do not install at once: every change is made under `~/.postil/adapters/lock`.
 
 An agent is installed when its program is on the search path: the login shell's `PATH`, then
 the app's own. An app opened from the Dock gets launchd's short `PATH`, which misses

@@ -32,6 +32,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
+use std::time::Duration;
 
 use serde::Serialize;
 use wry::http::{Method, Request, StatusCode};
@@ -50,6 +51,7 @@ use self::views::{
     EditNote, FileView, HighlightBatchBody, HighlightBody, HighlightView, LiveRun, LocalOnly,
     MAX_HIGHLIGHT_BATCH, OpenEditorBody, RepoInfo,
 };
+use crate::adapters;
 use crate::agents::{self, Scanner};
 use crate::autopilot::AutopilotManager;
 use crate::definitions::Definitions;
@@ -77,6 +79,10 @@ use crate::usage::{
 
 /// The settings' file name in the configuration directory.
 const SETTINGS_FILE: &str = "settings.json";
+
+/// How often the registry is asked for a newer adapter. Arbitrary: releases are days apart,
+/// asking is one request, and a model list is asked for again as often (`models.rs`).
+const ADAPTER_CHECK: Duration = Duration::from_hours(1);
 
 /// The site the page talks to, with the start-up project open (see [`startup_repo`]), and
 /// the settings the window starts with.
@@ -482,6 +488,7 @@ impl Site {
         }
 
         self.start_loading_models();
+        self.start_keeping_adapters();
 
         let weak_events = Arc::downgrade(self);
         self.hub.set_event_listener(Arc::new(move |events, items| {
@@ -555,6 +562,52 @@ impl Site {
             std::thread::Builder::new()
                 .name("model-lists".to_owned())
                 .spawn(load),
+        );
+    }
+
+    /// Keeps the adapters of the installed agents current ([`crate::adapters`]), on a thread of
+    /// its own: at once, then every [`ADAPTER_CHECK`] while the window is open. After an update
+    /// the agents are asked for their models again, since a new adapter may offer others. A
+    /// check that fails is made again at the next: the agents start as they did.
+    fn start_keeping_adapters(self: &Arc<Self>) {
+        let Some(root) = adapters::root() else {
+            return;
+        };
+        let agents = self.agents.clone();
+        let weak = Arc::downgrade(self);
+        let keep = move || {
+            loop {
+                let path = agents.wait();
+                let installed = |adapter: &&adapters::Adapter| {
+                    agents::built_in(adapter.agent)
+                        .is_some_and(|agent| agents::find_program(agent.program, &path).is_some())
+                };
+                let updated = adapters::ADAPTERS
+                    .iter()
+                    .filter(installed)
+                    .filter(|adapter| adapters::keep_current(adapter, &root, &path) == Ok(true))
+                    .count();
+
+                // Holds no site while it waits, and ends with the window.
+                match weak.upgrade() {
+                    Some(site) if !site.is_closing() => {
+                        if updated > 0 {
+                            site.models.rescan();
+                            site.load_models();
+                        }
+                    }
+                    _ => return,
+                }
+
+                std::thread::sleep(ADAPTER_CHECK);
+            }
+        };
+
+        // With no thread to be had, the agents start as their commands are written.
+        drop(
+            std::thread::Builder::new()
+                .name("adapters".to_owned())
+                .spawn(keep),
         );
     }
 
