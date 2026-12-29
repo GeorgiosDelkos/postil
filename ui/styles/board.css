@@ -274,7 +274,7 @@
   height: 14px;
 }
 
-/* The repository's name takes the room its card has, and gives way before the number does. */
+/* The repository's name takes the room its card has, and gives way before the numbers do. */
 .board .line-tag.is-repo {
   display: flex;
   gap: 4px;
@@ -288,9 +288,7 @@
 }
 
 .board-from {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  flex: none;
 }
 
 .board-head .line-asked {

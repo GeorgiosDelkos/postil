@@ -8436,12 +8436,13 @@ test("a note has a tick on the code's right edge, and its card lights its line",
     }).observe(document.querySelector("#notes"), { childList: true });
   });
   let failing = false;
+  let body = "Half-way. Again.";
   await page.route("**/api/notes", async (route) => {
     if (failing) return route.fulfill({ status: 500, body: "the notes are unreadable" });
 
     const response = await route.fetch();
     const reply = await response.json();
-    reply.notes[0].body = "Half-way. Again.";
+    reply.notes[0].body = body;
 
     return route.fulfill({ response, json: reply });
   });
@@ -8461,6 +8462,20 @@ test("a note has a tick on the code's right edge, and its card lights its line",
   await page.mouse.move(1, 1);
   await page.locator(".note-item.note-lit").waitFor({ state: "detached" });
   assert.equal(await page.locator(".ln.note-lit").count(), 0);
+
+  // The keyboard's card is lit by the focus put back on it, and only while it has the focus.
+  const redraw = async (text) => {
+    body = text;
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await page.locator("#notes .note-item").filter({ hasText: text }).waitFor();
+  };
+  const send = card.locator('[data-focus-key^="send:"]');
+  await send.focus();
+  await redraw("Half-way. Kept.");
+  assert.equal(await page.locator(".note-lit").count(), 2, "the card and its line");
+  await send.evaluate((button) => button.removeAttribute("data-focus-key"));
+  await redraw("Half-way. Lost.");
+  assert.equal(await page.locator(".note-lit").count(), 0);
 });
 
 test("a run's dialog shows what the team recorded about its notes and changes", async (t) => {

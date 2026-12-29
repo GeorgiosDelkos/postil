@@ -1556,7 +1556,7 @@ export function runsView({
         tone: STAGE_TONE[planStages.at(-1)?.status] ?? "done",
         icon: "plan",
         agent: planStages[0]?.agent,
-        title: pipeline.plan?.summary ? titleLine(pipeline.plan.summary) : "The plan",
+        title: titleLine(pipeline.plan?.summary) || "The plan",
       }),
       {},
       sections,
