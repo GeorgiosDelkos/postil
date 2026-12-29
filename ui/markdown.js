@@ -166,9 +166,11 @@ function blocksOf(inputLines, depth) {
       blocks.push(...html.blocks());
       index = html.end;
       if (html.trailing.trim()) {
-        // What follows the closing tag on its line is a line of its own.
-        lines.splice(index + 1, 0, html.trailing);
-        details.added(index + 1);
+        // What follows the closing tag on its line is a line of its own, read next in that one's
+        // place: put in after it, it would move every line to come, for each such tag.
+        lines[index] = html.trailing;
+        details.cut(index);
+        index -= 1;
       }
 
       continue;

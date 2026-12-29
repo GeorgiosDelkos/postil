@@ -1635,7 +1635,7 @@ test("a <details> whose tag follows another block's closing tag folds, as on mai
     (n) => `${"<div>x</div><details>\n".repeat(n)}${"</details>\n".repeat(n)}`,
     (n) => "<div>x</div> <details>\n<details>\nx\n</details>\n".repeat(n),
   ]) {
-    assertLinear(markdownBlocks, make, 4000);
+    assertLinear(markdownBlocks, make, 32_000);
   }
 });
 

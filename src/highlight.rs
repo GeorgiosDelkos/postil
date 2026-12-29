@@ -261,11 +261,14 @@ const RUST_NUMBERS: &str = "\n[(integer_literal) (float_literal)] @number\n";
 ///
 /// A name bound anew hides the parameter of that name. Where a pattern takes a value apart into the
 /// name it had (`if let Some(near) = near`), the value itself is plain: a query cannot tell it from
-/// what comes after. A path's name (`near::f`) is a module's, never a parameter's.
+/// what comes after. Nor is it told from the name in the `else` of such an `if`.
+///
+/// A path's name (`near::f`), a macro's, a label's and a lifetime's are never a parameter's: each
+/// is a scope of its own that sees none around it.
 const RUST_LOCALS: &str = "
 [
   (function_item) (function_signature_item) (closure_expression) (block) (match_arm)
-  (for_expression) (if_expression) (while_expression)
+  (for_expression) (if_expression) (while_expression) (function_type)
 ] @local.scope
 
 (parameter pattern: (identifier) @local.definition)
@@ -288,8 +291,12 @@ const RUST_LOCALS: &str = "
   (tuple_struct_pattern type: (_) (identifier) @local.definition)
 ]
 
+([
+  (scoped_identifier) (scoped_type_identifier) (lifetime) (label)
+] @local.scope (#set! local.scope-inherits false))
+((macro_invocation macro: (identifier) @local.scope)
+  (#set! local.scope-inherits false))
 (identifier) @local.reference
-((scoped_identifier) @local.scope (#set! local.scope-inherits false))
 ";
 
 /// Every Rust name, first, so that the crate's own patterns win: a use of a parameter is coloured
@@ -367,6 +374,15 @@ const JS_LOCALS: &str = "
 (shorthand_property_identifier) @local.reference
 ";
 
+/// A JSX tag in lower case is an element's (`<label>`), never a parameter's of that name.
+const JSX_LOCALS: &str = "
+([
+  (jsx_opening_element name: (identifier) @local.scope)
+  (jsx_closing_element name: (identifier) @local.scope)
+  (jsx_self_closing_element name: (identifier) @local.scope)
+] (#match? @local.scope \"^[a-z]\") (#set! local.scope-inherits false))
+";
+
 /// The TypeScript nodes that have parameters and no body: without a scope of their own these would
 /// be parameters of what is around them.
 const TS_LOCALS: &str = "
@@ -408,7 +424,7 @@ const GRAMMARS: &[Grammar] = &[
                 tree_sitter_javascript::JSX_HIGHLIGHT_QUERY,
                 JS_PARAMETERS
             ],
-            [tree_sitter_javascript::LOCALS_QUERY, JS_LOCALS]
+            [JSX_LOCALS, tree_sitter_javascript::LOCALS_QUERY, JS_LOCALS]
         ),
         tags: Some(tags!(
             tree_sitter_javascript::LANGUAGE,
@@ -456,6 +472,7 @@ const GRAMMARS: &[Grammar] = &[
                 TS_PARAMETERS
             ],
             [
+                JSX_LOCALS,
                 tree_sitter_javascript::LOCALS_QUERY,
                 JS_LOCALS,
                 tree_sitter_typescript::LOCALS_QUERY,
@@ -1152,6 +1169,21 @@ fn h((a, b): P, &c: &u8, S { d }: S) { a + b + c + d; a::x(); }
                 "a b c d a b c d"
             ]
         );
+
+        // A name that is no parameter, though one is called the same.
+        let others = "\
+type F = fn(path: u8);
+fn f() { path(1); }
+fn g<'a>(a: &'a str, format: u8, ended: &ended::Ends) { format!(\"{}\", format); }
+";
+        assert_eq!(
+            parameters("a.rs", others),
+            ["path", "", "a format ended format"]
+        );
+        let tags = "function f({ label }) { return <label>{label}</label>; }\n";
+        for path in ["a.jsx", "a.tsx"] {
+            assert_eq!(parameters(path, tags), ["label label"], "{path}");
+        }
 
         let js = "\
 function f(near, cb = 1, ...rest) { cb(near, rest); }

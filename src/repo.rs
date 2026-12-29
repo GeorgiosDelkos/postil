@@ -3079,8 +3079,16 @@ impl Repo {
         }
         args.extend(["-e", query]);
 
+        // A file that cannot be read fails git where it finds nothing: said only when no other
+        // file has a match either.
+        let mut failed = None;
+        let mut matches = Vec::new();
         let in_tracked = [&args[..], &["--"], glob.as_slice()].concat();
-        let mut matches = self.grep_with(&in_tracked, MAX_SEARCH_MATCHES)?;
+        match self.grep_with(&in_tracked, MAX_SEARCH_MATCHES) {
+            Ok(found) => matches = found,
+            Err(error @ Error::Git { .. }) => failed = Some(error),
+            Err(error) => return Err(error),
+        }
         if matches.len() >= MAX_SEARCH_MATCHES {
             return Ok(matches);
         }
@@ -3093,17 +3101,25 @@ impl Repo {
             .split_terminator('\0')
             .filter(|path| !path.ends_with('/'))
             .collect();
-        args.push("--untracked");
+        // `submodule.recurse` in the engineer's settings makes git refuse `--untracked`.
+        args.extend(["--untracked", "--no-recurse-submodules"]);
         for paths in new_files.chunks(MAX_GREP_PATHS) {
             // As they are named: a `*` in a name is no glob.
             let in_new = [&["--literal-pathspecs"], &args[..], &["--"], paths].concat();
-            matches.extend(self.grep_with(&in_new, MAX_SEARCH_MATCHES - matches.len())?);
+            match self.grep_with(&in_new, MAX_SEARCH_MATCHES - matches.len()) {
+                Ok(found) => matches.extend(found),
+                Err(error @ Error::Git { .. }) => failed = failed.or(Some(error)),
+                Err(error) => return Err(error),
+            }
             if matches.len() >= MAX_SEARCH_MATCHES {
                 break;
             }
         }
 
-        Ok(matches)
+        match failed {
+            Some(error) if matches.is_empty() => Err(error),
+            _ => Ok(matches),
+        }
     }
 
     /// The first `most` matches of `git` run with `args`, a `grep` that writes them with `-z`.
