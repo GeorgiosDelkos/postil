@@ -49,12 +49,6 @@ export function sameJson(a, b) {
 // sent to, the planner and its judge when Postil chooses them (`Site::resolve_plan_agent`,
 // src/site/plan_routes.rs).
 
-export const CAPABILITY_TIERS = [
-  ["frontier", "Frontier", "Plans, judges and builds what is hard. Two of them check each other."],
-  ["standard", "Standard", "Builds and reviews the everyday work"],
-  ["fast", "Fast", "Sorts the issues and does the small things"],
-];
-
 // The capability tiers and the lanes' switches of `settings`, or the defaults for settings
 // written before there were any (src/settings.rs).
 export function tiersOf(settings) {
@@ -295,8 +289,7 @@ export function setAnalyzerModel(settings, model) {
 }
 
 // What the planner does, as the dialog and the wizard say it.
-export const PLANNER_HINT =
-  "Writes the plans you ask for. Automatic takes your first Frontier model, or the agent that builds.";
+export const PLANNER_HINT = "Writes the plans you ask for. Automatic takes the agent that builds.";
 
 // The agent that writes the plans of plan mode, as `setAnalyzer`; null has Postil choose it.
 export function setPlanner(settings, name) {
@@ -404,30 +397,6 @@ export function setAgentMemory(settings, enabled, state) {
     return { error: "Set up hippius-mem before giving agents team memory." };
   }
   return { settings: { ...settings, agentMemory: enabled } };
-}
-
-// Adds an enabled agent to a capability tier ("fast" | "standard" | "frontier").
-export function addTierSlot(settings, tier, name, model = null) {
-  if (!settings.enabledAgents.includes(name)) return { error: `Turn ${name} on first.` };
-
-  const tiers = tiersOf(settings);
-  const next = [...(tiers[tier] ?? []), { name, model }];
-
-  return { settings: { ...settings, modelTiers: { ...tiers, [tier]: next } } };
-}
-
-// Updates the model of a slot inside a capability tier.
-export function setTierSlotModel(settings, tier, index, model) {
-  const tiers = tiersOf(settings);
-  const next = (tiers[tier] ?? []).map((slot, at) => (at === index ? { ...slot, model } : slot));
-  return { settings: { ...settings, modelTiers: { ...tiers, [tier]: next } } };
-}
-
-// Removes a slot from a capability tier.
-export function removeTierSlot(settings, tier, index) {
-  const tiers = tiersOf(settings);
-  const next = (tiers[tier] ?? []).toSpliced(index, 1);
-  return { settings: { ...settings, modelTiers: { ...tiers, [tier]: next } } };
 }
 
 // Toggles whether Hard Lane pauses after Stage 2 (Plan Judge) for human approval.

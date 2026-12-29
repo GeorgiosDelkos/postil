@@ -510,7 +510,7 @@ export function reviewerControls(
 }
 
 // Row `index` of a slot card: its number, its agent `name`, its `model` picker and its `buttons`.
-export function slotRow(index, name, model, buttons) {
+function slotRow(index, name, model, buttons) {
   const actions = el("div", "slot-actions");
   actions.append(...buttons);
   const row = el("li", "slot-row");
@@ -519,11 +519,11 @@ export function slotRow(index, name, model, buttons) {
   return row;
 }
 
-// The last row of a slot card (the reviewers', a capability tier's): "+ `label`", which opens
+// The last row of a slot card (the reviewers'): "+ `label`", which opens
 // `menu` under itself on the `enabled` agents, each with its logo; `onAdd` gets the one chosen.
 // `key` is the button's, which gets the focus back when the menu closes. With no agent turned
 // on it is disabled, and its tooltip says why.
-export function slotAddRow(key, label, enabled, { disabled, menu, quotaBadge, onAdd }) {
+function slotAddRow(key, label, enabled, { disabled, menu, quotaBadge, onAdd }) {
   const add = controlButton(
     "",
     key,

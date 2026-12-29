@@ -374,6 +374,40 @@
   height: 14px;
 }
 
+/* In Settings the agents are a compact list: the logo beside the name. */
+.settings-panel .agent-tiles {
+  gap: 8px;
+}
+
+.settings-panel .agent-tiles .tile {
+  grid-template-columns: 16px minmax(0, auto);
+  justify-content: start;
+  gap: 8px;
+  height: 36px;
+  padding: 0 32px 0 12px;
+  border-radius: 8px;
+}
+
+.settings-panel .agent-tiles .tile > :is(.ui-icon, .agent-logo) {
+  width: 16px;
+  height: 16px;
+}
+
+.settings-panel .agent-tile .agent-mark {
+  top: 50%;
+  right: 12px;
+  translate: 0 -50%;
+}
+
+.settings-panel .agent-tile-actions {
+  top: 50%;
+  right: 28px;
+  left: auto;
+  border-radius: 6px;
+  background: var(--raised);
+  translate: 0 -50%;
+}
+
 .icon-button.is-busy .ui-icon {
   animation: spin 1.2s linear infinite;
 }

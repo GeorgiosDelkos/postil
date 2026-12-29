@@ -468,7 +468,7 @@ fn tier_pool(
 
     if pool.is_empty() {
         return Err(Error::BadRequest(
-            "choose an agent or configure model capability tiers in Settings first".to_owned(),
+            "choose an agent in Settings first".to_owned(),
         ));
     }
 
