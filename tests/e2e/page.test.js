@@ -16063,14 +16063,22 @@ test("the line over the code has a bead per commit, and one for what is not comm
   await open.waitFor();
   assert.equal(await beads.count(), before + 1);
 
+  // A note on the line as it is now is not on the line of its number in an older commit.
+  const note = { path: "a.txt", lines: { start: 1, end: 1 }, snippet: "three", body: "Why?" };
+  await api("api/notes", { method: "POST", body: JSON.stringify(note) });
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await page.locator("#notes .note-item").filter({ hasText: "Why?" }).waitFor();
+
   const changes = page.locator("#changes-view");
   await page.locator("#file-history .file-bead[title^='Say two']").click();
   await changes.getByText("two", { exact: true }).waitFor();
   assert.equal(await changes.getByText("three", { exact: true }).count(), 0);
+  assert.equal(await changes.getByText("Why?").count(), 0);
   await changes.press("Escape");
   await changes.waitFor({ state: "hidden" });
   await open.click();
   await changes.getByText("three", { exact: true }).waitFor();
+  await changes.getByText("Why?").waitFor();
 });
 
 test("the map alone fills the window, and what is behind it is not lost or acted on unseen", async (t) => {

@@ -208,8 +208,9 @@ function addTo(map, key, value) {
 // end on to the notes there. A note's lines are the working tree's, which is the diff's old
 // side for a run's changes not yet applied and its new side for an applied thread's or for
 // the working tree's own diff: `side`, "old" or "new", says which to try first. The side
-// whose line has the text the note's snippet ends with wins; with neither, `side`, or no line at
-// all for a `side` of null: an old commit's, whose numbers are not the working tree's. An old-side
+// whose line has the text the note's snippet ends with wins; with neither, `side`. With a `side`
+// of null, for an old commit, whose numbers are not the working tree's, only the text counts: the
+// one new-side line that has it, or of several the one of the note's own number. An old-side
 // line shows at its new-side line, a removed one at the first line after it on the new side
 // (its replacement), or with none at the last before it. A note whose line is not in any hunk
 // is left out: the changes view shows only the changed lines and their context. A file or
@@ -231,6 +232,8 @@ export function notesByLine(file, notes, side = "old") {
 function noteLine(file, note, side) {
   const end = note.lines.end;
   const last = typeof note.snippet === "string" ? lineOnly(note.snippet.split("\n").at(-1)) : null;
+  if (side === null) return textLine(file, last, end);
+
   const sides = side === "new" ? ["new", "old"] : ["old", "new"];
   const found = new Map(sides.map((name) => [name, sideLine(file, name, end)]));
   const matching = sides.find((name) => {
@@ -247,6 +250,18 @@ function noteLine(file, note, side) {
   const before = lines.slice(0, at.index).findLast((line) => line.new !== null);
 
   return (after ?? before)?.new ?? null;
+}
+
+// The new-side line of `file` whose text is `text`: the only one, or of several line `number`
+// when it is among them. Else null.
+function textLine(file, text, number) {
+  const having = file.hunks
+    .flatMap(({ lines }) => lines)
+    .filter((line) => line.new !== null && lineOnly(line.text) === text)
+    .map((line) => line.new);
+  if (having.length === 1) return having[0];
+
+  return having.includes(number) ? number : null;
 }
 
 // Where line `number` of `side` is in `file`'s hunks: `{ hunk, index }`, or null.
