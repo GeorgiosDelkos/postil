@@ -71,7 +71,8 @@
   }
 
   /* With no motion to carry it off the lane, the light would stand on it. */
-  .line-lane.is-settling {
+  .line-lane.is-settling,
+  .board-card.is-settling {
     background-image: none;
   }
 
@@ -98,6 +99,9 @@
   .takes-hit,
   .line-lane.is-settling,
   .line-lane.is-settling.tone-fail,
+  .board-card.is-settling,
+  .board-card.is-settling.tone-fail,
+  .board-step.is-active::after,
   .spine-head.is-settling,
   .spine-stage.tone-fail .spine-head.is-settling,
   .stream-piece,

@@ -579,6 +579,7 @@ export function lanesOf(model, { done = [], runById = new Map(), nowMs = Date.no
         stage: "open_pr",
         stageTitle: "Pull request",
         why: `Goes on in pull request #${item.number}`,
+        handedOn: true,
         ask: "Open",
         blocked: null,
         liveFrom: null,

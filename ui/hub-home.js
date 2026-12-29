@@ -1,4 +1,5 @@
-// The Hub's home: the lanes of its timeline (line-view.js), what it says when none waits, its dock,
+// The Hub's home: the lanes of its timeline (line-view.js), or the same ones as cards on a board
+// (board-view.js), what it says when none waits, its dock,
 // the way to the next thing that waits, and what the palette finds in the Hub.
 
 import { iconButton } from "./cockpit-parts.js";
@@ -22,6 +23,7 @@ import { uiIcon } from "./ui-icons.js";
 
 export const RANGE_KEY = "postil.lineRange";
 export const ONLY_MINE_KEY = "postil.lineOnlyMine";
+export const HOME_VIEW_KEY = "postil.homeView";
 
 export function hubHome({
   ui,
@@ -42,6 +44,7 @@ export function hubHome({
   newPlan,
   openLane,
   selectStageForItem,
+  showHomeView,
 }) {
   // Gives the focus to the home's Next, else its first lane, else its New.
   function focusHome(dom) {
@@ -193,7 +196,7 @@ export function hubHome({
     ui.noticeDigest = null;
     ui.wbDigest = null;
     ui.lastStageKey = null;
-    dom.line.render(ui.lanes, {
+    dom.showView(ui.homeView).render(ui.lanes, {
       rangeId: ui.rangeId,
       onlyMine: ui.onlyMine,
       manyRepos: manyRepos(),
@@ -425,6 +428,19 @@ export function hubHome({
         quiet: true,
         run: () => openSheet("events"),
       },
+      ui.homeView === "board"
+        ? {
+            id: "timeline-view",
+            icon: "timeline",
+            label: "Show as timeline",
+            run: () => showHomeView("timeline"),
+          }
+        : {
+            id: "board-view",
+            icon: "board",
+            label: "Show as board",
+            run: () => showHomeView("board"),
+          },
       { id: "sync", icon: "refresh", label: "Sync", quiet: true, run: () => load({ sync: true }) },
     ];
 

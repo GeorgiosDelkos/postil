@@ -1,6 +1,6 @@
 // What the Hub's page keeps between two draws: what it read, what is chosen, and what was drawn.
 
-import { ONLY_MINE_KEY, RANGE_KEY } from "./hub-home.js";
+import { HOME_VIEW_KEY, ONLY_MINE_KEY, RANGE_KEY } from "./hub-home.js";
 import { readChoice } from "./storage.js";
 
 export function hubState() {
@@ -24,6 +24,8 @@ export function hubState() {
     recent: [],
     rangeId: readChoice(RANGE_KEY) ?? "1d",
     onlyMine: readChoice(ONLY_MINE_KEY) === "true",
+    // How the home shows what is open: "timeline" or "board".
+    homeView: readChoice(HOME_VIEW_KEY) === "board" ? "board" : "timeline",
     // What is on the timeline, in its order, kept up while the Hub is hidden too.
     lanes: [],
     // Canonical unified item ID (`issue:...`, `pr:...`, `plan:...`, `thread:...`, `open-notes`).

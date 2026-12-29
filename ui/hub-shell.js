@@ -1,14 +1,26 @@
 // The frame the Hub draws in: the banners, the timeline with its dock, and the page of one item.
 
 import { iconButton } from "./cockpit-parts.js";
-import { el } from "./dom.js";
+import { boardView } from "./board-view.js";
+import { el, keepFocus, plainButton } from "./dom.js";
 import { lineView } from "./line-view.js";
 import { spineView } from "./spine-view.js";
+import { uiIcon } from "./ui-icons.js";
 
-// Puts the frame in `hubEl` and returns its parts. `onOpen(lane)`, `onClear`, `onStop(lane)` and
-// `onRange(rangeId)` are the timeline's (line-view.js), `onStage(stageId)` picks a stage of the
-// item, and `onSync()` and `onRepos()` run from the timeline's tools.
-export function hubShell(hubEl, { onOpen, onClear, onStop, onRange, onSync, onRepos, onStage }) {
+// The two faces of the home.
+const VIEWS = [
+  { id: "timeline", label: "Timeline" },
+  { id: "board", label: "Board" },
+];
+
+// Puts the frame in `hubEl` and returns its parts. `onOpen(lane, stageId)`, `onClear` and
+// `onStop(lane)` are the timeline's and the board's (line-view.js, board-view.js),
+// `onRange(rangeId)` the timeline's, `onView(view)` picks one of the two, `onStage(stageId)` a
+// stage of the item, and `onSync()` and `onRepos()` run from the tools over both.
+export function hubShell(
+  hubEl,
+  { onOpen, onClear, onStop, onRange, onView, onSync, onRepos, onStage },
+) {
   const shell = el("div", "hub-shell");
   shell.id = "hub-inspector";
   const ghBanner = el("div", "hub-banner hub-main-banner");
@@ -28,6 +40,44 @@ export function hubShell(hubEl, { onOpen, onClear, onStop, onRange, onSync, onRe
     onStop,
     onRange,
   });
+  const board = boardView({ host: home, onOpen, onClear, onStop });
+  const views = { timeline: line, board };
+
+  const switchEl = el("div", "segmented home-views");
+  switchEl.setAttribute("role", "group");
+  switchEl.setAttribute("aria-label", "View");
+  const viewButtons = VIEWS.map(({ id, label }) => {
+    const button = plainButton("segment");
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    button.append(uiIcon(id));
+    button.addEventListener("click", () => onView(id));
+    switchEl.append(button);
+
+    return button;
+  });
+
+  // Shows the home as `view` and returns what draws it. The switch and the tools stand on the
+  // ruler of the one shown; the other holds no lanes, so each item is on the page once.
+  function showView(view) {
+    const shown = views[view];
+    if (shown.leadEl.contains(switchEl)) return shown;
+
+    for (const each of Object.values(views)) {
+      each.el.hidden = each !== shown;
+      if (each !== shown) each.clear();
+    }
+    viewButtons.forEach((button, at) =>
+      button.setAttribute("aria-pressed", String(VIEWS[at].id === view)),
+    );
+    keepFocus(home, () => {
+      shown.leadEl.prepend(switchEl);
+      shown.toolsEl.append(syncBtn, reposBtn);
+    });
+
+    return shown;
+  }
+
   const syncBtn = iconButton("refresh", "Sync", onSync);
   syncBtn.classList.add("hub-sync-btn");
   const reposBtn = iconButton("layers", "Repositories", onRepos);
@@ -35,7 +85,6 @@ export function hubShell(hubEl, { onOpen, onClear, onStop, onRange, onSync, onRe
   const reposDot = el("span", "top-dot is-critical");
   reposDot.hidden = true;
   reposBtn.append(reposDot);
-  line.toolsEl.append(syncBtn, reposBtn);
   const homeDock = el("footer", "dock");
   home.append(homeDock);
 
@@ -69,7 +118,8 @@ export function hubShell(hubEl, { onOpen, onClear, onStop, onRange, onSync, onRe
     ghBanner,
     staleBanner,
     home,
-    line,
+    showView,
+    stopViews: () => Object.values(views).forEach((view) => view.stop()),
     homeDock,
     syncBtn,
     reposBtn,

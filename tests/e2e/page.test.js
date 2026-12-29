@@ -3082,6 +3082,78 @@ test("the timeline's lanes are lists, and the arrows step through them", async (
   assert.match(className, /^line-lane/);
 });
 
+test("the board shows the timeline's items as cards, one of which a drop opens at a step", async (t) => {
+  const { page } = await timelineByRepository(
+    t,
+    ["api", "web"],
+    [
+      ["api", 1],
+      ["web", 3],
+    ],
+  );
+  const hub = page.locator("#hub");
+  const started = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST") started.push(new URL(request.url()).pathname);
+  });
+  await hub.getByRole("button", { name: "Board" }).click();
+  const card = hub.locator('.board-card[data-unified-id="issue:/api::1"]');
+  await card.waitFor();
+  assert.equal(await hub.locator('[data-column="triage"] .board-card').count(), 2);
+  assert.equal(await hub.locator(".line-lane").count(), 0, "each item is on the page once");
+  // WebKit gives no press to a card on its way from its lane.
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll(".board-card")].every((node) => !node.style.viewTransitionName),
+  );
+
+  // Takes the card over the column `id`, whose name is what tells where it is.
+  const dragTo = async (id) => {
+    const from = await card.boundingBox();
+    const to = await hub.locator(`[data-column="${id}"]`).boundingBox();
+    await page.mouse.move(from.x + 40, from.y + 30);
+    await page.mouse.down();
+    await page.mouse.move(to.x + to.width / 2, to.y + 60, { steps: 5 });
+  };
+  const isHome = () => hub.locator(".hub-home").isVisible();
+
+  // Review has nothing of an issue not started, and Escape lets go of a card over one that does.
+  await dragTo("review");
+  assert.equal(await hub.locator(".board-ghost.is-held").count(), 1);
+  assert.equal(await page.evaluate(() => getSelection().toString()), "", "a drag selects no text");
+  assert.equal(await hub.locator(".board-says").isVisible(), false);
+  await page.mouse.up();
+  assert.ok(await isHome());
+  await dragTo("plan");
+  assert.equal(await hub.locator(".board-says").textContent(), "Plan it");
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  assert.ok(await isHome());
+  await page.waitForFunction(() => !document.querySelector(".board-ghost"));
+
+  await dragTo("plan");
+  await page.mouse.up();
+  await hub.locator('.spine-stage[data-stage-id="plan"][aria-current="step"]').waitFor();
+  assert.deepEqual(
+    started.filter((path) => /\/(run|plans?|pipelines?|launch)\b/.test(path)),
+    [],
+    "a drop starts nothing",
+  );
+
+  // Back on the board, on the card it was opened from; the choice outlives a reload.
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(
+    () => document.activeElement?.dataset.unifiedId === "issue:/api::1" && !!document.activeElement,
+  );
+  assert.ok(await card.isVisible());
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openHubView(page);
+  await card.waitFor();
+  await hub.getByRole("button", { name: "Timeline" }).click();
+  await laneOf(page, "issue:/api::1").waitFor();
+  assert.equal(await hub.locator(".board-card").count(), 0);
+});
+
 test("with two repositories a group's lanes stand by repository, each under its head in its colour", async (t) => {
   const { page, drawn: all } = await timelineByRepository(
     t,
@@ -14930,7 +15002,7 @@ test("a pull request no thread of Postil's opened is merged from its Merge stage
   // Words of a review not posted yet go with the page, so the question names them, and the
   // timeline marks its pull request until they are posted.
   await hub.locator(".brief-own textarea").fill("Does it close on an error?");
-  await page.locator('#hub button[title*="imeline"]').click();
+  await hub.locator(".item-back").click();
   const lane = laneOf(page, "pr:");
   assert.equal(await lane.locator(".line-asked").textContent(), "Unposted");
   await lane.getByRole("button", { name: /Your review is not posted$/ }).click();

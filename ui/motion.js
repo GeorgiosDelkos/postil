@@ -3,7 +3,8 @@
 
 import { el } from "./dom.js";
 
-const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+// Whether the reader asked for less motion.
+export const isStill = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 // Takes `className` off `node` when its motion has ended, so that it plays once: left on, it
 // would play again each time the node is shown after being hidden.
@@ -15,6 +16,74 @@ export function once(node, className) {
     node.classList.remove(className);
   };
   node.addEventListener("animationend", end);
+}
+
+// ---- From one screen to the next -------------------------------------------------------------
+
+// Runs `change`, which redraws the page, easing from what was on screen to what comes.
+export function eased(change) {
+  if (isStill() || !document.startViewTransition) {
+    change();
+
+    return null;
+  }
+
+  // A newer one takes over from one under way, whose promises then reject.
+  const transition = document.startViewTransition(change);
+  for (const step of [transition.ready, transition.finished]) step.catch(() => {});
+
+  return transition;
+}
+
+// How many items `morphed` moves: past these, the rest fade with the page.
+const MOST_MORPHS = 40;
+let morphs = 0;
+
+// As `eased`, for a `change` that draws the items in `host` in another shape: each one on screen
+// (`data-unified-id`) turns from the one into the other.
+export function morphed(host, change) {
+  const shown = () => {
+    const frame = host.getBoundingClientRect();
+
+    return [...host.querySelectorAll("[data-unified-id]")].filter((node) => {
+      const box = node.getBoundingClientRect();
+      return box.width > 0 && box.bottom > frame.top && box.top < frame.bottom;
+    });
+  };
+  const names = new Map();
+  const named = [];
+  const name = (node, as) => {
+    node.style.viewTransitionName = as;
+    // Cut to the box on its way, not stretched to it (board.css).
+    node.style.viewTransitionClass = "item";
+    named.push([node, as]);
+  };
+  // Without the class each would be stretched into the other's shape: the page only fades then.
+  if (!isStill() && globalThis.CSS?.supports("view-transition-class", "item")) {
+    for (const node of shown().slice(0, MOST_MORPHS)) {
+      const as = `item-${(morphs += 1)}`;
+      names.set(node.dataset.unifiedId, as);
+      name(node, as);
+    }
+  }
+
+  const transition = eased(() => {
+    change();
+    for (const node of shown()) {
+      const as = names.get(node.dataset.unifiedId);
+      if (as) name(node, as);
+    }
+  });
+  const done = () => {
+    // One a newer change named again keeps that name.
+    for (const [node, as] of named) {
+      if (node.style.viewTransitionName !== as) continue;
+
+      node.style.viewTransitionName = "";
+      node.style.viewTransitionClass = "";
+    }
+  };
+  transition?.finished.then(done, done);
 }
 
 // ---- The thumb that slides ------------------------------------------------------------------
@@ -38,7 +107,7 @@ export function slideThumbs(root = document) {
   root.addEventListener(
     "click",
     (event) => {
-      const group = still() ? null : event.target.closest?.(GROUPS);
+      const group = isStill() ? null : event.target.closest?.(GROUPS);
       const from = group && onlyLit(group);
       if (!from) return;
 
@@ -96,7 +165,7 @@ function slide(group, start, to) {
 
 // What the pointer lights: the welcome screen's dots, and a card's ground (`--px`, `--py` in
 // cockpit.css, from the box's own corner; `--bx`, `--by` say where in the window that is).
-const LIT_BY_POINTER = ".welcome, .note, .project-tile, .line-lane";
+const LIT_BY_POINTER = ".welcome, .note, .project-tile, .line-lane, .board-card";
 
 export function pointerLight(root = document) {
   let frame = 0;
@@ -129,7 +198,7 @@ export function pointerLight(root = document) {
   root.addEventListener(
     "pointermove",
     (event) => {
-      if (event.pointerType !== "mouse" || still()) return;
+      if (event.pointerType !== "mouse" || isStill()) return;
 
       last = event;
       frame ||= requestAnimationFrame(place);
@@ -161,7 +230,7 @@ export function roll(node, text) {
   if (was === text) return;
 
   node.textContent = text;
-  if (!was || still() || typeof node.animate !== "function") return;
+  if (!was || isStill() || typeof node.animate !== "function") return;
 
   // A line box does not move: `.rolls` makes the count a box of its own.
   node.classList.add("rolls");
@@ -188,7 +257,7 @@ export function streamTail(view) {
     const now = performance.now();
     const total = view.textContent.length;
     pieces = pieces.filter((piece) => now - piece.at < PIECE_MS && piece.from < total);
-    if (total > length && !still()) pieces.push({ from: length, at: now });
+    if (total > length && !isStill()) pieces.push({ from: length, at: now });
     length = total;
 
     pieces.forEach((piece, index) => {
@@ -265,7 +334,7 @@ export function placesOf(nodes) {
 // and `.takes-hit` in cockpit.css).
 export function flyTo(places, target) {
   const goal = target?.getBoundingClientRect();
-  if (!goal?.width || places.length === 0 || still()) return;
+  if (!goal?.width || places.length === 0 || isStill()) return;
 
   const x = goal.left + goal.width / 2;
   const y = goal.top + goal.height / 2;

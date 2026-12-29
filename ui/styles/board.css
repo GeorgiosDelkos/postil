@@ -1,0 +1,492 @@
+/* The board (ui/board-view.js): the timeline's lanes as cards in a column per step. It is a
+   `.line` too, and takes the light, the ruler, the pills and the clocks of cockpit.css. */
+
+.line-lead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* The two views of the home, an icon each, before what only the timeline has. */
+.line .home-views .segment {
+  display: grid;
+  place-items: center;
+  min-width: 32px;
+  padding: 0;
+}
+
+.line .home-views + .segmented {
+  padding-left: 8px;
+  border-left: 1px solid var(--border-strong);
+}
+
+.board .line-ruler {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+.board-legend {
+  display: flex;
+  justify-content: center;
+  gap: 16px;
+  overflow: hidden;
+}
+
+.board-legend .line-group {
+  margin: 0;
+  white-space: nowrap;
+}
+
+.board-legend .line-group::before {
+  margin: 0;
+}
+
+.board-columns {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  gap: 10px;
+  min-height: 0;
+  margin: 0 -14px;
+  padding: 8px 14px 0;
+  overflow: auto hidden;
+  scrollbar-width: none;
+}
+
+.board-columns::-webkit-scrollbar {
+  display: none;
+}
+
+.board-columns.is-bare {
+  display: block;
+}
+
+/* ---- A column -------------------------------------------------------------------------- */
+
+.board-column {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 32px 3px minmax(0, 1fr);
+  min-height: 0;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  background: linear-gradient(
+    color-mix(in srgb, var(--surface) 70%, transparent),
+    transparent 420px
+  );
+  transition:
+    opacity 160ms ease,
+    box-shadow 160ms ease,
+    background-color 160ms ease;
+}
+
+.board-column-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0 12px;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  font-weight: 400;
+}
+
+.board-column-name {
+  color: var(--text-strong);
+  font-size: var(--fs-md);
+  font-weight: 500;
+}
+
+.board-column-head .ui-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.board-column-head .ui-icon[data-kind] {
+  color: var(--kind);
+}
+
+.board-column-head .num {
+  margin-left: auto;
+}
+
+/* The column in one line: a stretch per run of cards in one light. */
+.board-meter {
+  display: flex;
+  gap: 2px;
+  margin: 0 12px;
+}
+
+.board-meter span {
+  flex: 1 1 0;
+  min-width: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--c) 78%, transparent);
+}
+
+.board-meter .tone-rest {
+  background: var(--border-strong);
+}
+
+.board-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding: 10px 8px 96px;
+  overflow: hidden auto;
+  scrollbar-width: none;
+  /* As the lanes do, the cards dissolve before the dock. */
+  mask-image: linear-gradient(
+    to bottom,
+    var(--text) calc(100% - 88px),
+    transparent calc(100% - 20px)
+  );
+}
+
+.board-cards::-webkit-scrollbar {
+  display: none;
+}
+
+/* A column with no card folds into a rail, its name down its side. */
+.board-column.is-empty {
+  grid-template-rows: auto;
+  justify-items: center;
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--border);
+  border-radius: var(--radius-md);
+  margin-bottom: 92px;
+}
+
+.is-empty > .board-column-head {
+  flex-direction: column;
+  align-self: start;
+  padding: 12px 0;
+}
+
+.is-empty .board-column-name {
+  color: var(--text-muted);
+  font-weight: 400;
+  writing-mode: vertical-rl;
+}
+
+.is-empty .num,
+.is-empty > :is(.board-meter, .board-cards) {
+  display: none;
+}
+
+/* ---- A card ---------------------------------------------------------------------------- */
+
+.board-card {
+  position: relative;
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding: 8px 12px 10px;
+  border-radius: var(--radius-md);
+  background-color: var(--surface);
+  box-shadow:
+    inset 0 1px 0 var(--edge-light),
+    inset 0 0 0 1px var(--border);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    opacity 160ms ease;
+}
+
+.board-card:hover,
+.board-card:focus-within {
+  background-color: var(--raised);
+}
+
+/* What waits, what broke and what runs is ringed in its light; what rests is not. */
+.board-card:is(.tone-you, .tone-fail, .tone-work) {
+  background-color: color-mix(in srgb, var(--c) 5%, var(--surface));
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--c) 36%, transparent),
+    0 0 20px color-mix(in srgb, var(--c) 10%, transparent);
+}
+
+.board-card:is(.tone-you, .tone-fail, .tone-work):is(:hover, :focus-within) {
+  background-color: color-mix(in srgb, var(--c) 9%, var(--raised));
+}
+
+.board-card:hover {
+  background-image: radial-gradient(
+    180px circle at var(--px, -400px) var(--py, -400px),
+    var(--pointer-light),
+    transparent
+  );
+}
+
+.board-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.board-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 20px;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+
+.board-head .line-kind {
+  flex: none;
+  height: 20px;
+}
+
+.board-head .line-kind .ui-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.board .line-repo {
+  display: inline-block;
+}
+
+.board-from {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.board-head .line-asked {
+  margin: 0 0 0 auto;
+}
+
+.board-card .line-title {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 18px;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.board-card:is(.group-next, .group-done) .line-title {
+  color: var(--text);
+  font-weight: 400;
+}
+
+.board-chips {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+}
+
+.board-chips .hub-label-chip {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.board-chips .hub-label-chip:is(.is-p0, .is-p1) {
+  flex: none;
+}
+
+.board-why {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  line-height: 16px;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.board-card:is(.tone-you, .tone-fail) .board-why {
+  color: var(--c);
+}
+
+.board-card .line-blocked {
+  position: static;
+  justify-self: start;
+  max-width: 100%;
+  margin: 0;
+  padding: 0 10px;
+}
+
+.board-card .line-blocked-text {
+  display: inline;
+}
+
+.board-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 24px;
+}
+
+.board-card .line-act {
+  flex: none;
+  margin-left: auto;
+}
+
+.board-card .line-ask {
+  width: auto;
+  height: var(--control-sm);
+  padding: 0 12px;
+  font-size: var(--fs-sm);
+}
+
+.board-card:is(:hover, :focus-within) :is(.line-ask, .line-clear) {
+  opacity: 1;
+}
+
+/* The item's steps: behind it, here, to come. */
+.board-steps {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 3px;
+  max-width: 96px;
+}
+
+.board-step {
+  position: relative;
+  flex: 1 1 0;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--border-strong);
+}
+
+.board-step.is-done {
+  background: color-mix(in srgb, var(--added) 60%, transparent);
+}
+
+.board-step.is-attention {
+  background: var(--attention);
+}
+
+.board-step.is-failed {
+  background: var(--removed);
+}
+
+.board-step.is-active {
+  background: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+.board-step.is-active::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  animation: board-step 1.6s linear infinite;
+}
+
+@keyframes board-step {
+  from {
+    transform: translateX(-100%);
+  }
+
+  to {
+    transform: translateX(100%);
+  }
+}
+
+/* The one moment of work that ends, as on a lane (cockpit.css). */
+.board-card.is-settling {
+  background-image: linear-gradient(
+    100deg,
+    transparent 25%,
+    color-mix(in srgb, var(--c) 30%, transparent) 50%,
+    transparent 75%
+  );
+  background-size: 60% 100%;
+  background-repeat: no-repeat;
+  animation: lane-settle 900ms cubic-bezier(0.3, 0, 0.2, 1) both;
+}
+
+.board-card.is-settling.tone-fail {
+  animation:
+    lane-settle 900ms cubic-bezier(0.3, 0, 0.2, 1) both,
+    settle-shake 320ms ease-in-out;
+}
+
+/* ---- A card on its way ----------------------------------------------------------------- */
+
+.board-ghost {
+  position: fixed;
+  z-index: 40;
+  pointer-events: none;
+}
+
+.board-ghost.is-held {
+  background-color: var(--raised);
+  box-shadow:
+    inset 0 0 0 1px var(--border-strong),
+    var(--shadow-small);
+  rotate: 1.5deg;
+}
+
+/* What letting go here does. */
+.board-says {
+  position: absolute;
+  right: 12px;
+  bottom: -12px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  line-height: 24px;
+  white-space: nowrap;
+}
+
+.board-card.is-lifted {
+  opacity: 0.35;
+}
+
+.is-dragging > .board-column:not(.takes-card, :has(.is-lifted)) {
+  opacity: 0.4;
+}
+
+.is-dragging > .takes-card {
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+.is-dragging > .takes-card.is-over {
+  background-color: var(--selection);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+/* From the timeline to the board and back (`morphed`, motion.js): the box alone changes its
+   shape, a lane or a card shown in it at its own size, and the one gives way to the other. */
+::view-transition-group(*.item) {
+  overflow: clip;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--surface) 80%, transparent);
+}
+
+::view-transition-old(*.item),
+::view-transition-new(*.item) {
+  width: 100%;
+  height: 100%;
+  object-fit: none;
+  object-position: left top;
+}
+
+::view-transition-old(*.item) {
+  animation-duration: 120ms;
+}
+
+@media (max-width: 1000px) {
+  .board-legend {
+    justify-content: flex-start;
+    gap: 12px;
+  }
+}
