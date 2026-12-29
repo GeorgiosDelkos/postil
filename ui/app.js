@@ -712,7 +712,7 @@ const pathNote = pathNoteDialog($("path-note-dialog"), {
 });
 
 const MODE_STORAGE_KEY = "postil.appMode";
-let hubOpenCount = 0;
+let hubItems = [];
 let planActivity = { active: false, attention: false };
 
 const {
@@ -816,12 +816,12 @@ const welcome = welcomeScreen({
     if (planActivity.attention) return { tone: "you", text: "A plan for you" };
     if (liveCount > 0) return { tone: "work", text: `${liveCount} at work` };
     if (planActivity.active) return { tone: "work", text: "A plan at work" };
-    // The Hub's items, of every repository it follows: never a bare "47 open" (#364).
-    if (hubOpenCount === 0) return { tone: "work", text: "" };
+    // The Hub follows every repository, and this is said on the open one's tile: only its own
+    // items, and never a bare "47 open" (#364).
+    const open = hubItems.filter((item) => sameRepoPath(item.repoPath, state.repo?.root)).length;
+    if (open === 0) return { tone: "work", text: "" };
 
-    const items = hubOpenCount === 1 ? "issue or PR" : "issues and PRs";
-
-    return { tone: "work", text: `${hubOpenCount} ${items}` };
+    return { tone: "work", text: `${open} ${open === 1 ? "issue or PR" : "issues and PRs"}` };
   },
   // What the Hub asked to do once `path` opens waits on the run question; dropped with it.
   onQuestionDropped: dropPendingFor,
@@ -883,9 +883,8 @@ async function focusPipelineInCurrentRepo(pipelineId, runId, threadId = null) {
 
 const hubBadgeDotEl = $("hub-badge-dot");
 
-function updateHubBadge(openCount) {
-  const n = Number(openCount) || 0;
-  hubOpenCount = n;
+function updateHubBadge(items) {
+  hubItems = items;
   welcome.refresh();
 }
 

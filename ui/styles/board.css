@@ -274,8 +274,17 @@
   height: 14px;
 }
 
+/* The repository's name takes the room its card has, and gives way before the number does. */
+.board .line-tag.is-repo {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+}
+
 .board .line-repo {
-  display: inline-block;
+  display: block;
+  min-width: 0;
+  max-width: none;
 }
 
 .board-from {

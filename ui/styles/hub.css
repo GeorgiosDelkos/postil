@@ -1801,9 +1801,15 @@ body.hub-mode > .divider {
   gap: 12px;
 }
 
+/* A fieldset's gap does not reach its legend. */
+.hub-answer-proposals > legend {
+  padding: 0 0 8px;
+}
+
 .hub-answer-proposal > input {
   flex: none;
   margin-top: 3px;
+  accent-color: var(--accent);
 }
 
 .hub-answer-proposal-text {

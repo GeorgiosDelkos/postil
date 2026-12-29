@@ -3,6 +3,7 @@
 
 import { decisionChoices } from "./decision-options.js";
 import { el, plainButton } from "./dom.js";
+import { inline, inlinePlainText } from "./markdown-inline.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
 
 // Of a pipeline another Postil window holds (`inOtherWindow`), which only that one goes on with.
@@ -13,6 +14,10 @@ export const firstLine = (text) =>
     .trim()
     .split("\n")[0]
     .replace(/^#+\s*/, "");
+
+// The first line of an agent's Markdown `text` for a title, which shows no formatting: its words
+// without their marks.
+export const titleLine = (text) => inlinePlainText(inline(firstLine(text)));
 
 // A part of the detail: its title, and `parts` under it.
 export function section(title, ...parts) {

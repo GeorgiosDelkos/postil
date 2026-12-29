@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -14,6 +15,7 @@ import {
   wizardAgentRows,
   wizardSummary,
 } from "./wizard.js";
+import { PREVIEW_LINES } from "./wizard-dialog.js";
 
 const BUILT_IN = ["Claude", "Codex", "Antigravity", "Grok", "OpenCode"];
 
@@ -284,4 +286,17 @@ test("toggleWizardAgent and removeWizardCustomAgent clear modelTiers references"
   assert.ok(removed, "removeWizardCustomAgent returns updated settings");
   assert.deepEqual(removed.customAgents, []);
   assert.deepEqual(removed.modelTiers.frontier, []);
+});
+
+test("the code preview shows every colour the highlighter gives code", () => {
+  const source = readFileSync(new URL("../src/highlight.rs", import.meta.url), "utf8");
+  const styles = source.match(/const STYLES: [^=]*= &\[([\s\S]*?)\n\];/)[1];
+  const given = new Set([...styles.matchAll(/\("[^"]+", "([^"]+)"\)/g)].map((match) => match[1]));
+  const shown = new Set(PREVIEW_LINES.flat().map(([style]) => style));
+
+  assert.ok(given.size > 0);
+  assert.deepEqual(
+    [...given].filter((style) => !shown.has(style)),
+    [],
+  );
 });

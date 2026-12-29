@@ -8426,6 +8426,38 @@ test("a note has a tick on the code's right edge, and its card lights its line",
   await card.hover();
   await page.locator('.ln.note-lit[data-line="499"]').waitFor();
   assert.equal(await page.locator(".note-item.note-lit").count(), 1);
+
+  // Cards drawn anew under a pointer that has not moved are lit from the first (#639): the
+  // observer runs before anything else can light them.
+  await page.evaluate(() => {
+    window.litOnRedraw = null;
+    new MutationObserver(() => {
+      window.litOnRedraw ??= document.querySelectorAll(".note-lit").length;
+    }).observe(document.querySelector("#notes"), { childList: true });
+  });
+  let failing = false;
+  await page.route("**/api/notes", async (route) => {
+    if (failing) return route.fulfill({ status: 500, body: "the notes are unreadable" });
+
+    const response = await route.fetch();
+    const reply = await response.json();
+    reply.notes[0].body = "Half-way. Again.";
+
+    return route.fulfill({ response, json: reply });
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.locator("#notes .note-item").filter({ hasText: "Again." }).waitFor();
+  assert.equal(await page.evaluate(() => window.litOnRedraw), 2, "the card and its line");
+
+  // Notes that cannot be read take the card away, and its lines' light with it (#641).
+  failing = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.locator("#notes").getByText("the notes are unreadable").waitFor();
+  assert.equal(await page.locator(".note-lit").count(), 0);
+  failing = false;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await card.hover();
+  await page.locator('.ln.note-lit[data-line="499"]').waitFor();
   await page.mouse.move(1, 1);
   await page.locator(".note-item.note-lit").waitFor({ state: "detached" });
   assert.equal(await page.locator(".ln.note-lit").count(), 0);
@@ -13011,7 +13043,7 @@ const GATE = {
     { kind: "plan", status: "completed", runId: "R-gate" },
     { kind: "planJudge", status: "completed", runId: "R-judge" },
   ],
-  plan: { summary: "Split it in two.", steps: [] },
+  plan: { summary: "Split `slots.lock` in two.", steps: [] },
   findings: [],
 };
 
@@ -13093,6 +13125,8 @@ test("a Plan Gate approved with instructions sends them, and its box no longer h
   const view = page.locator("#hub .hub-stage-wb-embedded");
   await openLane(page, { hasText: "Split the slot lock" });
   const extra = view.locator('[data-focus-key="gate-extra:R-gate"]');
+  // Its headline says the plan's summary without its Markdown marks.
+  await view.locator(".hub-pane-title", { hasText: /^Split slots\.lock in two\.$/ }).waitFor();
   await extra.fill("Keep the old lock for reads.");
 
   // Typed and not sent: a quit is held, and Hub shows the gate.
@@ -13514,6 +13548,10 @@ test("a project removed on the welcome screen leaves the Hub at once, though it 
   await page.locator('[aria-label="Activity (1 new)"]').waitFor({ state: "attached" });
 
   await page.evaluate(() => window.postil.menu("switch-project"));
+  // The open project's tile counts its own items, not those of every repository on the Hub.
+  await page
+    .locator('#welcome .project-tile[aria-current="true"]', { hasText: "1 issue or PR" })
+    .waitFor();
   const slot = page.locator("#welcome .project-slot", { hasText: "removed-repo" });
   await slot.hover();
   await slot.locator(".project-remove").click();

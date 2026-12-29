@@ -24,8 +24,11 @@ export function notesMargin({ notesEl, codeEl, code }) {
   const track = el("div", "margin-track");
   const light = cardLight({ codeEl, name: "note-lit" });
 
-  // The notes drawn: `{ line, last, node }`, the note's first and last line, 0-based.
+  // The notes drawn: `{ id, line, last, node }`, the note's first and last line, 0-based.
   let cards = [];
+
+  // The id of the note whose card is lit, or null.
+  let lit = null;
   let on = false;
 
   // While the cards are drawn anew, the focus put back on one is no move of the keyboard's.
@@ -39,18 +42,23 @@ export function notesMargin({ notesEl, codeEl, code }) {
 
   // The card the pointer or the keyboard is on lights up together with its lines.
   function join(event) {
-    const card = cards.find(({ node }) => node.contains(event.target));
+    lightCard(cards.find(({ node }) => node.contains(event.target)));
+  }
+
+  // Lights `card` and its lines, or nothing when there is none.
+  function lightCard(card) {
+    lit = card?.id ?? null;
     if (card) light.show(card.node, card.line, card.last ?? card.line);
     else light.hide();
   }
 
   track.addEventListener("pointerover", join);
-  track.addEventListener("pointerleave", () => light.hide());
+  track.addEventListener("pointerleave", () => lightCard(null));
   track.addEventListener("focusin", join);
   // The focus that moves within a card, to its own buttons, keeps its light.
   track.addEventListener("focusout", (event) => {
     const card = cards.find(({ node }) => node.contains(event.target));
-    if (!card?.node.contains(event.relatedTarget)) light.hide();
+    if (!card?.node.contains(event.relatedTarget)) lightCard(null);
   });
 
   function place() {
@@ -98,6 +106,7 @@ export function notesMargin({ notesEl, codeEl, code }) {
     // Draws `next` beside the code, in the order of their lines, with `foot` under them all.
     show(next, foot = null) {
       on = true;
+      const wasLit = lit;
       light.hide();
       cards = next.toSorted((a, b) => a.line - b.line);
       drawing = true;
@@ -111,13 +120,16 @@ export function notesMargin({ notesEl, codeEl, code }) {
       }
 
       place();
+
+      // The pointer has not left the card it was on, and tells nothing of the one in its place.
+      lightCard(cards.find(({ id }) => id === wasLit));
     },
     hide() {
       if (!on) return;
 
       on = false;
       cards = [];
-      light.hide();
+      lightCard(null);
       code.setOverhang(0);
     },
     place,

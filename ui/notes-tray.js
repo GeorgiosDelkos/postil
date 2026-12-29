@@ -94,7 +94,7 @@ export function notesTray({
 
     const beside = inMargin();
     document.body.classList.toggle("notes-margin", beside);
-    if (!beside) margin.hide();
+    if (!beside || state.notesError) margin.hide();
     allButton.hidden =
       state.tab !== "notes" || Boolean(state.send) || !state.file || code.isRendered();
     allButton.setAttribute("aria-pressed", String(listAll));
@@ -165,6 +165,7 @@ export function notesTray({
 
     margin.show(
       here.map((note) => ({
+        id: note.id,
         line: lineOf(note),
         last: lastLineOf(note),
         node: noteItem(note, cardById.get(note.id)),

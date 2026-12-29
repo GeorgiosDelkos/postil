@@ -11,7 +11,6 @@ import {
   buildArchitectPlanCard,
   buildDecisionSection,
   contextMeter,
-  firstLine,
   isKeyOf,
   isOpenWork,
   leads,
@@ -19,6 +18,7 @@ import {
   prose,
   readyState,
   section,
+  titleLine,
   wasSettled,
 } from "./runs-view-parts.js";
 import { threadWork } from "./runs-view-thread.js";
@@ -1556,7 +1556,7 @@ export function runsView({
         tone: STAGE_TONE[planStages.at(-1)?.status] ?? "done",
         icon: "plan",
         agent: planStages[0]?.agent,
-        title: pipeline.plan?.summary ? firstLine(pipeline.plan.summary) : "The plan",
+        title: pipeline.plan?.summary ? titleLine(pipeline.plan.summary) : "The plan",
       }),
       {},
       sections,

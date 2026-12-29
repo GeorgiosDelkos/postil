@@ -152,7 +152,9 @@ export function boardView({ host, onOpen, onClear, onStop }) {
     const repo = ui.repoOfLane?.(lane);
     if (repo) {
       tag.classList.add("is-repo", `repo-hue-${hues.get(repo)}`);
-      tag.prepend(el("span", "line-repo", repo), " ");
+      const name = el("span", "line-repo", repo);
+      name.title = repo;
+      tag.prepend(name, " ");
     }
     head.append(laneKind(lane), tag);
     if (from) head.append(el("span", "board-from", `from ${from}`));
