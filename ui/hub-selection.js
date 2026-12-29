@@ -4,20 +4,7 @@
 import { itemKey } from "./hub.js";
 import { hubItemId, unifiedItemId } from "./hub-model.js";
 import { placeOfWorkKey, resolveWorkKey } from "./hub-work-keys.js";
-
-// Runs `change`, which redraws the page, easing from what was on screen to what comes.
-function eased(change) {
-  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (still || !document.startViewTransition) {
-    change();
-
-    return;
-  }
-
-  // A newer one takes over from one under way, whose promises then reject.
-  const transition = document.startViewTransition(change);
-  for (const step of [transition.ready, transition.finished]) step.catch(() => {});
-}
+import { eased } from "./motion.js";
 
 // `work` is the Hub's items (hub-work.js) and `lanes` the lane chosen for one (hub-lane.js).
 export function hubSelection({
@@ -100,8 +87,9 @@ export function hubSelection({
     void autoEvaluateIfStale(item);
   }
 
-  // Focus goes to the item's name and not to a button, so Space still opens the next one.
-  function openLane(lane) {
+  // Opens the item of `lane`, at `stageId` when one is named. Focus goes to the item's name and not
+  // to a button, so Space still opens the next one.
+  function openLane(lane, stageId = null) {
     // An issue still being written is no item yet.
     if (lane.writing) return;
     // The lane to come back to: two may open one item (the notes, and their pull request).
@@ -109,6 +97,7 @@ export function hubSelection({
     eased(() => {
       if (lane.item) selectUnifiedItem(lane.item, { fromUser: true });
       else selectWorkKey(lane.node.key, { pin: true });
+      if (stageId) selectStageForItem(ui.selectedId, stageId);
       ui.dom.head.querySelector(".item-title")?.focus({ preventScroll: true });
     });
   }

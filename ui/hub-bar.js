@@ -194,6 +194,8 @@ export function hubBar({
       Math.floor(Date.now() / 60_000),
       stale,
       syncing,
+      // Each view of the home has a ruler of its own.
+      ui.homeView,
       Boolean(ui.data?.ghAvailable),
       Boolean(ui.data?.ghScanning),
       Boolean(ui.data?.listNotSaved),

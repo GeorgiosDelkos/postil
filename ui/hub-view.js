@@ -1,4 +1,5 @@
-// The Hub, the app's first view: the timeline of everything open (line-view.js), and, once one
+// The Hub, the app's first view: the timeline of everything open (line-view.js), or the board of
+// it (board-view.js), and, once one
 // item is picked, that item alone (hub-item-page.js): its stages in a row (spine-view.js) and under
 // them what the stage shown needs. The dock at the bottom holds the actions of what is on screen,
 // the main one at its right end. This file joins the Hub's parts and draws them.
@@ -9,7 +10,7 @@ import { effortAsk, settleEfforts } from "./effort.js";
 import { itemKey } from "./hub.js";
 import { answerSheet } from "./hub-answer.js";
 import { hubBar } from "./hub-bar.js";
-import { RANGE_KEY, hubHome } from "./hub-home.js";
+import { HOME_VIEW_KEY, RANGE_KEY, hubHome } from "./hub-home.js";
 import { itemActions } from "./hub-item-actions.js";
 import { itemPage, writesInPage } from "./hub-item-page.js";
 import { laneChoices } from "./hub-lane.js";
@@ -25,6 +26,7 @@ import { hubState } from "./hub-state.js";
 import { triageParts } from "./hub-triage.js";
 import { hubWork, isListed } from "./hub-work.js";
 import { issueWriting } from "./hub-writing.js";
+import { morphed } from "./motion.js";
 import { isPipelineActive } from "./runs-overview.js";
 import { forgetArmed } from "./second-click.js";
 import { modelReports } from "./settings-requests.js";
@@ -219,6 +221,7 @@ export function hubView({
     newPlan: onCreatePlan && newPlan,
     openLane,
     selectStageForItem,
+    showHomeView,
   });
 
   const triage = triageParts({
@@ -325,6 +328,20 @@ export function hubView({
     render,
   });
 
+  // Shows the home as `view`, "timeline" or "board": each lane in sight turns into its card, or
+  // back. From an item it goes home first.
+  function showHomeView(view) {
+    const dom = ensureShell();
+    if (ui.selectedId) backToLine();
+    if (ui.homeView === view) return;
+
+    saveChoice(HOME_VIEW_KEY, view);
+    morphed(dom.home, () => {
+      ui.homeView = view;
+      render();
+    });
+  }
+
   function ensureShell() {
     ui.dom ??= hubShell(hubEl, {
       onOpen: openLane,
@@ -335,6 +352,7 @@ export function hubView({
         saveChoice(RANGE_KEY, rangeId);
         render();
       },
+      onView: showHomeView,
       onSync: () => void load({ sync: true }),
       onRepos: () => openSheet("repos"),
       onStage: (stageId) => selectStageForItem(ui.selectedId, stageId),
@@ -437,7 +455,7 @@ export function hubView({
     dom.home.hidden = Boolean(selected);
     dom.itemView.hidden = !selected;
     if (selected) {
-      dom.line.stop();
+      dom.stopViews();
       renderItem(dom, selected, settingsView, minuteBucket, localPipelineIds);
     } else {
       clearEmbeddedWork();
@@ -564,7 +582,7 @@ export function hubView({
       syncPoll();
       clearInterval(ui.timelineClock);
       ui.timelineClock = null;
-      ui.dom?.line.stop();
+      ui.dom?.stopViews();
       clearEmbeddedWork();
       document.body.classList.remove("hub-mode");
       hubEl.hidden = true;

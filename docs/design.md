@@ -235,6 +235,20 @@ Rules for this app:
   still listed, with its own steps under the plan's invariants. None starts while a lane is at
   the parent issue, which builds the whole plan, and the parent starts only from its own page:
   the same work would be done twice.
+- **The board, the timeline's other face** (asked for by the owner on 2026-12-29). Two icons at
+  the left of the home's ruler, and an entry of the palette, show the same lanes as cards
+  (`ui/board-view.js`), in a column per step: Triage, Plan, Build, Review, Merge and Done
+  (`BOARD_COLUMNS` in `ui/board-model.js`). The choice is kept, and each lane in sight turns into
+  its card. The timeline says when, the board says where. A column leads with what waits for the
+  engineer, then the agents' work, then what could start, and the line under its name is the
+  column in small, a stretch per run of cards in one light. One with no card folds into a rail.
+  One piece of work is one card: a pull request's names the issue it came from, which has none of
+  its own. Postil moves the cards, as the work does: one that changes its step glides there. The
+  engineer drags one to say what they want next, and a drop opens the item at that step
+  (`dropsOf`): it never starts an agent or writes to GitHub, whose button is on the page it opens.
+  Only the steps an item has reached take its card, and for an issue not started, Plan and Build,
+  where a lane is picked first. While a card is held the board is not drawn again. The arrows go
+  from card to card, and Space, the dock and "Only what needs you" are the timeline's.
 - **An item is one column of 880 px, and says its state first.** A card on top has a light in
   the state's colour and the state in a few words; under it stand the run's steps as beads, the
   pull request's checks as lamps, or the lanes as cards. Everything longer (the plan's text, the
@@ -729,6 +743,7 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `ui/update.js`, `ui/update-dialog.js` | The app's own updates: what the page says of them (tested with `node --test`), and the sheet and the check it makes by itself. |
 | `ui/timeline-model.js`, `ui/timeline-review.js`, `ui/timeline-parts.js`, `ui/pipeline-rules.js`, `ui/review-standing.js` | An item's stages and where each stands: the stages of an issue and of a pull request, the last two of both (Review & CI, Merge), what a run says in them, what a pipeline is to its item, and where the review of a pull request stands (tested with `node --test`). |
 | `ui/line-model.js`, `ui/line-view.js`, `ui/spine-view.js` | The timeline: which lanes there are and where their stages fall (tested with `node --test`), the lanes drawn, and the row of stages over an opened item. |
+| `ui/board-model.js`, `ui/board-view.js`, `ui/board-drag.js`, `ui/line-parts.js` | The board: which column a lane's card is in and where it may be dropped (tested with `node --test`), the cards drawn, the dragging, and what a lane and a card show alike. |
 | `ui/palette.js`, `ui/sheet.js`, `ui/hub-sheets.js`, `ui/autopilot-sheet.js`, `ui/autopilot-says.js` | Find or do anything (`Cmd-K`), the frame every sheet shares, the repositories and activity sheets, and Autopilot's, with what it says of Autopilot's state as rules (tested with `node --test`). |
 | `ui/hub-model.js`, `ui/hub-model-filter.js`, `ui/hub-model-pipelines.js`, `ui/hub-model-plans.js`, `ui/hub-model-runs.js` | The Hub's items, joined from GitHub's list and the open project's work, and the rules of the join: what the filter leaves in sight, which pipeline an item stands for, where a plan goes, and which runs belong together (tested with `node --test`). |
 | `ui/hub-answer.js`, `ui/hub-answer-gate.js` | The sheet over the Hub that answers, in place, a permission request, a question or a plan at its gate of a repository that is not open (issue #302), and the plan as it draws it. |

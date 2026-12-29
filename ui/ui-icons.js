@@ -153,6 +153,12 @@ const UI_ICON_PATHS = {
     '<path d="M10.25 3.75v-.5a.5.5 0 0 0-.5-.5h-6.5a.5.5 0 0 0-.5.5v6.5a.5.5 0 0 0 .5.5h.5"/>',
   ],
   search: ['<circle cx="7.25" cy="7.25" r="4"/>', '<path d="M10.25 10.25 13 13"/>'],
+  timeline: ['<path d="M2.5 4h6.5M5 8h8.5M3.5 12h6"/>'],
+  board: [
+    '<rect x="2.5" y="2.75" width="3" height="10.5" rx="1"/>',
+    '<rect x="6.5" y="2.75" width="3" height="6.5" rx="1"/>',
+    '<rect x="10.5" y="2.75" width="3" height="8.5" rx="1"/>',
+  ],
   grid: [
     '<rect x="2.75" y="2.75" width="4.25" height="4.25" rx="1"/>',
     '<rect x="9" y="2.75" width="4.25" height="4.25" rx="1"/>',

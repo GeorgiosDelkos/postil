@@ -18,6 +18,7 @@ const STYLESHEETS = [
   "styles/work.css",
   "styles/plan.css",
   "styles/cockpit.css",
+  "styles/board.css",
   "styles/reduced-motion.css",
 ];
 const css = STYLESHEETS.map((file) => readFileSync(new URL(file, import.meta.url), "utf8"))

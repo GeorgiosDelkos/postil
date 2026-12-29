@@ -5,31 +5,30 @@
 // from the other's where it began. The lanes are drawn again only when what they show changed;
 // a running clock alone is written in place.
 
-import { el, keepFocus, plainButton, webUrl } from "./dom.js";
+import { el, keepFocus, plainButton } from "./dom.js";
 import { once, rolled } from "./motion.js";
-import { agentLogoIcon, uiIcon } from "./ui-icons.js";
+import { uiIcon } from "./ui-icons.js";
 import { byRepository, repoHues, repoOf, repoSections } from "./line-groups.js";
 import {
   LINE_GROUPS,
   LINE_RANGES,
   STAGE_ICON,
   STAGE_KIND,
-  clockText,
   laneTag,
   moodOf,
   placeOnLine,
   rangeOf,
   shortAge,
 } from "./line-model.js";
-
-const KIND = {
-  issue: { icon: "issue", label: "Issue" },
-  pr: { icon: "pr", label: "Pull request" },
-  plan: { icon: "plan", label: "Plan" },
-  thread: { icon: "terminal", label: "Run" },
-  note: { icon: "note", label: "Notes" },
-  "open-notes": { icon: "note", label: "Notes" },
-};
+import {
+  blockedNode,
+  laneAct,
+  laneClocks,
+  laneKind,
+  laneMark,
+  laneTitle,
+  settlingOf,
+} from "./line-parts.js";
 
 // How far apart the coming stages stand, in px: the grid's 8, six times.
 const STEP = 48;
@@ -81,23 +80,6 @@ function spanNode(span, axis) {
   node.title = [stage, span.agent, took].filter(Boolean).join(" · ");
 
   return node;
-}
-
-// The lanes of `lanes` that came to an end since `before` was drawn, each with how: `tone-done`
-// for one now among the finished, `tone-fail` for one that broke. A lane not drawn before has
-// no moment, since nobody saw it at work.
-function settlingOf(before, lanes) {
-  const was = new Map(before.map((lane) => [lane.id, lane]));
-  const settling = new Map();
-  for (const lane of lanes) {
-    const old = was.get(lane.id);
-    if (!old) continue;
-
-    if (lane.tone === "fail" && old.tone !== "fail") settling.set(lane.id, "tone-fail");
-    else if (lane.group === "done" && old.group !== "done") settling.set(lane.id, "tone-done");
-  }
-
-  return settling;
 }
 
 // Every drawn fork's gradient needs a name no other in the page has.
@@ -204,29 +186,14 @@ function trackNode(lane, axis, rise = 0) {
   return track;
 }
 
-// "Blocked by api#4", a link to the blocking issue's page when there is one. Its click opens
-// that page alone, not the lane too.
-function blockedNode(blocked) {
-  const href = webUrl(blocked.url);
-  const node = el(href ? "a" : "span", "line-blocked");
-  if (href) {
-    node.href = href;
-    node.rel = "noopener noreferrer";
-    node.addEventListener("click", (event) => event.stopPropagation());
-  }
-
-  node.title = blocked.title;
-  node.append(uiIcon("alertCircle"), el("span", "line-blocked-text", blocked.text));
-
-  return node;
-}
-
 export function lineView({ host, onOpen, onClear, onStop, onRange }) {
-  const ui = { digest: null, lanes: [], range: rangeOf("1d"), clock: null, repoOfLane: null };
+  const ui = { digest: null, lanes: [], range: rangeOf("1d"), repoOfLane: null };
+  const acts = { named, onOpen, onClear, onStop };
 
   const root = el("section", "line");
   root.setAttribute("aria-label", "Timeline");
   const ruler = el("div", "line-ruler");
+  const lead = el("div", "line-lead");
   const ranges = el("div", "segmented");
   ranges.setAttribute("role", "group");
   ranges.setAttribute("aria-label", "Time range");
@@ -240,7 +207,8 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
   });
   const ticks = el("div", "line-ticks");
   const tools = el("div", "line-tools");
-  ruler.append(ranges, ticks, tools);
+  lead.append(ranges);
+  ruler.append(lead, ticks, tools);
   const lanesEl = el("div", "line-lanes");
   // Up and Down step through the lanes, from one's name to the next one's, or from lane to lane
   // where the lane itself has the focus (`backToLine`, hub-selection.js); Home and End go to the
@@ -260,6 +228,7 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
     if (event.target === lanes[at]) next?.focus();
     else next?.querySelector(".line-title").focus();
   });
+  const syncClock = laneClocks(lanesEl);
   const now = el("div", "line-now");
   now.setAttribute("aria-hidden", "true");
   root.append(ruler, lanesEl, now);
@@ -283,82 +252,10 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
     );
   }
 
-  // Follows a running stage's clock; the text alone changes.
-  function writeClocks() {
-    const nowSecs = Date.now() / 1000;
-    for (const node of lanesEl.querySelectorAll(".line-clock")) {
-      node.textContent = clockText(nowSecs - Number(node.dataset.from));
-    }
-  }
-
-  function syncClock(wanted) {
-    if (wanted === (ui.clock !== null)) return;
-    clearInterval(ui.clock);
-    ui.clock = wanted ? setInterval(writeClocks, 1000) : null;
-  }
-
-  function actNode(lane, axis) {
-    const act = el("div", "line-act");
-    if (lane.group === "work") {
-      // Checks on GitHub and an evaluation are work whose start is not known.
-      if (lane.liveFrom !== null) {
-        const clock = el("span", "line-clock num", clockText(axis.nowSecs - lane.liveFrom));
-        clock.dataset.from = String(lane.liveFrom);
-        act.append(clock);
-      }
-
-      const logo = agentLogoIcon(lane.agent);
-      if (logo) act.append(logo);
-      act.title = lane.agent ? `${lane.agent} is on it` : "Under way";
-      // An issue an agent is writing is no item to open and stop from: its lane stops it.
-      if (lane.writing && onStop) {
-        const stop = plainButton("icon-button line-clear line-stop");
-        stop.title = "Stop writing it: no issue is opened";
-        stop.setAttribute("aria-label", `Stop writing the issue: ${lane.title}`);
-        stop.append(uiIcon("close"));
-        stop.addEventListener("click", (event) => {
-          event.stopPropagation();
-          stop.disabled = true;
-          onStop(lane);
-        });
-        act.append(stop);
-      }
-
-      return act;
-    }
-
-    if (lane.group === "done") {
-      if (lane.ended !== null) {
-        act.append(el("span", "num", axis.age(lane.ended)));
-      }
-      // Where another lane's work came from is not a thing of its own to delete.
-      if (onClear && !lane.source) {
-        const clear = plainButton("icon-button line-clear");
-        clear.append(uiIcon("trash"));
-        onClear(clear, lane);
-        act.append(clear);
-      }
-
-      return act;
-    }
-
-    const button = plainButton(`pill line-ask${lane.group === "you" ? ` tone-${lane.tone}` : ""}`);
-    button.textContent = lane.ask;
-    button.title = lane.why;
-    button.dataset.focusKey = `ask:${lane.id}`;
-    // The title names the lane for a reader; this is the same way in.
-    button.setAttribute("aria-label", `${lane.ask} ${named(lane)}`);
-    button.addEventListener("click", () => onOpen(lane));
-    act.append(button);
-
-    return act;
-  }
-
   // `rise` is how many lanes above the one this lane came from, `parent`, stands; 0 for none.
   // `repo` is the lane's repository, when there is more than one, else null: `{ name, hue,
   // under }`, `under` true when it stands under that repository's head, which names it already.
   function laneNode(lane, axis, repo, rise = 0, parent = null) {
-    const kind = KIND[lane.kind] ?? KIND.thread;
     const node = el("div", `line-lane group-${lane.group}`);
     if (rise > 0) {
       node.classList.add("is-continued");
@@ -378,22 +275,7 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
       onOpen(lane);
     });
     const who = el("div", "line-who");
-    const icon = el("span", "line-kind");
-    icon.title = kind.label;
-    const draft = lane.kind === "pr" && lane.item?.hubItem?.isDraft;
-    icon.append(uiIcon(draft ? "prDraft" : kind.icon));
-    const title = plainButton("line-title", lane.title);
-    title.title = `${lane.title}\n${lane.why}`;
-    title.dataset.focusKey = `lane:${lane.id}`;
-    const came = parent ? `, from ${named(parent)}` : "";
-
-    // A plan's tag names it a plan already (`planTag`).
-    const what = lane.kind === "plan" ? "" : `${kind.label} `;
-    const begun = lane.isUnposted ? ". Your review is not posted" : "";
-    title.setAttribute(
-      "aria-label",
-      `${what}${named(lane)}${came}: ${lane.title}. ${lane.why}${begun}`,
-    );
+    const title = laneTitle(lane, { named, cameFrom: parent ? named(parent) : "" });
     // The whole lane opens it, its track too; its buttons say their own.
     node.addEventListener("click", (event) => {
       const button = event.target.closest("button");
@@ -404,19 +286,11 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
     // stands under another repository's work names its own.
     if (repo) tag.classList.add("is-repo", `repo-hue-${repo.hue}`);
     if (repo && !repo.under) tag.prepend(el("span", "line-repo", repo.name), " ");
-    const [mark, about] = lane.isUnposted
-      ? ["Unposted", "Your review of it is not posted"]
-      : lane.isAsked
-        ? ["Asked", "Someone waits for your review"]
-        : [];
-    if (mark) {
-      const marked = el("span", "line-asked", mark);
-      marked.title = about;
-      tag.prepend(marked, " ");
-    }
+    const mark = laneMark(lane);
+    if (mark) tag.prepend(mark, " ");
 
-    who.append(icon, title, tag);
-    node.append(who, trackNode(lane, axis, rise), actNode(lane, axis));
+    who.append(laneKind(lane), title, tag);
+    node.append(who, trackNode(lane, axis, rise), laneAct(lane, axis.nowSecs, acts));
 
     return node;
   }
@@ -541,8 +415,15 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
 
   return {
     el: root,
+    leadEl: lead,
     toolsEl: tools,
     render,
     stop: () => syncClock(false),
+    // Takes the lanes away, for the board to stand here.
+    clear() {
+      syncClock(false);
+      Object.assign(ui, { digest: null, lanes: [] });
+      lanesEl.replaceChildren();
+    },
   };
 }
