@@ -19,8 +19,9 @@ const DOT_CLASSES = { attention: "", busy: "live", failed: "is-critical" };
 
 // `store` holds the runs (run-store.js) and `dialog` is the run dialog (run-dialog.js).
 // `panelEl` is the Run tab's body, `headerEl` the tray header's run part, `tabEl` and
-// `dotEl` the tab and its light. `pipelines()` gives the lanes (plan-gate.js).
-export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelines }) {
+// `dotEl` the tab and its light. `pipelines()` gives the lanes (plan-gate.js), and `repo()` the
+// open project's folder, or null.
+export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelines, repo }) {
   let clock = null;
 
   // The tray header's nodes, `{ key, title, stop }`, built by `renderHeader`.
@@ -131,7 +132,7 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
     // A question alone, of an analysis run, has no runs to name.
     if (shown.length > 0) {
       const label = shown.length === 1 ? "Run" : `Runs · ${shown.length}`;
-      wanted.push(["label", label, () => rolled(el("div", "run-label", label), "runs")]);
+      wanted.push(["label", label, () => rolled(el("div", "run-label", label), "runs", repo())]);
     }
 
     for (const { id, root: view, latest } of shown) {

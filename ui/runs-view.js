@@ -86,6 +86,7 @@ import { threadEnd, threadOf } from "./run-threads.js";
 import { reportOf } from "./run-reply.js";
 import { reviewKey, reviewOf, reviewOutcome, stageReason } from "./run-review.js";
 import {
+  isStep,
   liveRunActivity,
   noteStatus,
   notStartedWarning,
@@ -2180,8 +2181,7 @@ export function runsView({
     const latest = turns.at(-1)?.turn ?? root;
     const draw = (shown, tab) =>
       shown.map(({ turn, index, summed }) => renderTurnSection(turn, index, summed, tab, bare));
-    const stepsOf = ({ turn }) =>
-      foldRun(turn.entries).items.filter((item) => item.type === "tool").length;
+    const stepsOf = ({ turn }) => foldRun(turn.entries).items.filter(isStep).length;
     const tabs = [
       {
         key: "conversation",

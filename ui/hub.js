@@ -834,6 +834,17 @@ export function briefOf(item) {
   return brief?.headOid && brief.headOid === item.headOid ? brief : null;
 }
 
+// Why the last evaluation of `item` failed, in words, or "" when it did not. An answer Postil
+// could not read says only that: where its text broke off is for no reader of the page, and stays
+// in `item.aiEvalError`, for a tooltip.
+export function evalFailureSays(item) {
+  const error = item?.aiEvalError ?? "";
+
+  return error.startsWith("invalid evaluation JSON")
+    ? "The agent's answer could not be read. Evaluate it again."
+    : error;
+}
+
 // What the engineer said of pull request `item` from here, an approval or a request for changes, or
 // null: one of an older commit says nothing of it as it is now.
 export function ownReviewOf(item) {

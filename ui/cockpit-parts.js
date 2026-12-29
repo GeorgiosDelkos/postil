@@ -9,6 +9,7 @@ import { languageForPath, renderDiffText } from "./diff-parts.js";
 import { partLines } from "./line-diff.js";
 import { foldRun } from "./run-fold.js";
 import { onFile, stepKey, toolRow } from "./run.js";
+import { isStep } from "./status.js";
 
 // A round button of one icon. `label` is its name and its hover text, `kind` as `uiIcon` takes it.
 export function iconButton(icon, label, run, { key = null, disabled = false, pressed, kind } = {}) {
@@ -276,7 +277,7 @@ function stepBody(item) {
 // and the lines it changed. `picked` is a step's key, or null to follow the latest; `pick(key)`
 // chooses one and `open(key)` shows all of it. Null for a run with no step yet.
 export function stepsCard({ view, live, picked, pick, open }) {
-  const steps = foldRun(view.entries).items.filter((item) => item.type === "tool");
+  const steps = foldRun(view.entries).items.filter(isStep);
   if (steps.length === 0) return null;
 
   const found = steps.findIndex((item) => stepKey(item) === picked);

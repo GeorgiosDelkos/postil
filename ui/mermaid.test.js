@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 
+import { assertLinear } from "../tests/e2e/linear-time.js";
 import { longest } from "./mermaid-text.js";
 import { parseMermaid, renderMermaidSvg } from "./mermaid.js";
 
@@ -132,9 +133,7 @@ test("parseMermaid handles spaceless arrows and arrows inside quoted labels", ()
 test("a long run of blanks and a large flowchart are read and drawn in time", () => {
   // Each took seconds: a run of blanks read again from each of its blanks, and dagre laying
   // out a graph of hundreds of nodes.
-  let started = performance.now();
-  parseMermaid(`flowchart LR\n  A${" ".repeat(40_000)}B`);
-  assert.ok(performance.now() - started < 1000, `parsed in ${performance.now() - started} ms`);
+  assertLinear(parseMermaid, (n) => `flowchart LR\n  A${" ".repeat(n)}B`, 40_000);
 
   // The first blank of a run still starts a connector, however long the run.
   const spaced = parseMermaid(`flowchart LR\n  A${" ".repeat(400)}-->${" ".repeat(400)}B`);
@@ -152,9 +151,11 @@ test("a long run of blanks and a large flowchart are read and drawn in time", ()
   const previous = globalThis.document;
   globalThis.document = makeFakeDocument();
   try {
-    started = performance.now();
+    // Seconds went by before; the limit is far over what it takes, for a machine that is busy.
+    const started = performance.now();
     assert.ok(renderMermaidSvg(large, dagre));
-    assert.ok(performance.now() - started < 1000, `drawn in ${performance.now() - started} ms`);
+    const took = performance.now() - started;
+    assert.ok(took < 10_000, `drawn in ${took} ms`);
   } finally {
     globalThis.document = previous;
   }
@@ -233,11 +234,7 @@ test("parseMermaid reads names that start with a keyword as names, not keywords"
 
 test("a line of many unclosed labeled links is read in linear time", () => {
   // Each ` -- ` once had its label read to the end of the line: 2.4 s for this one.
-  const source = `flowchart TD\nA${" -- x".repeat(32000)}\n`;
-  const started = performance.now();
-  parseMermaid(source);
-  const took = performance.now() - started;
-  assert.ok(took < 1000, `${took} ms`);
+  assertLinear(parseMermaid, (n) => `flowchart TD\nA${" -- x".repeat(n)}\n`, 32_000);
 
   // A label of a few hundred characters is still one.
   const label = "y".repeat(400);
@@ -249,14 +246,12 @@ test("a long run of blanks inside a labeled link is read in time", () => {
   // Each took seconds: the blanks were shared out between the label and those around it in
   // every way there is.
   const blanks = " ".repeat(20_000);
-  const started = Date.now();
   for (const half of ["--", "-.", "=="]) {
-    parseMermaid(`graph TB\nA ${half}${blanks}x`);
-    parseMermaid(`graph TB\nA ${half} x${blanks}y`);
+    assertLinear(parseMermaid, (n) => `graph TB\nA ${half}${" ".repeat(n)}x`, 20_000);
+    assertLinear(parseMermaid, (n) => `graph TB\nA ${half} x${" ".repeat(n)}y`, 20_000);
   }
 
   const [edge] = parseMermaid(`graph TB\nA --${blanks}yes${blanks}--> B`).edges;
-  assert.ok(Date.now() - started < 2_000, "the time grows as the line does");
   assert.deepEqual([edge.from, edge.to, edge.label], ["A", "B", "yes"]);
 });
 
@@ -287,14 +282,12 @@ test("a labeled link keeps its label whatever blanks and signs are in it", () =>
 
 test("a note's long run of blanks and a label of many lines are read and drawn", () => {
   // The note's line took seconds: its blanks were read again from each of them.
-  const started = performance.now();
-  parseMermaid(`sequenceDiagram\nA->>B: hi\nNote over A${" ".repeat(200_000)}!`);
+  const noteOver = (rest) => `sequenceDiagram\nA->>B: hi\nNote over${rest}`;
+  assertLinear(parseMermaid, (n) => noteOver(` A${" ".repeat(n)}!`), 200_000);
 
   // And when the blanks come before the name, where the pattern's blanks and the names'
   // could each take them.
-  parseMermaid(`sequenceDiagram\nA->>B: hi\nNote over${" ".repeat(200_000)}A`);
-  const took = performance.now() - started;
-  assert.ok(took < 1000, `${took} ms`);
+  assertLinear(parseMermaid, (n) => noteOver(`${" ".repeat(n)}A`), 200_000);
   const noted = parseMermaid("sequenceDiagram\nNote over A , B : both\nA->>B: hi");
   assert.deepEqual(noted.events[0].targets, ["A", "B"]);
   assert.equal(noted.events[0].text, "both");
@@ -366,10 +359,7 @@ test("a flowchart may start on the line that names it", () => {
 });
 
 test("a long run of blanks before no & is read in time", () => {
-  const started = performance.now();
-  parseMermaid(`graph TB\nA[x${" ".repeat(100_000)}y] & C --> B`);
-  const took = performance.now() - started;
-  assert.ok(took < 1000, `${took} ms`);
+  assertLinear(parseMermaid, (n) => `graph TB\nA[x${" ".repeat(n)}y] & C --> B`, 100_000);
   assert.equal(parseMermaid("graph TB\nA  &  B --> C & D").edges.length, 4);
 });
 

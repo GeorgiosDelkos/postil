@@ -156,13 +156,14 @@ export function shouldReveal(previous, path, { keepView }) {
 
 // What the code pane says in place of file `path` it could not read. `reply` is the answer to
 // `api/file`: its status, and as `body` the server's words, which name the file by its place on
-// the disk. `root` is the repository's folder; `deleted` is whether git has the file as deleted
-// and not committed, so its row is still in the lists.
-export function whyNotShown(path, { status, body }, { root, deleted }) {
+// the disk. `root` is the repository's folder; `gitStatus` is git's letter for the file, by which
+// its row is still in the lists: "D" for one deleted and not committed, "U" for one in conflict.
+export function whyNotShown(path, { status, body }, { root, gitStatus }) {
   if (status === 404) {
-    return deleted
-      ? `${path} is deleted, and that is not committed yet.`
-      : `${path} is not there any more.`;
+    if (gitStatus === "D") return `${path} is deleted, and that is not committed yet.`;
+    if (gitStatus === "U") return `${path} is deleted, and its conflict is not resolved yet.`;
+
+    return `${path} is not there any more.`;
   }
 
   const words = String(body ?? "");

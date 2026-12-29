@@ -82,7 +82,7 @@ function whyNoMatches({ query, busy, error, matches }) {
   if (!query) return "Type to search the repository (git grep).";
   if (busy) return "Searching…";
 
-  return error || (matches.length === 0 ? "No matches in tracked files." : null);
+  return error || (matches.length === 0 ? "No matches. Ignored files are not searched." : null);
 }
 
 // The matched line `text` from shortly before `query` on, so that the row shows the match.

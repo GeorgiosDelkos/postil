@@ -4,7 +4,14 @@
 // Free of the DOM, so `node --test` tests every state directly.
 
 import { countText } from "./dom.js";
-import { authorOf, closedWords, formatAge, laneLabel, unpushedState } from "./hub.js";
+import {
+  authorOf,
+  closedWords,
+  evalFailureSays,
+  formatAge,
+  laneLabel,
+  unpushedState,
+} from "./hub.js";
 import { blockerOf } from "./blocked.js";
 import { whoRuns } from "./effort.js";
 import {
@@ -123,7 +130,7 @@ function buildIssueTriageStage(hubItem, started, nowMs) {
     headline,
     subline: hubItem?.updatedAt ? `Updated ${formatAge(hubItem.updatedAt, nowMs)}` : "",
     preview: truncateText(
-      ai?.summary || hubItem?.aiEvalError || hubItem?.priorityReason || "",
+      ai?.summary || evalFailureSays(hubItem) || hubItem?.priorityReason || "",
       150,
     ),
   };

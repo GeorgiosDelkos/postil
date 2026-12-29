@@ -2586,11 +2586,12 @@ act on it.
    and, for a failed run, why it failed (its log's `failed` entry, `runFailure`).
    The bar fills by the plan while the run goes on, runs on while there is no plan to measure
    by, and is full once it ended. A failed step is counted plainly: agents fail commands on
-   their way, and only the run's status says whether the run failed. Its steps are the whole
-   thread's, counted as the Steps tab counts them (`isStep`), and in a thread of several turns
-   the chip says so, "5 steps in 2 turns", so it never reads "1 step" beside "Steps 5" (issue
-   #263); its plan, checks and status are the latest turn's. A run's card in the Runs view
-   counts its own tools, as its steps card beside it does.
+   their way, and only the run's status says whether the run failed. A step is a tool call
+   (`isStep`) wherever steps are counted: the Hub, the Runs view, this chip and the Steps tab,
+   which lists between them what the agent thought and asked, uncounted (owner, 2026-12-29).
+   The chip's steps are the whole thread's, and in a thread of several turns it says so,
+   "5 steps in 2 turns", so it never reads "1 step" beside "Steps 5" (issue #263); its plan,
+   checks and status are the latest turn's.
 2. The box for a follow-up, the most used action after reading.
 3. One bar of actions: Changes and Change map at its start, which only show; Review, the pull
    request, Discard and Apply at its end, Apply last and the main one. Once the thread has a

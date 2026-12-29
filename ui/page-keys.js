@@ -86,6 +86,8 @@ export function pageKeys({ state, codeEl, views, go }) {
     ) {
       event.preventDefault();
       hub.openNext();
+    } else if (event.target === document.body && !hasModifier(event) && hub.enterLine(event.key)) {
+      event.preventDefault();
     }
   }
 
@@ -239,6 +241,8 @@ export function pageKeys({ state, codeEl, views, go }) {
     }
   }
 }
+
+const hasModifier = (event) => event.metaKey || event.ctrlKey || event.altKey || event.shiftKey;
 
 // Whether the key goes into a text box, or a dropdown: its letters jump to an option.
 function isTyping(event) {

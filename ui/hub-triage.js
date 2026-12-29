@@ -7,6 +7,7 @@ import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
 import { el, plainButton, seenCode } from "./dom.js";
 import { uiIcon } from "./ui-icons.js";
 import {
+  evalFailureSays,
   authorOf,
   closedWords,
   duplicateNote,
@@ -328,7 +329,9 @@ export function triageParts({
       );
       evalCard.append(progress);
     } else if (item.aiEvalError) {
-      const errRow = el("p", "hub-ai-eval-error", `Last AI evaluation failed: ${item.aiEvalError}`);
+      const says = `Last AI evaluation failed: ${evalFailureSays(item)}`;
+      const errRow = el("p", "hub-ai-eval-error", says);
+      errRow.title = item.aiEvalError;
       evalCard.append(errRow);
     }
 

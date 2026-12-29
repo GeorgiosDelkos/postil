@@ -18,7 +18,14 @@ import {
   OPEN_LINES,
   sizeText,
 } from "./file-diff.js";
-import { briefOf, filesLabel, formatAge, isReviewAsked, reviewNeed } from "./hub.js";
+import {
+  briefOf,
+  evalFailureSays,
+  filesLabel,
+  formatAge,
+  isReviewAsked,
+  reviewNeed,
+} from "./hub.js";
 import { fetchJson, queryOf } from "./hub-load.js";
 import { plainTitle } from "./line-model.js";
 import { fillInlineMarkdown, fillMarkdown, isLongText, wordsOf } from "./markdown-view.js";
@@ -38,7 +45,8 @@ const DIFFS_KEPT = 12;
 const SINCE_WAIT_MS = 3000;
 const MAX_TEXT = 60_000;
 
-// What the head of the brief says of pull request `item`: `{ tone, icon, title, why, busy }`.
+// What the head of the brief says of pull request `item`: `{ tone, icon, title, why, busy }`, and
+// of an evaluation that failed `raw`, its error as it came.
 // `reviewed` is whether a review of it as it is now is done, which ends the question, and
 // `isContested` whether one found something, or asks for changes, that is still open.
 export function verdictOf(item, reviewed = false, isContested = false) {
@@ -46,7 +54,7 @@ export function verdictOf(item, reviewed = false, isContested = false) {
   const why = [asked, briefOf(item)?.reason].filter(Boolean).join(" · ");
   if (reviewed) return { tone: "done", icon: "shieldCheck", title: "Reviewed", why: "" };
 
-  const failed = item.aiEvalError ?? "";
+  const failed = evalFailureSays(item);
   // A draft is still to be marked ready, and an approval GitHub asks for is a review.
   const isAsked =
     isContested || item.isDraft || item.reviewDecision === "REVIEW_REQUIRED" || isReviewAsked(item);
@@ -67,7 +75,13 @@ export function verdictOf(item, reviewed = false, isContested = false) {
       busy: true,
     },
     unknown: failed
-      ? { tone: "rest", icon: "alertCircle", title: "Not evaluated", why: failed }
+      ? {
+          tone: "rest",
+          icon: "alertCircle",
+          title: "Not evaluated",
+          why: failed,
+          raw: item.aiEvalError,
+        }
       : {
           tone: "rest",
           icon: "compass",
@@ -227,7 +241,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
 
   function verdictCard(item, { reviewed, isContested, isBusy }) {
     const brief = briefOf(item);
-    const { tone, icon, title, why, busy = false } = verdictOf(item, reviewed, isContested);
+    const { tone, icon, title, why, raw, busy = false } = verdictOf(item, reviewed, isContested);
     const isEvaluating = ui.evaluatingKey !== null || Boolean(item.aiEvaluating);
     const again = plainButton("icon-button brief-again");
     again.append(uiIcon("refresh", isEvaluating ? "spinning" : ""));
@@ -239,7 +253,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
 
     const reason = why ? fillInlineMarkdown(el("span"), why, { files: false, links: false }) : null;
     const head = hero({ tone, icon, title, sub: reason, end: again, busy });
-    head.title = why;
+    head.title = raw ?? why;
     const card = el("section", `brief tone-${tone}`);
     card.dataset.need = reviewed ? "reviewed" : reviewNeed(item);
     card.append(head);

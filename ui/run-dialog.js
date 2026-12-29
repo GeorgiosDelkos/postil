@@ -27,7 +27,15 @@ import {
 } from "./status.js";
 import { threadActions } from "./run-dialog-actions.js";
 import { followUpForm } from "./run-dialog-follow.js";
-import { detailNav, ended, notice, runSpan, section, stepsOf } from "./run-dialog-parts.js";
+import {
+  detailNav,
+  ended,
+  listedOf,
+  notice,
+  runSpan,
+  section,
+  stepCount,
+} from "./run-dialog-parts.js";
 import { reviewViews } from "./run-dialog-review.js";
 import { stepViews } from "./run-dialog-steps.js";
 import { runIdsOf, turnBehindStage } from "./work-tree-pipeline.js";
@@ -399,18 +407,24 @@ export function runDialog({
   }
 
   function stepDrawing(view) {
-    const steps = stepsOf(view);
-    const index = steps.findIndex((step) => step.key === detail.key);
-    if (index < 0) return { missing: `This step is not in ${view.id}.` };
+    const listed = listedOf(view);
+    const at = listed.findIndex(({ key }) => key === detail.key);
+    if (at < 0) return { missing: `This step is not in ${view.id}.` };
 
-    const { item, index: itemIndex } = steps[index];
+    const { item, index, number } = listed[at];
+    const place = {
+      number,
+      count: stepCount(listed),
+      isFirst: at === 0,
+      isLast: at === listed.length - 1,
+    };
     // An answer as JSON, compared by its content: a question's is an object, and a fold
     // made from the whole run again (run-fold.js, `foldRun`) builds a new one.
     const answer = JSON.stringify(item.answer);
     const stamp = [
       `${view.id}:${detail.key}`,
       // The nav's "Step N of M" and its buttons: a live run adds steps after this one.
-      `${index}/${steps.length}`,
+      `${at}/${listed.length}`,
       item.status,
       // A non-zero exit fails a call its status calls completed (run.js, `toolRow`).
       item.exit,
@@ -421,7 +435,7 @@ export function runDialog({
       isLive(view),
     ];
 
-    return { stamp, draw: () => stepDetail(view, item, index, steps.length, itemIndex) };
+    return { stamp, draw: () => stepDetail(view, item, place, index) };
   }
 
   // The dialog for `detail` with only `text` in it: why its run, finding or step is not shown.
@@ -440,8 +454,8 @@ export function runDialog({
     const view = store.byId(detail.id);
     if (!view) return;
 
-    const steps = stepsOf(view);
-    const next = steps[steps.findIndex((step) => step.key === detail.key) + by];
+    const listed = listedOf(view);
+    const next = listed[listed.findIndex(({ key }) => key === detail.key) + by];
     if (next) openDetail({ kind: "step", id: detail.id, key: next.key });
   }
 
@@ -610,18 +624,16 @@ export function runDialog({
       });
     }
 
-    const stepCount = thread.reduce((sum, turn) => sum + stepsOf(turn).length, 0);
-    if (stepCount) {
+    const listed = thread.map((turn) => ({ turn, items: listedOf(turn) }));
+    if (listed.some(({ items }) => items.length > 0)) {
       tabs.push({
         key: "steps",
         label: "Steps",
-        count: stepCount,
+        count: listed.reduce((sum, { items }) => sum + stepCount(items), 0),
         draw: () =>
-          thread.flatMap((turn) => {
-            const steps = stepsOf(turn);
-            if (!steps.length) return [];
-            return [stepsSection(turn, steps, thread.length > 1)];
-          }),
+          listed
+            .filter(({ items }) => items.length > 0)
+            .map(({ turn, items }) => stepsSection(turn, items, thread.length > 1)),
       });
     }
 

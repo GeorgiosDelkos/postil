@@ -25,13 +25,7 @@ export function autopilotIdle(ap, rules) {
   if (!ap) return "Reading…";
   if (!ap.enabled || !rules) return "Nothing done yet";
 
-  const ruled =
-    rules.autoReviewPrs ||
-    rules.autoPlanHighPriorityIssues ||
-    rules.autoFixMyFailingCi ||
-    rules.autoImplementLabel;
-
-  return ruled
+  return rulesOn(rules).length > 0
     ? "Nothing done yet. It acts on what is new on GitHub from now on."
     : "No rule is on, so it does nothing. Turn one on under Rules.";
 }
@@ -45,6 +39,18 @@ function plainWords(name) {
     .trim()
     .toLowerCase();
   return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+// The rules of `rules`, the settings' own part, that are on, in the words of `RULES`.
+export function rulesOn(rules) {
+  const label = rules.autoImplementLabel?.trim();
+
+  return [
+    rules.autoReviewPrs && RULES.reviewPr,
+    rules.autoPlanHighPriorityIssues && RULES.planIssue,
+    rules.autoFixMyFailingCi && RULES.fixFailingCi,
+    label && `${RULES.implementEasyIssue} (${label})`,
+  ].filter(Boolean);
 }
 
 // What each rule is for, in the words of its switch in Settings.
@@ -129,13 +135,7 @@ export const AUTOPILOT_OFF_SAYS =
 export function autopilotTurnOnSays(rules) {
   if (!rules) return null;
 
-  const label = rules.autoImplementLabel?.trim();
-  const on = [
-    rules.autoReviewPrs && RULES.reviewPr,
-    rules.autoPlanHighPriorityIssues && RULES.planIssue,
-    rules.autoFixMyFailingCi && RULES.fixFailingCi,
-    label && `${RULES.implementEasyIssue} (${label})`,
-  ].filter(Boolean);
+  const on = rulesOn(rules);
 
   return on.length === 0
     ? "No rule is on: turned on, it would do nothing. Choose them under Rules first."
