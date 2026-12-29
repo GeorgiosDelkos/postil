@@ -73,24 +73,24 @@ export function mapTierSlots(tiers, change) {
   };
 }
 
-// What an agent is used for, in words, or null when it is free to disable or remove.
+// `settings` with the agent called `name` in none of the capability tiers: a tier may name only an
+// enabled agent (src/settings.rs, `check_slot`).
+function withoutInTiers(settings, name) {
+  if (!settings.modelTiers) return settings;
+
+  const without = (slots) => slots.filter((slot) => slot.name !== name);
+
+  return { ...settings, modelTiers: mapTierSlots(settings.modelTiers, without) };
+}
+
+// What an agent is used for, in words, or null when it is free to disable or remove. A capability
+// tier does not hold it: the dialog has no control for the tiers, so the agent leaves them.
 export function usage(settings, name) {
   if (settings.agent?.name === name) return "notes are sent to it";
   if (settings.analyzer?.name === name) return "it analyzes the repository";
   if (settings.planner?.name === name) return "it writes the plans";
   if (settings.planJudge?.name === name) return "it judges the plans";
   if (settings.reviewers.some((slot) => slot.name === name)) return "it reviews the agent's work";
-
-  const tiers = tiersOf(settings);
-  for (const [tier, label] of [
-    ["frontier", "Frontier"],
-    ["standard", "Standard"],
-    ["fast", "Fast"],
-  ]) {
-    if ((tiers[tier] ?? []).some((slot) => slot.name === name)) {
-      return `it is one of the ${label} models`;
-    }
-  }
 
   return null;
 }
@@ -169,7 +169,7 @@ export function setEnabled(settings, name, enabled) {
 
     const enabledAgents = settings.enabledAgents.filter((each) => each !== name);
 
-    return { settings: { ...settings, enabledAgents } };
+    return { settings: { ...withoutInTiers(settings, name), enabledAgents } };
   }
 
   return { settings: { ...settings, enabledAgents: [...settings.enabledAgents, name] } };
@@ -245,7 +245,7 @@ export function removeCustomAgent(settings, name) {
   if (used) return { error: `${name} cannot be removed while ${used}: choose another first.` };
   return {
     settings: {
-      ...settings,
+      ...withoutInTiers(settings, name),
       customAgents: settings.customAgents.filter((each) => each.name !== name),
       enabledAgents: settings.enabledAgents.filter((each) => each !== name),
     },

@@ -362,11 +362,28 @@ test("Set up is offered only when doctor found no configuration, whatever its ex
   }
 });
 
-test("an agent of a capability tier cannot be turned off, and the lanes' switches are set", () => {
-  const modelTiers = { fast: [], standard: [], frontier: [slot("Claude", "opus-4.5")] };
-  const tiered = { ...settings(), modelTiers };
-  assert.match(setEnabled(tiered, "Claude", false).error, /one of the Frontier models/);
+test("an agent turned off or removed leaves the capability tiers", () => {
+  const free = {
+    ...settings(),
+    enabledAgents: ["Claude", "Bot"],
+    customAgents: [{ name: "Bot", command: "bot" }],
+    agent: slot("Claude"),
+    analyzer: null,
+    reviewers: [],
+    modelTiers: { fast: [slot("Bot")], standard: [slot("Claude")], frontier: [slot("Bot", "big")] },
+  };
+  const left = { fast: [], standard: [slot("Claude")], frontier: [] };
 
+  const off = setEnabled(free, "Bot", false).settings;
+  assert.deepEqual(off.enabledAgents, ["Claude"]);
+  assert.deepEqual(off.modelTiers, left);
+
+  const removed = removeCustomAgent(free, "Bot").settings;
+  assert.deepEqual(removed.customAgents, []);
+  assert.deepEqual(removed.modelTiers, left);
+});
+
+test("the lanes' switches and Autopilot's settings are set", () => {
   const gated = setHardHumanGate(settings(), false).settings;
   assert.equal(gated.lanes.hardHumanGate, false);
   const triaged = setAutoTriage(gated, false).settings;

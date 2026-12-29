@@ -199,9 +199,8 @@ export function agentTiles(
     );
     tile.className = "tile";
     const used = agent.usage ? agent.usage[0].toUpperCase() + agent.usage.slice(1) : "";
-    box.title = [used, agent.found ? `${state.label}: ${agent.found}` : state.label, agent.command]
-      .filter(Boolean)
-      .join("\n");
+    const where = agent.found ? `${state.label}: ${agent.found}` : state.label;
+    box.title = [agent.name, used, where, agent.command].filter(Boolean).join("\n");
     tile.append(
       agentLogoIcon(agent.name) ?? uiIcon("terminal"),
       el("span", "tile-name", agent.name),
