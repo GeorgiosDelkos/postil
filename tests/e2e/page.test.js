@@ -8453,6 +8453,19 @@ test("a line asked for in the finder or the palette is scrolled to", async (t) =
   await page.keyboard.press("Enter");
   await shows(300);
   assert.equal(await page.evaluate(() => document.activeElement.id), "code");
+
+  // Back goes to the line before, in the same file, and forward to the one asked for last.
+  const scrolled = () => page.locator("#code").evaluate((node) => node.scrollTop);
+  let at300 = await scrolled();
+  for (let before = null; before !== at300; at300 = await scrolled()) {
+    before = at300;
+    await page.waitForTimeout(200);
+  }
+
+  await page.keyboard.press("Meta+BracketLeft");
+  await until(page, (top) => document.querySelector("#code").scrollTop > top + 5000, at300);
+  await page.keyboard.press("Meta+BracketRight");
+  await until(page, (top) => document.querySelector("#code").scrollTop === top, at300);
 });
 
 test("a note has a tick on the code's right edge, and its card lights its line", async (t) => {
