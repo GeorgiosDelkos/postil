@@ -113,6 +113,15 @@ export function mergesElsewhere(pipeline) {
   return works && pipeline.pullRequest?.state === "open";
 }
 
+// Whether `pipeline`, an issue's of a repository that is not open, has work done that a pull
+// request can be opened from, in place: a pipeline of this Postil, as in `mergesElsewhere`, which
+// opened none yet.
+export function opensElsewhere(pipeline) {
+  if (!pipeline?.id || pipeline.runsElsewhere || pipeline.pullRequest) return false;
+
+  return pipeline.status === "completed" && ["open", "evicted"].includes(pipeline.threadState);
+}
+
 // The thread that merges the pull request of item `item`, of a repository that is not open, in
 // place (issue #311), by its id, or null: as `availableEmbeddedKeyForStage` picks for the open
 // project, a writable pipeline of the pull request, else the issue's pipeline whose thread

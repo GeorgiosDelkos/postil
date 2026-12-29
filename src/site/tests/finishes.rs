@@ -12,7 +12,7 @@ use super::hub::{
 use super::pipeline::{issue, pipeline, start, thread_record, wait_for_pipeline};
 use super::pull::{ask, settled};
 use super::*;
-use crate::run::{FLOOR, TestDisk};
+use crate::run::{FLOOR, OpenOnly, TestDisk};
 
 const AUTOPILOT: &str = "postil://localhost/api/autopilot";
 
@@ -863,7 +863,9 @@ fn a_pull_request_is_refused_at_a_commit_your_check_did_not_pass_on() {
     let error = site
         .runner()
         .unwrap()
-        .open_pull_request_then(id, Some("0000000"), |_| panic!("nothing was started"))
+        .open_pull_request(id, Some(OpenOnly::Checked("0000000")), |_| {
+            panic!("nothing was started")
+        })
         .unwrap_err();
     assert_eq!(
         error.to_string(),

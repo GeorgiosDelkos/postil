@@ -18,6 +18,7 @@ import { launchParts } from "./hub-launch.js";
 import { hubLoading } from "./hub-load.js";
 import { showToast } from "./toast.js";
 import { pullItemOf, stageMerges } from "./hub-merge.js";
+import { pullOpening } from "./hub-open-pr.js";
 import { hubSelection } from "./hub-selection.js";
 import { hubShell } from "./hub-shell.js";
 import { stagePages } from "./hub-stage-page.js";
@@ -289,6 +290,7 @@ export function hubView({
     render,
     say: showToast,
   });
+  const { openPrThere, openPrSays } = pullOpening({ load, render });
   const { renderStagePage, itemLinks, mergeQuestion } = stagePages({
     ui,
     getRunsMain,
@@ -303,6 +305,7 @@ export function hubView({
     linkedOpenIssuesForPr: work.linkedOpenIssuesForPr,
     markHubPrReady: actions.markHubPrReady,
     stageMerge,
+    openPrThere,
     paletteButton,
     nextButton,
     render,
@@ -319,6 +322,7 @@ export function hubView({
     findPlanForIssue,
     renderStagePage,
     mergeSays,
+    openPrSays,
     nextKey,
     backToLine,
     render,

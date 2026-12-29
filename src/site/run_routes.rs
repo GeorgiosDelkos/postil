@@ -14,8 +14,8 @@ use super::http::{
 };
 use super::views::{
     AddressPrCommentsBody, AnswerPermission, AnswerQuestion, ApplyThreadBody, AskRun, CancelRun,
-    FixThreadCiBody, FollowRun, LayoutLimits, LayoutView, MergeThreadPrBody, PreviewView,
-    ReviewRun, SendRun, ThreadBody, UncommittedView,
+    FixThreadCiBody, FollowRun, LayoutLimits, LayoutView, MergeThreadPrBody, OpenThreadPrBody,
+    PreviewView, ReviewRun, SendRun, ThreadBody, UncommittedView,
 };
 use crate::agents;
 use crate::effort::EffortJob;
@@ -24,7 +24,7 @@ use crate::kept;
 use crate::layout::{self, Layout, RawLayout};
 use crate::repo::Repo;
 use crate::review::Stage;
-use crate::run::{Ending, Runner};
+use crate::run::{Ending, OpenOnly, Runner};
 
 /// What a thread's routes take as its `?id=`.
 const FIRST_RUN: &str = "<the thread's first run>";
@@ -63,8 +63,20 @@ impl Site {
                 self.discard_thread(query, body)
             }),
             "/api/thread/pr" => on(method, &Method::POST, "POST", || {
-                self.on_thread(query, body, Runner::open_pull_request)
+                self.open_pull_request(query, body)
             }),
+            "/api/thread/pr/preview" => on(
+                method,
+                &Method::GET,
+                "GET ?id=R1, with ?repo=<path> for another repository",
+                || {
+                    let id = given(query, "id", FIRST_RUN)?;
+
+                    Ok(to_json(
+                        &self.runner_in(query, true)?.preview_pull_request(&id)?,
+                    ))
+                },
+            ),
             "/api/thread/pr/state" => on(method, &Method::POST, "POST", || {
                 self.on_thread(query, body, Runner::check_pull_request)
             }),
@@ -464,7 +476,7 @@ impl Site {
     }
 
     /// The reply to the `POST` routes under `/api/thread` whose body is the thread alone
-    /// (`discard`, `pr`, `pr/state`, `pr/push`, `pr/ready`, `take-back-merge`): does `act` on
+    /// (`discard`, `pr/state`, `pr/push`, `pr/ready`, `take-back-merge`): does `act` on
     /// that thread with the open project's runner, or with `?repo=<path>` that repository's,
     /// and answers `{}`. A pull request's work is only started, and goes on after the reply:
     /// `GET /api/thread` shows it.
@@ -512,6 +524,21 @@ impl Site {
                 repo.root().display()
             ))
         })
+    }
+
+    /// The reply to `POST /api/thread/pr`: opens a draft pull request from the thread in the body,
+    /// in the runner [`Site::merge_pull_request`] would use: a repository whose work was done
+    /// before this window opened has none live. With `read`, only with the text and at the commit
+    /// the page showed (`GET /api/thread/pr/preview`).
+    fn open_pull_request(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
+        let request: OpenThreadPrBody = parse_body(body, Error::BadRequest)?;
+        self.runner_in(query, true)?.open_pull_request(
+            &request.thread,
+            request.read.as_ref().map(OpenOnly::Read),
+            |_| {},
+        )?;
+
+        Ok(b"{}".to_vec())
     }
 
     /// The reply to `POST /api/thread/pr/merge`: merges the thread's pull request on GitHub, in

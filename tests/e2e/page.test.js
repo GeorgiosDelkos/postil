@@ -4642,6 +4642,143 @@ test("with two repositories, the stages of a lane ended in the one not open say 
   assert.equal(await page.locator("#repo-name").textContent(), repo.name);
 });
 
+// Work done in the repository that is not open: its Open PR stage shows what the pull request
+// would hold and opens it there, at the commit shown, never opening the repository.
+test("with two repositories, the one not open shows its finished work and opens its pull request in place", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const state = { tip: "a".repeat(40), pullRequest: null, reads: 0, followUps: 0 };
+  const issue = () => ({
+    repoPath: "/api",
+    repoName: "api",
+    kind: "issue",
+    number: 6,
+    title: "Greet by name",
+    url: "https://github.com/o/api/issues/6",
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "sam",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+    isDraft: false,
+    checks: [],
+    additions: 0,
+    deletions: 0,
+    changedFiles: 0,
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    pipeline: {
+      id: "R9",
+      lane: "easy",
+      status: "completed",
+      currentStage: 0,
+      stages: [
+        { kind: "implement", label: "Build", agent: "Fake", status: "completed", runId: "R9" },
+      ],
+      activeRunId: null,
+      createdAt: 1,
+      prReviewSubmitted: false,
+      historyCount: state.followUps,
+      writablePr: false,
+      threadState: "open",
+      pullRequest: state.pullRequest,
+    },
+  });
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: {
+        ...(await response.json()),
+        repos: [
+          { path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 },
+          { path: "/api", name: "api", selected: true, exists: true, lastSynced: 1 },
+        ],
+        items: [issue()],
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  await page.route(/\/api\/thread\/pr\/preview/, (route) => {
+    state.reads += 1;
+    const patch = [
+      "diff --git a/src/greet.rs b/src/greet.rs",
+      "new file mode 100644",
+      "--- /dev/null",
+      "+++ b/src/greet.rs",
+      "@@ -0,0 +1,1 @@",
+      `+// ${["first", "second", "third"][state.reads - 1]} try`,
+      "",
+    ].join("\n");
+
+    return route.fulfill({
+      json: {
+        title: "Greet by name",
+        body: "Prints a **name**.",
+        tip: state.tip,
+        patch,
+        tooLarge: [],
+        cutShort: false,
+      },
+    });
+  });
+  const asked = [];
+  await page.route(/\/api\/thread\/pr\?/, (route) => {
+    const { searchParams } = new URL(route.request().url());
+    const body = route.request().postDataJSON();
+    asked.push([searchParams.get("repo"), body]);
+    if (asked.length === 1) {
+      state.tip = "b".repeat(40);
+
+      return route.fulfill({ status: 400, body: "the work went on" });
+    }
+
+    state.pullRequest = { url: "https://github.com/o/api/pull/7", state: "open", isDraft: true };
+
+    return route.fulfill({ json: {} });
+  });
+  await page.route(/\/api\/thread\?id=R9/, (route) =>
+    route.fulfill({ json: { id: "R9", state: "open", pullRequest: state.pullRequest } }),
+  );
+  await openHubView(page);
+  const pane = page.locator("#hub .hub-stage-workbench");
+  await openLane(page, "issue:/api::6");
+  await stageOf(page, "open_pr").click();
+
+  // What it would hold, its text drawn and its short change open.
+  await pane.getByText("Ready for a pull request in api").waitFor();
+  await pane.locator(".hub-prose strong", { hasText: "name" }).waitFor();
+  await pane.locator(".changes-line.add", { hasText: "first try" }).waitFor();
+
+  // Refused, as the work went on: why is said, and the work read again.
+  const open = pane.locator(".dock-main", { hasText: "Open PR in api" });
+  await open.click();
+  await pane.locator(".hub-banner", { hasText: "the work went on" }).waitFor();
+  await pane.locator(".changes-line.add", { hasText: "second try" }).waitFor();
+
+  // A follow-up there ended: what it left is read without being asked for.
+  state.followUps = 1;
+  await page.evaluate(() => window.postil.hubChanged());
+  await pane.locator(".changes-line.add", { hasText: "third try" }).waitFor();
+
+  await open.click();
+  // Opened, the page goes on to its review.
+  await pane.getByText("Draft PR #7 · not reviewed").waitFor();
+  const text = { title: "Greet by name", body: "Prints a **name**." };
+  assert.deepEqual(asked, [
+    ["/api", { thread: "R9", read: { ...text, tip: "a".repeat(40) } }],
+    ["/api", { thread: "R9", read: { ...text, tip: "b".repeat(40) } }],
+  ]);
+  assert.equal(await page.locator("#repo-name").textContent(), repo.name, "never opened");
+});
+
 // #311: with two repositories, a pull request of the one not open is merged from its Merge
 // stage in place: the merge goes to that repository's runner by its path and the thread's id,
 // a refusal there is said in the stage, no switch is offered or made, and the open project
@@ -15955,6 +16092,106 @@ test("the map is a view of its own, a node opens the code, and it can be put bes
   await dockTool(page, "beside").click();
   await page.locator("#code").waitFor();
   assert.ok(await page.locator("#map").isVisible(), "both");
+});
+
+test("beside the code a large map shows the part near the file, and the whole when asked", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const [diagram] = ANALYSIS.diagrams;
+  const [parser, cache] = diagram.nodes;
+  // Parser fills Cache, which a chain of ten more follows: too long to be read whole.
+  const links = Array.from({ length: 10 }, (_, index) => ({
+    ...cache,
+    id: `D1.${index + 3}`,
+    label: `Link ${index + 1}`,
+    anchors: [],
+  }));
+  const nodes = [{ ...parser, group: undefined }, cache, ...links];
+  const edges = nodes
+    .slice(1)
+    .map(({ id }, index) => ({ from: nodes[index].id, to: id, label: "" }));
+  await writeAnalysis(api, { ...ANALYSIS, diagrams: [{ ...diagram, nodes, edges }] });
+  await openFile(page, "src/a.rs");
+  await page.locator("#toggle-map").click();
+
+  const bar = page.locator(".map-near");
+  const cards = page.locator("#map .map-node");
+  const labels = () => cards.locator(".map-node-label").allTextContents();
+  await bar.getByText("Near a.rs · 2 of 12 nodes").waitFor();
+  assert.deepEqual(await labels(), ["Parser", "Cache"]);
+  assert.equal(await page.locator(".map-node.own .map-node-label").textContent(), "Parser");
+
+  // A card's click opens its file, and the part near that one is drawn.
+  await node(page, "Cache").click();
+  await page.locator("#crumbs b").filter({ hasText: "b.rs" }).waitFor();
+  await bar.getByText("Near b.rs · 3 of 12 nodes").waitFor();
+  assert.deepEqual(await labels(), ["Parser", "Cache", "Link 1"]);
+  await page.locator(".map-node.own.selected", { hasText: "Cache" }).waitFor();
+
+  await bar.getByRole("button", { name: "Show the whole map" }).click();
+  await bar.getByText("The whole map").waitFor();
+  assert.equal(await cards.count(), 12);
+
+  // Shown whole, it goes to the node of another file that is out of view.
+  await openFile(page, "src/a.rs");
+  const isInPane = () =>
+    node(page, "Cache").evaluate((card) => {
+      const pane = document.querySelector("#map .map-body").getBoundingClientRect();
+      const { top, bottom } = card.getBoundingClientRect();
+
+      return bottom > pane.top && top < pane.bottom;
+    });
+  const reach = async (is) => {
+    for (let i = 0; i < 80 && (await isInPane()) !== is; i++) await page.waitForTimeout(50);
+    assert.equal(await isInPane(), is);
+  };
+  await page.locator("#map .map-body").hover();
+  for (let i = 0; i < 3; i++) await page.locator(".map-zoom-btn", { hasText: "+" }).click();
+  await page.locator("#map .map-body").hover();
+  await page.mouse.wheel(0, 700);
+  await reach(false);
+  await openFile(page, "src/b.rs");
+  await reach(true);
+  await openFile(page, "src/a.rs");
+  await bar.getByRole("button", { name: "Show only near a.rs" }).click();
+  await bar.getByText("Near a.rs").waitFor();
+
+  // A node is found on the whole map, and the search's end leads back.
+  await page.locator(".map-search").fill("Link 7");
+  await page.locator(".map-node.ringed", { hasText: "Link 7" }).waitFor();
+  assert.equal(await cards.count(), 12);
+  await page.keyboard.press("Escape");
+  await bar.getByText("Near a.rs").waitFor();
+  assert.equal(await cards.count(), 2);
+});
+
+test("a click on a card with many callers shows the part near it at a size to read", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const [diagram] = ANALYSIS.diagrams;
+  const [parser, cache] = diagram.nodes;
+  // Eleven more lead to Cache, so that its card is under six rows of them.
+  const callers = Array.from({ length: 11 }, (_, index) => ({
+    ...cache,
+    id: `D1.${index + 3}`,
+    label: `Caller ${index + 1}`,
+    anchors: [],
+  }));
+  const nodes = [{ ...parser, group: undefined }, cache, ...callers];
+  const edges = [parser, ...callers].map(({ id }) => ({ from: id, to: cache.id, label: "" }));
+  await writeAnalysis(api, { ...ANALYSIS, diagrams: [{ ...diagram, nodes, edges }] });
+  await openFile(page, "src/a.rs");
+  await page.locator("#toggle-map").click();
+  await page.locator(".map-near").getByText("Near a.rs · 2 of 13 nodes").waitFor();
+
+  await node(page, "Cache").click();
+  await page.locator(".map-near").getByText("Near b.rs · 13 of 13 nodes").waitFor();
+  // Past a glide, which would end elsewhere.
+  await page.waitForTimeout(400);
+  assert.equal(await page.locator(".map-zoom-fit").textContent(), "70%");
+  const [card, pane] = await Promise.all([
+    node(page, "Cache").boundingBox(),
+    page.locator("#map .map-body").boundingBox(),
+  ]);
+  assert.ok(card.y >= pane.y && card.y + card.height <= pane.y + pane.height, "in view");
 });
 
 test("Markdown files render with GitHub alerts, toggle to Source, and switch on Cmd-G or a line note", async (t) => {

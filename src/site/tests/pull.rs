@@ -276,6 +276,84 @@ fn open_pull_request_pushes_the_branch_and_opens_a_draft_into_the_base_branch() 
     assert!(body.contains("has no open pull request"), "{body}");
 }
 
+/// Work done in a repository that is not open, with no runner live there: what its pull request
+/// would hold is read, and it is opened there at the commit that was read alone, the open project
+/// left as it is.
+#[test]
+fn a_pull_request_is_read_and_opened_in_a_repository_that_is_not_open() {
+    let (repo, site, nudges, gh, bare) = published("pull-elsewhere");
+    let other = TempRepo::new("pull-elsewhere-open");
+    let stranger = TempRepo::new("pull-elsewhere-stranger");
+    for each in [&other, &stranger] {
+        each.write("b.txt", "b\n");
+        each.commit();
+    }
+    sent(&site, &nudges, "Fix the parser\nIt drops paths.");
+    let record = thread(&site, "R1");
+    let branch = record["branch"].as_str().unwrap().to_owned();
+    site.hub.add_repo(&repo.root, false).unwrap();
+
+    let switch = serde_json::json!({ "path": other.root }).to_string();
+    let (status, body) = post(&site, "postil://localhost/api/open", &switch);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let opened = site.runner().unwrap();
+
+    let preview = "postil://localhost/api/thread/pr/preview?id=R1";
+    let (status, body) = get(&site, &in_repo(preview, &stranger.root));
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let (status, body) = get(&site, &in_repo(preview, &repo.root));
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let held: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(held["title"], "Fix the parser", "{held}");
+    assert!(held["body"].as_str().unwrap().contains("It drops paths."));
+    assert!(held["patch"].as_str().unwrap().contains("a.txt"), "{held}");
+    assert_eq!(held["tip"], record["tip"], "{held}");
+
+    // Work that went on since it was read is not pushed unseen.
+    let open = |title: &str, tip: &serde_json::Value| {
+        let read = serde_json::json!({ "title": title, "body": held["body"], "tip": tip });
+        let body = serde_json::json!({ "thread": "R1", "read": read }).to_string();
+        let uri = in_repo("postil://localhost/api/thread/pr", &repo.root);
+
+        post(&site, &uri, &body)
+    };
+    for (title, tip) in [
+        ("Fix the parser", &record["fork"]),
+        ("Another title", &held["tip"]),
+    ] {
+        let (status, body) = open(title, tip);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("went on since you read it"), "{body}");
+    }
+    assert_eq!(git_out(&bare, &["branch", "--list", &branch]), "");
+
+    let (status, body) = open("Fix the parser", &held["tip"]);
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let there = in_repo("postil://localhost/api/thread?id=R1", &repo.root);
+    let deadline = Instant::now() + 3 * WAIT;
+    let done = loop {
+        let (_, body) = get(&site, &there);
+        let record: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let work = &record["pullRequestWork"];
+        if work.is_null() || work["kind"] == "failed" {
+            break record;
+        }
+
+        nudged(&nudges, deadline, || format!("it never ended: {record}"));
+    };
+    assert_eq!(done["pullRequest"]["lastPushed"], held["tip"], "{done}");
+    let calls = fs::read_to_string(gh.join("calls")).unwrap();
+    assert!(calls.contains("--title Fix the parser"), "{calls}");
+    assert!(Arc::ptr_eq(&opened, &site.runner().unwrap()));
+
+    let (status, body) = get(&site, &in_repo(preview, &repo.root));
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("has a pull request already"), "{body}");
+    site.shutdown();
+}
+
 /// A thread whose run changed no file has no commit past where it started: its pull request
 /// is refused before anything is pushed or asked of `gh`.
 #[test]
@@ -287,9 +365,11 @@ fn a_thread_that_changed_no_file_opens_no_pull_request_and_pushes_no_branch() {
     let record = thread(&site, "R1");
     assert_eq!(record["tip"], record["fork"], "{record}");
 
-    let (status, body) = ask(&site, "pr", "R1");
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert!(body.contains("the thread left no commit"), "{body}");
+    let read = get(&site, "postil://localhost/api/thread/pr/preview?id=R1");
+    for (status, body) in [read, ask(&site, "pr", "R1")] {
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("the thread left no commit"), "{body}");
+    }
 
     let calls = fs::read_to_string(gh.join("calls")).unwrap_or_default();
     assert!(!calls.contains("pr create"), "{calls}");

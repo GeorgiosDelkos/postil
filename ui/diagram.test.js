@@ -4,8 +4,15 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 
 import { diagramHighlight } from "./diagram-highlight.js";
-import { NODE_HEIGHT, NODE_WIDTH, clearSpot, layoutDiagram } from "./diagram-layout.js";
+import {
+  NODE_HEIGHT,
+  NODE_WIDTH,
+  clearSpot,
+  layoutDiagram,
+  shownBeside,
+} from "./diagram-layout.js";
 import { fileMarks, innermost, nodeAtLine } from "./diagram-marks.js";
+import { layoutPart, nearPart } from "./diagram-near.js";
 import { nodeTouchesHunk, touched } from "./diagram-touched.js";
 import {
   anchorPlace,
@@ -1129,4 +1136,73 @@ test("an edge's pill is as wide as its label's letters", () => {
   assert.deepEqual(edgeLabel(" calls "), { text: "calls", width: 46 });
   assert.equal(edgeLabel("設定を読む").width, 76);
   assert.ok(edgeLabel("ЧИТАЕТ И ПИШЕТ НАСТРОЙКИ").width > edgeLabel("читает и пишет").width);
+});
+
+test("the part of a diagram near a file holds its nodes and what they are joined to", () => {
+  const at = (id, path, more = {}) => ({
+    ...node(id),
+    anchors: [{ path, state: "found", target: "file" }],
+    ...more,
+  });
+  const edge = (from, to) => ({ from, to, label: "", anchor: null });
+  const some = diagram(
+    [
+      { ...node("core"), anchors: [{ path: "src", state: "found", target: "folder" }] },
+      at("page", "ui/page.js"),
+      at("shell", "src/shell.rs"),
+      at("site", "src/site.rs", { group: "core" }),
+      at("hub", "src/hub.rs", { group: "core" }),
+      at("alone", "src/alone.rs"),
+      at("docs", "docs", { anchors: [{ path: "docs", state: "found", target: "folder" }] }),
+      at("lost", "src/lost.rs", {
+        anchors: [{ path: "src/lost.rs", state: "unverified", target: "file" }],
+      }),
+    ],
+    [edge("page", "site"), edge("shell", "site"), edge("site", "hub"), edge("shell", "docs")],
+  );
+  const idsOf = (part) => part.diagram.nodes.map(({ id }) => id);
+
+  const part = nearPart(some, "src/site.rs");
+  assert.deepEqual([...part.own], ["site"]);
+  assert.deepEqual(idsOf(part), ["page", "shell", "site", "hub"]);
+  assert.equal(part.diagram.edges.length, 3);
+  assert.notEqual(part.key, nearPart(some, "src/hub.rs").key);
+
+  // By the folder of a card, but not by a boundary's, nor by a reference not found.
+  assert.deepEqual(idsOf(nearPart(some, "docs/design.md")), ["shell", "docs"]);
+  assert.equal(nearPart(some, "src/other.rs"), null);
+  assert.equal(nearPart(some, "src/lost.rs"), null);
+  assert.equal(nearPart(some, "src/alone.rs"), null);
+  assert.equal(nearPart({ ...some, kind: "flow" }, "src/site.rs"), null);
+
+  // What leads to the file's node is over it, side by side, and what it leads to under it.
+  const laid = layoutPart(part);
+  const box = (id) => laid.byId.get(id);
+  assert.equal(box("page").y, box("shell").y);
+  assert.ok(box("page").x + NODE_WIDTH < box("shell").x);
+  assert.ok(box("page").y + NODE_HEIGHT < box("site").y);
+  assert.ok(box("site").y + NODE_HEIGHT < box("hub").y);
+  assert.deepEqual(laid.groups, []);
+  assert.ok(laid.nodes.every(({ x, width }) => x >= 0 && x + width <= laid.width));
+});
+
+test("a diagram read whole beside the code still is in a wider pane, laid out for that", () => {
+  const nodes = ["a", "b", "c", "d", "e", "f"].map((id, index) =>
+    node(id, { group: index < 3 ? "left" : "right" }),
+  );
+  const joined = [
+    ["a", "b"],
+    ["b", "c"],
+    ["c", "d"],
+    ["d", "e"],
+    ["e", "f"],
+  ];
+  const some = diagram(
+    [node("left"), node("right"), ...nodes],
+    joined.map(([from, to]) => ({ from, to, label: "", anchor: null })),
+  );
+  const shown = [false, true].map((isWide) =>
+    shownBeside(layoutDiagram(some, dagre, new Map(), isWide), isWide),
+  );
+  assert.ok(shown[0] > 0.7 && shown[1] > 0.7, JSON.stringify(shown));
 });

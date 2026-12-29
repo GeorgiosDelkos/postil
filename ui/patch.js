@@ -113,7 +113,9 @@ export function movedSays({ from, modes }) {
 }
 
 // What is said of `file`, which has no hunks, in place of its lines.
-export function noLinesSays({ binary, status }) {
+export function noLinesSays({ binary, status, tooLarge }) {
+  if (tooLarge) return "Not shown: these changes are too large to show whole";
+
   if (status === "modified") return binary ? "Not a text file" : "No line changed";
 
   const what = binary ? "Not a text file" : "An empty file";

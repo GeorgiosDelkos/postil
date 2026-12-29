@@ -429,6 +429,37 @@
   font-size: var(--fs-sm);
 }
 
+/* Over the diagram, beside the code: which part of it is drawn, and the way to the whole. */
+.map-near {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-soft);
+  font-size: var(--fs-sm);
+}
+
+.map-near-says {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-near .button {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 60%;
+  height: var(--control-sm);
+  padding: 0 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .map-run-dot {
   flex: none;
   width: 7px;
@@ -999,12 +1030,19 @@
   stroke: color-mix(in srgb, var(--ink) 66%, var(--border));
 }
 
+/* In the part of a map near a file, the file's own nodes among what they are joined to. */
+.map-node.own .map-node-box {
+  stroke: color-mix(in srgb, var(--ink) 85%, var(--border));
+  stroke-width: 1.5;
+  filter: drop-shadow(0 0 12px color-mix(in srgb, var(--ink) 38%, transparent));
+}
+
 .map-node:hover .map-node-box {
   fill: var(--hover);
   stroke: var(--ink);
 }
 
-.map-node:is(:hover, .neighbor, .selected) .map-node-halo {
+.map-node:is(:hover, .neighbor, .own, .selected) .map-node-halo {
   opacity: 1;
 }
 
