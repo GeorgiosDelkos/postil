@@ -667,8 +667,15 @@ export function codeView({
   async function showAnchor(anchor) {
     const seq = ++anchorSeq;
     const lines = anchor.target === "lines" ? anchor.lines : null;
-    const isThere = !isRendered() && landedLine() === (lines?.start ?? 0) - 1;
+    // The line `held` is where the pane is, or is still gliding to: a hit clicked twice is one
+    // jump, and one left on the way is come back to, not whatever line was passing.
+    const isThere = !isRendered() && (held ?? landedLine()) === (lines?.start ?? 0) - 1;
     const left = lines && !isThere && state.file?.path === anchor.path ? currentPlace() : null;
+    if (left && held !== null && landedLine() === null) {
+      left.line = held + 1;
+      left.scrollTop = thirdDown(held);
+    }
+
     if (!(await bringFile(anchor.path))) return false;
     if (seq !== anchorSeq) return false;
     if (left) {
