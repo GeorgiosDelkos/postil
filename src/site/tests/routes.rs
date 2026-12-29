@@ -269,6 +269,11 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
     ("/api/thread/apply", &[Method::POST], "POST"),
     ("/api/thread/discard", &[Method::POST], "POST"),
     ("/api/thread/pr", &[Method::POST], "POST"),
+    (
+        "/api/thread/pr/preview",
+        &[Method::GET],
+        "GET ?id=R1, with ?repo=<path> for another repository",
+    ),
     ("/api/thread/pr/state", &[Method::POST], "POST"),
     ("/api/thread/pr/push", &[Method::POST], "POST"),
     ("/api/thread/pr/ready", &[Method::POST], "POST"),

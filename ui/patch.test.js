@@ -501,6 +501,7 @@ test("a file says where it was before and which mode it had, when it moved or it
 });
 
 test("a file without lines says what it is, and whether it is new or gone", () => {
+  assert.match(noLinesSays({ status: "added", tooLarge: true }), /too large/);
   const says = (head) => noLinesSays(parsePatch(`diff --git a/x b/x\n${head}\n`)[0]);
   assert.equal(says("old mode 100644\nnew mode 100755"), "No line changed");
   assert.equal(says("Binary files a/x and b/x differ"), "Not a text file");

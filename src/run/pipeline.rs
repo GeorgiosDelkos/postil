@@ -4731,7 +4731,9 @@ impl Runner {
             runner.end_autopilot_step(&thread, end);
         };
         let started = match step {
-            AutopilotStep::Open => self.open_pull_request_then(id, Some(tip), after),
+            AutopilotStep::Open => {
+                self.open_pull_request(id, Some(super::OpenOnly::Checked(tip)), after)
+            }
             AutopilotStep::Push => self.push_pull_request_then(id, Some(tip), after),
         };
         if let Err(error) = started {

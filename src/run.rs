@@ -94,7 +94,7 @@ use events::{
 };
 pub(crate) use events::{go_on_prompt, is_read_only_tool_call};
 pub(crate) use log::{GO_ON_LIMIT, OpenRequest, RequestKind, sanitize_denied_label};
-pub(crate) use pull::{OpenedPullRequest, ThreadView};
+pub(crate) use pull::{OpenOnly, OpenedPullRequest, PullText, ThreadView};
 use resume::ReopenFrom;
 pub(crate) use room::FLOOR;
 #[cfg(test)]
