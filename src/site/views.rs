@@ -207,7 +207,8 @@ pub(super) struct ModelsRequest {
 /// The reply to `POST /api/agents/models`.
 #[derive(Debug, Serialize)]
 pub(super) struct ModelsView {
-    /// Whether any report is still loading, so the page asks again shortly.
+    /// Whether an agent is being asked, so a report is missing or may change: the page asks
+    /// again shortly.
     pub(super) loading: bool,
     /// Each asked-for agent's report, by name.
     pub(super) models: BTreeMap<String, ModelReport>,
