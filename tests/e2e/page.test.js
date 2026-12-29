@@ -16093,6 +16093,36 @@ test("beside the code a large map shows the part near the file, and the whole wh
   assert.equal(await cards.count(), 2);
 });
 
+test("a click on a card with many callers shows the part near it at a size to read", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const [diagram] = ANALYSIS.diagrams;
+  const [parser, cache] = diagram.nodes;
+  // Eleven more lead to Cache, so that its card is under six rows of them.
+  const callers = Array.from({ length: 11 }, (_, index) => ({
+    ...cache,
+    id: `D1.${index + 3}`,
+    label: `Caller ${index + 1}`,
+    anchors: [],
+  }));
+  const nodes = [{ ...parser, group: undefined }, cache, ...callers];
+  const edges = [parser, ...callers].map(({ id }) => ({ from: id, to: cache.id, label: "" }));
+  await writeAnalysis(api, { ...ANALYSIS, diagrams: [{ ...diagram, nodes, edges }] });
+  await openFile(page, "src/a.rs");
+  await page.locator("#toggle-map").click();
+  await page.locator(".map-near").getByText("Near a.rs · 2 of 13 nodes").waitFor();
+
+  await node(page, "Cache").click();
+  await page.locator(".map-near").getByText("Near b.rs · 13 of 13 nodes").waitFor();
+  // Past a glide, which would end elsewhere.
+  await page.waitForTimeout(400);
+  assert.equal(await page.locator(".map-zoom-fit").textContent(), "70%");
+  const [card, pane] = await Promise.all([
+    node(page, "Cache").boundingBox(),
+    page.locator("#map .map-body").boundingBox(),
+  ]);
+  assert.ok(card.y >= pane.y && card.y + card.height <= pane.y + pane.height, "in view");
+});
+
 test("Markdown files render with GitHub alerts, toggle to Source, and switch on Cmd-G or a line note", async (t) => {
   const guide = [
     "# Architecture Guide",

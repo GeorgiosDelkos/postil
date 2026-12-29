@@ -21,7 +21,7 @@ import { diagramPeek } from "./diagram-peek.js";
 import { diagramRun } from "./diagram-run.js";
 import { mapDefs, svgEl } from "./diagram-svg.js";
 import { diagramUnmapped } from "./diagram-unmapped.js";
-import { layoutDiagram, shownBeside } from "./diagram-layout.js";
+import { layoutDiagram, shownBeside, WIDE_PANE } from "./diagram-layout.js";
 import { nodeAtLine } from "./diagram-marks.js";
 import { nodeTouchesHunk } from "./diagram-touched.js";
 import {
@@ -38,10 +38,8 @@ import { isLive } from "./run.js";
 import { formatSlot } from "./settings.js";
 import { uiIcon } from "./ui-icons.js";
 
-// The width of the pane from which a diagram is laid out for a wide one, in CSS px: the map alone
-// has more in every window, and beside the code it has less until its divider is dragged there.
-const WIDE_PANE = 640;
-// The same for a flow, whose rows of three cards are smaller than a column of them below this.
+// As `WIDE_PANE`, for a flow, whose rows of three cards are smaller than a column of them below
+// this.
 const WIDE_FLOW_PANE = 800;
 
 // The kinds a diagram is, as the switcher names them.
@@ -764,12 +762,13 @@ export function diagramView({
     if (!part) return null;
 
     try {
-      const whole = layoutDiagram(diagram, window.dagre, layouts, isWidePane(diagram));
+      const isWide = isWidePane(diagram);
+      const whole = layoutDiagram(diagram, window.dagre, layouts, isWide);
 
-      return shownBeside(whole) < READABLE ? part : null;
+      return shownBeside(whole, isWide) < READABLE ? part : null;
     } catch {
-      // The part is laid out without dagre, which fails on this diagram (`drawDiagram`).
-      return part;
+      // The whole could not be led to: `drawDiagram` says so.
+      return null;
     }
   }
 
@@ -806,7 +805,7 @@ export function diagramView({
     const part = nearOf(diagram);
     nearBar.hidden = !part;
     const isPart = Boolean(view.drawn.part);
-    const shows = part && JSON.stringify([part.key, view.file, isPart]);
+    const shows = part && JSON.stringify([part.key, view.file, isPart, diagram.nodes.length]);
     if (!part || shows === nearShown) return;
 
     nearShown = shows;
@@ -892,10 +891,11 @@ export function diagramView({
       zoomPercent: null,
     };
     peek.redraw();
-    if (focused) focusSelected();
-    // The line over the diagram first: it takes of the pane's height.
+    // The line over the diagram first: it takes of the pane's height. And the focus last: a card
+    // that takes it is brought into view from where the diagram was placed.
     renderNear(diagram);
     pan.placeDrawn();
+    if (focused) focusSelected();
     syncDrawn();
   }
 
@@ -1113,6 +1113,7 @@ export function diagramView({
 
     const before = view.codeNode;
     if (isOther) drawDiagram(view.drawn.diagram);
+    if (!view.drawn) return;
 
     codeSynced = view.drawn;
     const next = codeNodeNow();

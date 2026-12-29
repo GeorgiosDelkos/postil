@@ -17,6 +17,9 @@ const SPACING = { nodesep: 24, ranksep: 48, edgesep: 18, marginx: 24, marginy: 2
 const OUTER_RANKSEP = 72;
 // Kept free under a diagram shown whole, for the legend and the zoom over the pane's foot.
 const FOOT = 40;
+// The width of the pane from which a diagram is laid out for a wide one, in CSS px: the map alone
+// has more in every window, and beside the code it has less until its divider is dragged there.
+export const WIDE_PANE = 640;
 // The panes a diagram is laid out for: the map alone in a window of 1440 by 900, and beside the
 // code.
 const WIDE = { width: 1420, height: 700 };
@@ -111,8 +114,11 @@ function layoutWith(diagram, dagre, isWide) {
   return fits(across, pane) > fits(down, pane) ? across : down;
 }
 
-// How large the laid out `positioned` is drawn when the whole of it is shown beside the code.
-export const shownBeside = (positioned) => fits(positioned, NARROW);
+// How large the laid out `positioned` is drawn when the whole of it is shown beside the code, in a
+// pane that is `isWide` for a diagram there or not. By the least width of each, so that a pane
+// being resized does not go back and forth.
+export const shownBeside = (positioned, isWide) =>
+  fits(positioned, isWide ? { ...NARROW, width: WIDE_PANE } : NARROW);
 
 // How large a layout is drawn when the whole of it is shown in `pane`.
 const fits = ({ width, height }, pane) => Math.min(pane.width / width, pane.height / height, 1);

@@ -4,7 +4,13 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 
 import { diagramHighlight } from "./diagram-highlight.js";
-import { NODE_HEIGHT, NODE_WIDTH, clearSpot, layoutDiagram } from "./diagram-layout.js";
+import {
+  NODE_HEIGHT,
+  NODE_WIDTH,
+  clearSpot,
+  layoutDiagram,
+  shownBeside,
+} from "./diagram-layout.js";
 import { fileMarks, innermost, nodeAtLine } from "./diagram-marks.js";
 import { layoutPart, nearPart } from "./diagram-near.js";
 import { nodeTouchesHunk, touched } from "./diagram-touched.js";
@@ -1178,4 +1184,25 @@ test("the part of a diagram near a file holds its nodes and what they are joined
   assert.ok(box("site").y + NODE_HEIGHT < box("hub").y);
   assert.deepEqual(laid.groups, []);
   assert.ok(laid.nodes.every(({ x, width }) => x >= 0 && x + width <= laid.width));
+});
+
+test("a diagram read whole beside the code still is in a wider pane, laid out for that", () => {
+  const nodes = ["a", "b", "c", "d", "e", "f"].map((id, index) =>
+    node(id, { group: index < 3 ? "left" : "right" }),
+  );
+  const joined = [
+    ["a", "b"],
+    ["b", "c"],
+    ["c", "d"],
+    ["d", "e"],
+    ["e", "f"],
+  ];
+  const some = diagram(
+    [node("left"), node("right"), ...nodes],
+    joined.map(([from, to]) => ({ from, to, label: "", anchor: null })),
+  );
+  const shown = [false, true].map((isWide) =>
+    shownBeside(layoutDiagram(some, dagre, new Map(), isWide), isWide),
+  );
+  assert.ok(shown[0] > 0.7 && shown[1] > 0.7, JSON.stringify(shown));
 });

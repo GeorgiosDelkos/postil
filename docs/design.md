@@ -511,7 +511,7 @@ Rules for this app:
   it beside the code instead, a choice the window remembers. There it sits inside the code
   pane, left of the code, 320 to 960 px wide with a third divider. Resized, it keeps what was in
   its middle there, and a diagram shown whole stays whole. A diagram too large to be read whole
-  there (below 70% in 400 by 700 px) shows only the nodes of the code pane's file, what leads to
+  there (below 70% in 400 by 700 px, or 640 by 700 px in a pane as wide) shows only the nodes of the code pane's file, what leads to
   them above and what they lead to below (`ui/diagram-near.js`), and another file's when one is
   opened; a line over it says so, and its button shows the whole map and goes back. Finding a node
   searches the whole. A file that is on no node, or on one joined to nothing, a trace, which is
