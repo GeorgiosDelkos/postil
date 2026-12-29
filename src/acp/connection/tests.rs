@@ -57,6 +57,64 @@ fn start_command(command: &str, timeout: Duration) -> Result<(Agent, Receiver<Ev
 /// Postil's own panic while it reads an agent ends that agent, and its exit says why: whoever
 /// waits for it goes on.
 #[test]
+fn an_adapter_postil_keeps_starts_from_its_own_copy_in_place_of_npx() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = TempDir::new("acp-kept-adapter");
+    let program = |path: PathBuf| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+
+        path
+    };
+    let npx = program(dir.path().join("bin/npx"));
+    let adapters = dir.path().join("adapters");
+    let kept =
+        program(adapters.join("claude-agent-acp/0.120.1/node_modules/.bin/claude-agent-acp"));
+    fs::write(adapters.join("claude-agent-acp/current"), "0.120.1").unwrap();
+    let search_path = std::env::join_paths([dir.path().join("bin")]).unwrap();
+    let started = |command: &str, adapters: Option<&Path>| {
+        let launch = Launch {
+            command,
+            cwd: dir.path(),
+            search_path: &search_path,
+            mcp_servers: &[],
+            timeout: WAIT,
+            sandbox: crate::sandbox::SandboxMode::None,
+            branch: None,
+            read_only: false,
+        };
+        let mut words = command.split_whitespace();
+        let program = words.next().unwrap();
+        let (path, words) = started_by(&launch, program, words.collect(), adapters).unwrap();
+
+        (path, words.join(" "))
+    };
+
+    // The catalog's command: the copy, and none of `npx`'s words.
+    let claude = "npx -y @agentclientprotocol/claude-agent-acp";
+    assert_eq!(started(claude, Some(&adapters)), (kept, String::new()));
+
+    // With no copy kept, one not installed yet, or a command of the engineer's own: `npx`,
+    // with its words.
+    let codex = "npx -y @zed-industries/codex-acp";
+    let own = "npx -y @agentclientprotocol/claude-agent-acp --beta";
+    for (command, adapters) in [
+        (claude, None),
+        (codex, Some(adapters.as_path())),
+        (own, Some(adapters.as_path())),
+    ] {
+        let words = command.strip_prefix("npx ").unwrap().to_owned();
+        assert_eq!(
+            started(command, adapters),
+            (npx.clone(), words),
+            "{command}"
+        );
+    }
+}
+
+#[test]
 fn a_panic_while_reading_an_agent_ends_it_and_is_told_as_its_exit() {
     let (sender, events) = mpsc::channel();
     let search_path = std::env::var_os("PATH").expect("PATH is set");

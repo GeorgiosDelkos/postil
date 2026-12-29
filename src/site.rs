@@ -576,22 +576,27 @@ impl Site {
         let agents = self.agents.clone();
         let weak = Arc::downgrade(self);
         let keep = move || {
+            let mut seen = adapters::current_versions(&root);
             loop {
                 let path = agents.wait();
                 let installed = |adapter: &&adapters::Adapter| {
                     agents::built_in(adapter.agent)
                         .is_some_and(|agent| agents::find_program(agent.program, &path).is_some())
                 };
-                let updated = adapters::ADAPTERS
-                    .iter()
-                    .filter(installed)
-                    .filter(|adapter| adapters::keep_current(adapter, &root, &path) == Ok(true))
-                    .count();
+                for adapter in adapters::ADAPTERS.iter().filter(installed) {
+                    // Why one failed is left in its folder.
+                    drop(adapters::keep_current(adapter, &root, &path));
+                }
+
+                // Another window's install counts too: it is the same folder.
+                let now = adapters::current_versions(&root);
+                let updated = now != seen;
+                seen = now;
 
                 // Holds no site while it waits, and ends with the window.
                 match weak.upgrade() {
                     Some(site) if !site.is_closing() => {
-                        if updated > 0 {
+                        if updated {
                             site.models.rescan();
                             site.load_models();
                         }

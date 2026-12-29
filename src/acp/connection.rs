@@ -1773,16 +1773,16 @@ impl State {
     }
 }
 
-/// The program a launch starts, and its arguments: for an adapter Postil keeps its own copy,
-/// with no word of `npx`'s ([`crate::adapters`]), else `program` as the search path has it, with
-/// `words`.
+/// The program a launch starts, and its arguments: for an adapter Postil keeps under `adapters`
+/// its own copy, with no word of `npx`'s ([`crate::adapters`]), else `program` as the search
+/// path has it, with `words`.
 fn started_by<'a>(
     launch: &Launch<'_>,
     program: &str,
     words: Vec<&'a str>,
+    adapters: Option<&Path>,
 ) -> Result<(PathBuf, Vec<&'a str>)> {
-    let kept =
-        crate::adapters::root().and_then(|root| crate::adapters::installed(launch.command, &root));
+    let kept = adapters.and_then(|root| crate::adapters::installed(launch.command, root));
     if let Some(adapter) = kept {
         return Ok((adapter, Vec::new()));
     }
@@ -1802,7 +1802,8 @@ impl Process {
             .next()
             .ok_or_else(|| Error::BadRequest("the agent has no command".to_owned()))?;
         let words = agents::launch_args(program, words, launch.read_only);
-        let (path, words) = started_by(launch, program, words)?;
+        let adapters = crate::adapters::root();
+        let (path, words) = started_by(launch, program, words, adapters.as_deref())?;
 
         let opencode = opencode::launches_opencode(program, &path, &words);
         let asking = asking_env(launch.cwd, opencode)?;

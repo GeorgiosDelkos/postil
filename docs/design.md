@@ -2664,10 +2664,14 @@ a copy of its own, `~/.postil/adapters/<bin>/<version>`, with the version agents
 
 - **The check** runs on a thread as the app loads and every hour after (`Site::start_keeping_adapters`),
   for each adapter whose agent is installed: `npm view --prefix ~/.postil/adapters <package>
-  version`, and for a release it does not have `npm install --prefix <its folder>
-  --ignore-scripts <package>@<version>`. `current` is written once the install left the program,
-  and the agents are then asked for their models again. A check that fails changes nothing and
-  is made again at the next.
+  version`, and for a release it does not have `npm install --prefix <bin>/.new-<pid>
+  --ignore-scripts <package>@<version>`. That folder takes the version's name once the install
+  left the program, and `current` is written after: a folder with a version's name is whole,
+  and an `npm` that outlives the app that started it writes on in a folder no other app
+  installs into. When `current` names another version than before the check, whichever window
+  installed it, the agents are asked for their models again. A check that fails changes
+  nothing, leaves its reason in `<bin>/failed` until one succeeds, and is made again at the
+  next; nothing in the app says so yet.
 - **The start** (`acp/connection.rs`, `Process::spawn`): a command that is exactly the catalog's
   `npx -y <package>` starts the current copy's program, `node_modules/.bin/<bin>`. Any other
   command, a custom agent's included, runs as it is written, and so does the catalog's until a
@@ -2684,9 +2688,11 @@ a copy of its own, `~/.postil/adapters/<bin>/<version>`, with the version agents
 - **In the sandbox** an agent reads and starts the copy and cannot write it: only its worktree
   and `~/.postil/sandbox-cache` are writable there, so an untrusted run cannot change what a
   later run starts.
-- **Old versions** stay a week after their install, since an agent started from one goes on
-  starting programs out of it, and are removed by a later check. Claude's adapter is some
-  420 MB a version (0.120.1).
+- **Old versions** stay three days after another took their place, since an agent started
+  from one goes on starting programs out of it, and are removed by a later check. The time is
+  the folder's own, set as `current` leaves it: counted from the install, codex-acp 0.16.0, of
+  June 2026, would go the moment its next release came. Claude's adapter is some 420 MB a
+  version (0.120.1) and had 12 releases in December 2026, so two or three copies are held.
 - Two windows do not install at once: every change is made under `~/.postil/adapters/lock`.
 
 An agent is installed when its program is on the search path: the login shell's `PATH`, then
