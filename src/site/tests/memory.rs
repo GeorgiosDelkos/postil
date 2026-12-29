@@ -116,7 +116,8 @@ fn a_doctor_that_hangs_is_killed_at_the_limit_with_what_it_left_running() {
     );
 
     let site = memory_site(&repo, &bin, |memory| {
-        memory.with_doctor_timeout(Duration::from_secs(1))
+        // Long enough for the script to start its child: on a busy machine a second was not.
+        memory.with_doctor_timeout(Duration::from_secs(5))
     });
 
     // The settings answer while doctor hangs.
@@ -129,7 +130,7 @@ fn a_doctor_that_hangs_is_killed_at_the_limit_with_what_it_left_running() {
     };
     assert_eq!(
         problem.as_deref(),
-        Some("hippius-mem doctor did not answer within 1 s")
+        Some("hippius-mem doctor did not answer within 5 s")
     );
 
     let pid = fs::read_to_string(&pid_file).unwrap();
