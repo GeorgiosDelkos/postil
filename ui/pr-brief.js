@@ -312,7 +312,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
     if (read.shown !== read.files && !holds(read.shown, path, place)) {
       // It is among all changes, not among those since the review.
       if (holds(read.files, path, place) || (!file && holds(read.files, path, null))) {
-        placeIn(read.pull).picked = { name: sinceOf(item).name, side: "all" };
+        const { name } = sinceOf(item, conversations.knownTalkOf(item));
+        placeIn(read.pull).picked = { name, side: "all" };
         read.wanted = { path, place };
         redraw();
 
