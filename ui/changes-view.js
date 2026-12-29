@@ -18,7 +18,7 @@ import { changesFind } from "./changes-find.js";
 import { INITIAL_LINE_BUDGET, LINES_SHOWN, changesHunks } from "./changes-hunks.js";
 import { changesWalkthrough } from "./changes-walkthrough.js";
 import { highlightDiffContainer } from "./diff-parts.js";
-import { countText, el, errorText, scrollSmoothly, seenCode } from "./dom.js";
+import { countText, el, errorText, keepFocus, scrollSmoothly, seenCode } from "./dom.js";
 import { onLines } from "./note-place.js";
 import { findingsByLine, notesByLine, parsePatch, walkthrough } from "./patch.js";
 import { segmented } from "./settings-controls.js";
@@ -377,7 +377,8 @@ export function changesView({
     return from === to ? `Changes in ${from}` : `Changes in ${from} to ${to}`;
   }
 
-  function draw() {
+  // With `keepFind` the find bar stays at the match it was at, else it goes to the first.
+  function draw({ keepFind = false } = {}) {
     const { files, sinceNow, cutShort, newFilesLeftOut } = view.read;
     view.takes = targetNow();
     const added = files.reduce((sum, file) => sum + file.added, 0);
@@ -431,7 +432,7 @@ export function changesView({
     placeComposer(typing);
     markCurrent();
     highlightVisibleDiff();
-    if (bar) findInDiff();
+    if (bar) findInDiff({ keep: keepFind });
   }
 
   // The line notes on the diff's files and the comments, as text: what the cards beside its lines
@@ -676,6 +677,7 @@ export function changesView({
     checkbox.type = "checkbox";
     checkbox.checked = viewedFiles.has(file.path);
     checkbox.dataset.viewed = file.path;
+    checkbox.dataset.focusKey = `viewed:${file.path}`;
     checkbox.addEventListener("change", () => {
       // A file ticked Viewed draws no lines, and a note being written under one would go.
       if (checkbox.checked && view.composer?.path === file.path && holdDraft("folding its file")) {
@@ -841,8 +843,9 @@ export function changesView({
   }
 
   // Draws `diff`, read again from `url`, in place of what the view read there before, at the
-  // place scrolled to. A file that reads the same stays ticked Viewed. Not while a note is being
-  // written, whose line would move under it.
+  // place scrolled to and with the focus where it was. A file that reads the same stays ticked
+  // Viewed. Not while a note is being written, whose line would move under it: the page reads it
+  // again once the note is let go (app.js, `onDraftLetGo`).
   function updateRawDiff(url, diff) {
     if (view.shown?.url !== url || view.composer) return;
 
@@ -850,12 +853,20 @@ export function changesView({
     const read = { ...readDiff(diff), sinceNow: false };
     const now = fileTexts(read);
     const isSame = (path) => now.get(path) === before.get(path);
-    if (now.size === before.size && [...now.keys()].every(isSame)) return;
+    const saysSame =
+      Boolean(read.cutShort) === Boolean(view.read.cutShort) &&
+      Boolean(read.newFilesLeftOut) === Boolean(view.read.newFilesLeftOut);
+    if (saysSame && now.size === before.size && [...now.keys()].every(isSame)) return;
 
     view.read = read;
     viewedFiles = new Set([...viewedFiles].filter(isSame));
     const { scrollTop } = viewEl;
-    draw();
+    const hasFocus = () => viewEl.contains(document.activeElement);
+    const had = hasFocus();
+    keepFocus(viewEl, () => draw({ keepFind: true }), { preventScroll: true });
+
+    // What had it is not drawn any more: the view holds the keys.
+    if (had && !hasFocus()) viewEl.focus({ preventScroll: true });
     viewEl.scrollTop = scrollTop;
   }
 

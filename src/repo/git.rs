@@ -262,8 +262,8 @@ pub(super) fn status_entries(status: &str) -> Vec<(&str, &str, Option<&str>)> {
 }
 
 /// The page's code for the two status columns `xy` of a `git status --porcelain` entry: `?`
-/// untracked, `U` unmerged with a file in the working tree (a conflict to resolve), else `D`,
-/// `A` or `R` when either column says deleted, added or renamed, in that order, else `M`.
+/// untracked, `U` unmerged (a conflict to resolve) unless both sides deleted it, else `D`, `A`
+/// or `R` when either column says deleted, added or renamed, in that order, else `M`.
 pub(super) fn status_code(xy: &str) -> &'static str {
     if xy == "??" {
         "?"

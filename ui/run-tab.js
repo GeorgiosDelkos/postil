@@ -296,7 +296,8 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
   }
 
   // The header's Stop, for the live `run`: `label()` sets its word and whether it can be
-  // pressed, in place and only when they differ, so the node under the pointer stays. Stop
+  // pressed, in place and only when they differ, so the node under the pointer stays. With other
+  // runs live too the word names the run, the only one of them it stops. Stop
   // asks once more (issue #364); the one drawn once the run is stopping offers Force stop at
   // one click.
   function stopButton(run) {
@@ -306,7 +307,11 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
     if (run.status !== "cancelling") {
       // Not read from its word, which stays as it is once confirmed, until it is drawn again.
       let asking = false;
-      button.title = "Stop (hold, or click twice)";
+      const label = () => {
+        const text = store.liveRuns().length > 1 ? `Stop ${run.id}` : "Stop";
+        if (!asking && word.data !== text) word.data = text;
+      };
+      button.title = `Stop ${run.id} (hold, or click twice)`;
       actOnSecondClick(button, {
         ...confirmOf.runTabStop(run.id),
         arm: () => {
@@ -315,7 +320,7 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
         },
         disarm: () => {
           asking = false;
-          word.data = "Stop";
+          label();
         },
         act: () => {
           asking = false;
@@ -323,7 +328,7 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
         },
       });
 
-      return { button, label: () => {}, asks: () => asking };
+      return { button, label, asks: () => asking };
     }
 
     button.addEventListener("click", stopLatest);

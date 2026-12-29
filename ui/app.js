@@ -534,7 +534,10 @@ const changes = changesView({
     return refusal;
   },
   onError: showError,
-  onDraftLetGo: followChangesThread,
+  onDraftLetGo: () => {
+    followChangesThread();
+    void readWorkingDiffAgain();
+  },
   comments: {
     ...comments,
     targetOf: (from) =>
@@ -613,6 +616,8 @@ async function openDiff(url, title, nothing, options) {
 
     tray.closeSend();
     showCode();
+    // A reading of the one shown before is older than this.
+    diffReads += 1;
     changes.showRawDiff(title, diff, options);
   } catch (error) {
     if (!isLate()) showError(error?.message ?? error);
