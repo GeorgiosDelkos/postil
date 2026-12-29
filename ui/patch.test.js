@@ -228,6 +228,10 @@ test("a note on the working tree shows at its old-side line's new-side line", ()
   assert.deepEqual(ids(notesByLine(file, [note("N5", 24, 24, "    return late * DAILY_FEE")])), [
     [24, ["N5"]],
   ]);
+  // An old commit's diff, whose line numbers are not the note's: only its text places it.
+  const old = [note("N7", 20, 20, "def fee(late):"), note("N8", 21, 21, "rate = 2")];
+  assert.deepEqual(ids(notesByLine(file, old, null)), [[20, ["N7"]]]);
+  assert.equal(notesByLine(file, old, "new").size, 2);
   // A CRLF line's `\r` is not part of its text.
   assert.deepEqual(ids(notesByLine(file, [note("N6", 21, 21, "    if late < GRACE_DAYS:\r")])), [
     [21, ["N6"]],

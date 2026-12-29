@@ -208,7 +208,8 @@ function addTo(map, key, value) {
 // end on to the notes there. A note's lines are the working tree's, which is the diff's old
 // side for a run's changes not yet applied and its new side for an applied thread's or for
 // the working tree's own diff: `side`, "old" or "new", says which to try first. The side
-// whose line has the text the note's snippet ends with wins; with neither, `side`. An old-side
+// whose line has the text the note's snippet ends with wins; with neither, `side`, or no line at
+// all for a `side` of null: an old commit's, whose numbers are not the working tree's. An old-side
 // line shows at its new-side line, a removed one at the first line after it on the new side
 // (its replacement), or with none at the last before it. A note whose line is not in any hunk
 // is left out: the changes view shows only the changed lines and their context. A file or
