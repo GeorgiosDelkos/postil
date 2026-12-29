@@ -92,12 +92,14 @@ export function modelReports({ onChange, onError }) {
         (report) => report.status === "failed" || unread(report),
       );
       if (reply.loading) {
-        failedRetries = 0;
+        // The count of failures stays: a retry of a failed agent is a load too.
         schedule(body, id, SCAN_POLL_MS);
       } else if (failed && failedRetries < MAX_FAILED_RETRIES) {
         const delay = FAILED_POLL_MS * Math.min(1 << failedRetries, 12);
         failedRetries += 1;
         schedule(body, id, delay);
+      } else if (!failed) {
+        failedRetries = 0;
       }
 
       if (changed) onChange(models);

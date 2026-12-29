@@ -151,7 +151,8 @@ struct Cached {
     refresh: bool,
     /// When a report was last stored, a failed probe's too.
     updated: Instant,
-    /// When the agent last gave its list.
+    /// When the list and the effort read with it were first got, or last refreshed. A probe for
+    /// more effort leaves it, as what was read before is no newer for it.
     listed: Instant,
     /// The running probe's agent, from its start until its report is stored.
     stopper: Option<Stopper>,
@@ -222,11 +223,17 @@ impl ModelProber {
                     }
 
                     let mut lacking = models.to_vec();
-                    if let ModelReport::Ready { effort, .. } = &report
-                        && !refresh
-                    {
-                        lacking
-                            .retain(|model| retry.contains(model) || !effort.contains_key(model));
+                    if let ModelReport::Ready { effort, .. } = &report {
+                        if refresh {
+                            // Read again too, so none goes missing as the new list comes in.
+                            let read = effort.iter().filter(|(_, view)| view.is_some());
+                            let read = read.map(|(model, _)| model.clone());
+                            lacking.extend(read.filter(|model| !models.contains(model)));
+                        } else {
+                            lacking.retain(|model| {
+                                retry.contains(model) || !effort.contains_key(model)
+                            });
+                        }
                     }
 
                     let probe = state.next_probe;
@@ -324,14 +331,14 @@ impl ModelProber {
     /// Replaces how long a failed report is served, so a test can see it kept or expired
     /// without waiting.
     #[cfg(test)]
-    fn with_failed_ttl(mut self, ttl: Duration) -> Self {
+    pub(crate) fn with_failed_ttl(mut self, ttl: Duration) -> Self {
         self.failed_ttl = ttl;
         self
     }
 
     /// Replaces how old a list may be, so a test can see it asked for again without waiting.
     #[cfg(test)]
-    fn with_list_ttl(mut self, ttl: Duration) -> Self {
+    pub(crate) fn with_list_ttl(mut self, ttl: Duration) -> Self {
         self.list_ttl = ttl;
         self
     }
@@ -398,34 +405,43 @@ fn store(state: &Mutex<State>, command: &str, probe: u64, report: ModelReport) {
             found = std::mem::take(effort);
         }
 
-        let listed = matches!(entry.report, ModelReport::Ready { .. });
-        if listed {
+        let answered = matches!(entry.report, ModelReport::Ready { .. });
+        let refreshed = answered && entry.refresh;
+        if refreshed || !matches!(before, ModelReport::Ready { .. }) {
             entry.listed = Instant::now();
         }
 
         let mut known = BTreeMap::new();
-        if let ModelReport::Ready { effort, .. } = &before {
-            if !(listed && entry.refresh) {
-                known.clone_from(effort);
-            }
-            if !listed {
+        if let ModelReport::Ready { effort, .. } = &before
+            && !refreshed
+        {
+            known.clone_from(effort);
+            if !answered {
                 entry.report = before;
             }
         }
 
         if let ModelReport::Ready { effort, .. } = &mut entry.report {
-            entry.retry.retain(|model| !read.contains(model));
-            let unread = |model: &String| {
-                !found.contains_key(model) && !matches!(known.get(model), Some(Some(_)))
-            };
-            let unread: Vec<String> = read.into_iter().filter(unread).collect();
-            for model in unread {
-                known.insert(model.clone(), None);
-                entry.retry.push(model);
-            }
+            if refreshed {
+                // One the agent no longer has goes. A model still asked about is then lacking,
+                // and the next query reads it as any other.
+                entry.retry.clear();
+                found.retain(|_, view| view.is_some());
+                *effort = found;
+            } else {
+                entry.retry.retain(|model| !read.contains(model));
+                let unread = |model: &String| {
+                    !found.contains_key(model) && !matches!(known.get(model), Some(Some(_)))
+                };
+                let unread: Vec<String> = read.into_iter().filter(unread).collect();
+                for model in unread {
+                    known.insert(model.clone(), None);
+                    entry.retry.push(model);
+                }
 
-            known.append(&mut found);
-            *effort = known;
+                known.append(&mut found);
+                *effort = known;
+            }
         }
 
         entry.updated = Instant::now();
@@ -620,7 +636,11 @@ mod tests {
                 options: Vec::new(),
                 effort: models
                     .iter()
-                    .map(|model| (model.clone(), Some(EffortView::default())))
+                    .map(|model| {
+                        // The version updated to no longer has "fast".
+                        let gone = current == "opus-5-6" && model == "fast";
+                        (model.clone(), (!gone).then(EffortView::default))
+                    })
                     .collect(),
             }
         })
@@ -652,9 +672,10 @@ mod tests {
         assert_eq!(shown(ask(pro)), ("opus-5-5".to_owned(), all.clone()));
         // The second probe failed: the list and the effort it was to read are still there.
         assert_eq!(shown(ask(pro)), ("opus-5-5".to_owned(), all));
-        // The third did not: the effort nobody asked it for went with the old list.
+        // The third did not, and read the effort known before again.
         assert_eq!(shown(ask(pro)), ("opus-5-6".to_owned(), pro.to_vec()));
-        assert_eq!(lock(&calls)[1..], [pro, pro, pro]);
+        let read = ["pro", "fast"].map(str::to_owned);
+        assert_eq!(lock(&calls)[1..3], [read.to_vec(), read.to_vec()]);
     }
 
     #[test]

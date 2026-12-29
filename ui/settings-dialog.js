@@ -127,7 +127,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   };
 
   // The enabled agents' models, for the model selects. Asked for only while the dialog is
-  // open: loading the settings at start-up must not start every agent.
+  // open; the process asks the agents for their lists itself as the app loads.
   const models = modelReports({
     onChange: () => {
       if (dialogEl.open) render();

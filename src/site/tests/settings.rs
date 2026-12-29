@@ -935,13 +935,41 @@ fn the_models_are_asked_for_as_the_app_loads() {
         assert!(Instant::now() < deadline, "no agent was asked");
         std::thread::sleep(Duration::from_millis(5));
     }
-    site.models.join_probes();
 
-    let (_, reply) = post(&site, MODELS, &models_body(&["On"], &[]));
-    let first: serde_json::Value = serde_json::from_str(&reply).unwrap();
-    assert_eq!(first["loading"], false, "{reply}");
-    assert_eq!(first["models"]["On"]["status"], "ready", "{reply}");
+    // Asked, so that no query of a dialog starts another.
+    let answer = loop {
+        let (_, reply) = post(&site, MODELS, &models_body(&["On"], &[]));
+        let answer: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        if answer["loading"] == false {
+            break answer;
+        }
+
+        assert!(Instant::now() < deadline, "the agent did not answer");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(answer["models"]["On"]["status"], "ready", "{answer}");
     assert_eq!(site.models.probes_started(), 1, "only the agent turned on");
+}
+
+/// A list grown old is served at once, and the page told to ask again for the new one.
+#[test]
+fn the_page_asks_again_while_an_old_list_is_refreshed() {
+    let repo = TempRepo::new("settings-models-old");
+    let path = std::env::var_os("PATH").expect("PATH is set");
+    let agents = Scanner::new(move || path.clone());
+    let mut site = Site::new(Some(&repo.config()), None, None, agents.clone(), quiet());
+    site.models = ModelProber::live(agents)
+        .with_failed_ttl(Duration::ZERO)
+        .with_list_ttl(Duration::ZERO);
+
+    let body = models_body(&["Fake"], &[("Fake", &fake_agent("plain"))]);
+    post(&site, MODELS, &body);
+    site.models.join_probes();
+    let (_, reply) = post(&site, MODELS, &body);
+    let old: serde_json::Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(old["models"]["Fake"]["status"], "ready", "{reply}");
+    assert_eq!(old["loading"], true, "{reply}");
+    site.models.join_probes();
 }
 
 /// The effort of the models asked about, and of those alone, is read by setting a session to
