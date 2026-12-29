@@ -40,12 +40,14 @@ edits in isolated worktrees.
    window shows one project; opening another replaces it, and the project name in the top bar
    leads back to the projects. The file list comes from `git ls-files` plus untracked
    files that are not ignored; the tree also keeps each file deleted and not yet committed,
-   whether only on the disk or staged (`git rm`, a rename's source), with its `D`.
+   whether only on the disk or staged (`git rm`, a rename's source), with its `D`. A file in
+   conflict has a `U`.
 2. **Read.** A file tree on the left, a fuzzy finder on `Cmd-P`, one code pane with syntax colors.
    Diff in the dock shows every uncommitted change against `HEAD` (against nothing before the first
    commit), new files included unless git cannot read them all, which the view then says, in the
    Changes view, from `GET /api/working-diff`, or with `?path=` those of one
-   file, read and bounded as a run's diff is (section "The changes view"). The line over the
+   file, read and bounded as a run's diff is (section "The changes view"), and read again when
+   the window takes the focus. The line over the
    code has a bead for each of the last 24 commits that touched the file
    (`GET /api/file/commits?path=`) and an amber one at its end for what is not committed; a
    bead shows what it changed (`GET /api/file/commit?path=&id=`, `ui/file-history.js`).

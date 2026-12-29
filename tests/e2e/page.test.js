@@ -16079,6 +16079,14 @@ test("the line over the code has a bead per commit, and one for what is not comm
   await open.click();
   await changes.getByText("three", { exact: true }).waitFor();
   await changes.getByText("Why?").waitFor();
+
+  // Edited outside meanwhile, what is not committed is read again; committed, there is none.
+  writeFileSync(join(root, "a.txt"), "four\n");
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await changes.getByText("four", { exact: true }).waitFor();
+  execFileSync("git", ["-C", root, "commit", "-q", "-am", "Say four"]);
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await changes.getByText("No file changed.").waitFor();
 });
 
 test("the map alone fills the window, and what is behind it is not lost or acted on unseen", async (t) => {

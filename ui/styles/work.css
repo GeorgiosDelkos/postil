@@ -1039,6 +1039,7 @@
   color: var(--accent);
 }
 
+.git-badge-conflict,
 .git-badge-d {
   color: var(--attention);
 }

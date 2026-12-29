@@ -828,20 +828,43 @@ export function changesView({
   }
 
   // Opens a diff that is not a run's (`diff`, the reply of `GET api/working-diff`) directly in
-  // Changes view. `side` is the one whose line numbers are the notes' (patch.js, `notesByLine`).
-  function showRawDiff(title, diff, side = "new") {
+  // Changes view. `side` is the one whose line numbers are the notes' (patch.js, `notesByLine`),
+  // and `url` where the diff was read, when it may be another later (`rawUrl`).
+  function showRawDiff(title, diff, { side = "new", url = null } = {}) {
     if (holdDraft("showing other changes")) return;
 
-    open({ title, from: "", to: "", run: null, side });
+    open({ title, from: "", to: "", run: null, side, url });
     view.read = { ...readDiff(diff), sinceNow: false };
     draw();
     viewEl.scrollTop = 0;
     viewEl.focus();
   }
 
+  // Draws `diff`, read again from `url`, in place of what the view read there before, at the
+  // place scrolled to. A file that reads the same stays ticked Viewed. Not while a note is being
+  // written, whose line would move under it.
+  function updateRawDiff(url, diff) {
+    if (view.shown?.url !== url || view.composer) return;
+
+    const before = fileTexts(view.read);
+    const read = { ...readDiff(diff), sinceNow: false };
+    const now = fileTexts(read);
+    const isSame = (path) => now.get(path) === before.get(path);
+    if (now.size === before.size && [...now.keys()].every(isSame)) return;
+
+    view.read = read;
+    viewedFiles = new Set([...viewedFiles].filter(isSame));
+    const { scrollTop } = viewEl;
+    draw();
+    viewEl.scrollTop = scrollTop;
+  }
+
   return {
     show,
     showRawDiff,
+    updateRawDiff,
+    // Where the diff shown is read, or null: closed, or one that stays as it is.
+    rawUrl: () => view.shown?.url ?? null,
     notesChanged,
     runsChanged,
     close,

@@ -21,6 +21,9 @@ export const isFolderRow = (row) => row.classList.contains("dir");
 // What a note on a row's whole path is on.
 export const rowTarget = (row) => (isFolderRow(row) ? "folder" : "file");
 
+// The badge's class where it is not the git status's own letter: `?` untracked, `U` unmerged.
+const BADGES = { "?": "u", U: "conflict" };
+
 // `state` is the page's state: the rows read `noteCountByPath`, `repo.fileStatus`, and `file`
 // and `wanted`.
 export function fileRows(state) {
@@ -36,8 +39,10 @@ export function fileRows(state) {
 
     const gitStatus = state.repo?.fileStatus?.[path];
     if (gitStatus) {
-      const kind = gitStatus === "?" ? "u" : gitStatus.toLowerCase();
-      row.append(el("span", `git-badge git-badge-${kind}`, gitStatus));
+      const kind = BADGES[gitStatus] ?? gitStatus.toLowerCase();
+      const badge = el("span", `git-badge git-badge-${kind}`, gitStatus);
+      if (gitStatus === "U") badge.title = "In conflict: not merged yet";
+      row.append(badge);
     }
 
     appendCount(row, state.noteCountByPath.get(path));

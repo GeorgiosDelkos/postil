@@ -1650,6 +1650,19 @@ fn parse_grep_line_needs_all_four_fields() {
     assert_eq!(text, format!("{}needle", "é".repeat(75)));
 }
 
+/// A file git could not merge is told from one only edited, whichever sides changed it; one both
+/// sides deleted is gone.
+#[test]
+fn an_unmerged_file_has_a_status_of_its_own() {
+    for xy in ["UU", "AA", "AU", "UA", "UD", "DU"] {
+        assert_eq!(status_code(xy), "U", "{xy}");
+    }
+
+    assert_eq!(status_code("DD"), "D");
+    assert_eq!(status_code("AM"), "A");
+    assert_eq!(status_code(" M"), "M");
+}
+
 #[test]
 fn statuses_list_a_rename_s_source_as_deleted_in_either_column() {
     let dir = TempDir::new("repo-file-statuses");
