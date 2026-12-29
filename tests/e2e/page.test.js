@@ -406,6 +406,27 @@ test("two clicks on Stop stop a run that streams, its node kept while it draws (
   assert.equal(run.status, "ended");
 });
 
+test("with two runs live, the Run tab's Stop names the one it stops", async (t) => {
+  const { page, api } = await openProject(t);
+  const header = page.locator("#run-header .stop");
+  await startRun(page, api, [await addNote(api, "Rename two.")]);
+  assert.match(await header.innerText(), /^Stop(?! R)/);
+
+  const first = (await api("api/run")).id;
+  await startRun(page, api, [await addNote(api, "Rename one.")]);
+  const latest = (await api("api/run")).id;
+  assert.notEqual(latest, first);
+  await header.filter({ hasText: `Stop ${latest}` }).waitFor();
+
+  await header.click();
+  await header.filter({ hasText: "Confirm stop" }).waitFor();
+  await page.waitForTimeout(450);
+  await header.click();
+  await until(page, async () => (await (await fetch("api/run")).json()).status === "ended");
+  const { status } = await api(`api/run?id=${first}`);
+  assert.ok(isLive({ status }), `the other goes on: ${status}`);
+});
+
 // Every Stop asks once more (owner, 2026-12-21, #364): Escape presses the Run tab's, so the
 // first arms it and stops nothing, and a second Escape stops the run.
 test("Escape asks once more before it stops the run, and a second Escape stops it", async (t) => {
@@ -16079,6 +16100,32 @@ test("the line over the code has a bead per commit, and one for what is not comm
   await open.click();
   await changes.getByText("three", { exact: true }).waitFor();
   await changes.getByText("Why?").waitFor();
+
+  // Edited outside meanwhile, what is not committed is read again; committed, there is none.
+  writeFileSync(join(root, "a.txt"), "four\n");
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await changes.getByText("four", { exact: true }).waitFor();
+
+  // The keys stay where they were: on a file's tick box.
+  await changes.locator("input[data-viewed]").focus();
+  writeFileSync(join(root, "a.txt"), "five\n");
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await changes.getByText("five", { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.viewed), "a.txt");
+
+  // Behind a note being written it waits, and is read once the note is let go.
+  await changes.locator(".changes-number.new").first().click();
+  await changes.locator("textarea").waitFor();
+  writeFileSync(join(root, "a.txt"), "six\n");
+  const read = page.waitForResponse((response) => response.url().includes("api/working-diff"));
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await read;
+  assert.equal(await changes.getByText("six", { exact: true }).count(), 0);
+  await changes.locator("textarea").press("Escape");
+  await changes.getByText("six", { exact: true }).waitFor();
+  execFileSync("git", ["-C", root, "commit", "-q", "-am", "Say four"]);
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await changes.getByText("No file changed.").waitFor();
 });
 
 test("the map alone fills the window, and what is behind it is not lost or acted on unseen", async (t) => {

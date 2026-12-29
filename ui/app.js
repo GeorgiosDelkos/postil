@@ -534,7 +534,10 @@ const changes = changesView({
     return refusal;
   },
   onError: showError,
-  onDraftLetGo: followChangesThread,
+  onDraftLetGo: () => {
+    followChangesThread();
+    void readWorkingDiffAgain();
+  },
   comments: {
     ...comments,
     targetOf: (from) =>
@@ -583,9 +586,9 @@ function restoreHeader() {
 }
 
 // Opens a diff that is not a run's over the code: the reply of `url`, titled `title`, or
-// `nothing` as a notice when it has no change. `side` as `showRawDiff` takes it.
+// `nothing` as a notice when it has no change. `options` as `showRawDiff` takes them.
 let diffAsked = 0;
-async function openDiff(url, title, nothing, side = "new") {
+async function openDiff(url, title, nothing, options) {
   if (guardDraft("showing other changes")) return;
 
   const mine = ++diffAsked;
@@ -613,18 +616,34 @@ async function openDiff(url, title, nothing, side = "new") {
 
     tray.closeSend();
     showCode();
-    changes.showRawDiff(title, diff, side);
+    // A reading of the one shown before is older than this.
+    diffReads += 1;
+    changes.showRawDiff(title, diff, options);
   } catch (error) {
     if (!isLate()) showError(error?.message ?? error);
   }
 }
 
-const openWorkingDiff = (path = null) =>
-  openDiff(
-    path ? `api/working-diff?path=${encodeURIComponent(path)}` : "api/working-diff",
-    "Not committed yet",
-    "All is committed.",
-  );
+function openWorkingDiff(path = null) {
+  const url = path ? `api/working-diff?path=${encodeURIComponent(path)}` : "api/working-diff";
+
+  return openDiff(url, "Not committed yet", "All is committed.", { url });
+}
+
+// Reads what is not committed again while the view shows it: files are edited and committed
+// outside Postil too. One that cannot be read, or that a later reading overtook, leaves what is
+// shown.
+let diffReads = 0;
+async function readWorkingDiffAgain() {
+  const url = changes.rawUrl();
+  if (!url) return;
+
+  const mine = ++diffReads;
+  const diff = await fetch(url)
+    .then((response) => (response.ok ? response.json() : null))
+    .catch(() => null);
+  if (diff && mine === diffReads) changes.updateRawDiff(url, diff);
+}
 
 const history = fileHistory({
   hostEl: $("file-history"),
@@ -635,7 +654,7 @@ const history = fileHistory({
       `api/file/commit?path=${encodeURIComponent(path)}&id=${id}`,
       subject,
       "This commit left the file's text as it was.",
-      null,
+      { side: null },
     ),
   onError: showError,
 });
@@ -1923,6 +1942,7 @@ async function refresh() {
   const countsChanged = !sameCounts(prevCounts, state.noteCountByPath);
   tray.render();
   changes.notesChanged();
+  void readWorkingDiffAgain();
 
   // The Runs view lists each thread's notes, with their text and state.
   drawViews();
