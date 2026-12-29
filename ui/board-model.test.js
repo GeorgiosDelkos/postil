@@ -127,12 +127,29 @@ test("work under way may be dropped on the steps it reached, not on those skippe
     { id: "review_ci", title: "Review & CI", state: "upcoming" },
   ];
   const work = lane("w", { kind: "issue", stage: "implement", item: { timeline: { stages } } });
-  assert.deepEqual([...dropsOf(work)], [["triage", { stageId: "triage", says: "Open Triage" }]]);
+  assert.deepEqual([...dropsOf(work)], [["triage", { stageId: "triage", says: "Go to Triage" }]]);
   assert.deepEqual(
     stepsOf(work).map(({ id }) => id),
     ["triage", "implement", "review_ci"],
   );
   assert.equal(dropsOf({ ...work, group: "done" }).size, 0);
+});
+
+test("a drop on Build opens the build, not the pull request it opened after", () => {
+  const stages = [
+    { id: "implement", title: "Implement", state: "done" },
+    { id: "open_pr", title: "Open PR", state: "done" },
+    { id: "review_ci", title: "Review & CI", state: "active" },
+  ];
+  const dropOn = (shown) =>
+    dropsOf(
+      lane("w", { kind: "issue", stage: "review_ci", item: { timeline: { stages: shown } } }),
+    );
+  assert.deepEqual(dropOn(stages).get("build"), { stageId: "implement", says: "Go to Implement" });
+  assert.deepEqual(dropOn(stages.slice(1)).get("build"), {
+    stageId: "open_pr",
+    says: "Go to Open PR",
+  });
 });
 
 test("the arrows go down a column and across to the next one with a card", () => {

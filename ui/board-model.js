@@ -25,6 +25,9 @@ const COLUMN_OF = new Map(
   BOARD_COLUMNS.flatMap(({ id, stages }) => stages.map((stage) => [stage, id])),
 );
 
+// The stages the columns are named for.
+const LEADS = new Set(BOARD_COLUMNS.map(({ stage }) => stage));
+
 // The column `lane` stands in: that of the stage it is at.
 export function columnOf(lane) {
   return lane.group === "done" ? "done" : (COLUMN_OF.get(lane.stage) ?? "triage");
@@ -38,8 +41,9 @@ export function stepsOf(lane) {
 }
 
 // Where a card of `lane` may be dropped, by column: `{ stageId, says }`, the stage its item then
-// opens at and what the drop does, in two words. A drop starts nothing and moves no card: the
-// button that does is on the page it opens. A step that is not reached yet has nothing to show,
+// opens at and what the drop does, in few words. Of a column's stages that are reached, the one
+// it is named for leads. A drop starts nothing and moves no card: the button that does is on the
+// page it opens. A step that is not reached yet has nothing to show,
 // but for those an issue may start with: its plan, and its build, whose lane is picked in Triage.
 export function dropsOf(lane) {
   const drops = new Map();
@@ -51,8 +55,11 @@ export function dropsOf(lane) {
     const column = COLUMN_OF.get(id);
     if (!column || column === own) continue;
 
-    if (state !== "upcoming") drops.set(column, { stageId: id, says: `Open ${title}` });
-    else if (isUnstarted && id === "plan") drops.set(column, { stageId: id, says: "Plan it" });
+    if (state !== "upcoming") {
+      if (!drops.has(column) || LEADS.has(id)) {
+        drops.set(column, { stageId: id, says: `Go to ${title}` });
+      }
+    } else if (isUnstarted && id === "plan") drops.set(column, { stageId: id, says: "Plan it" });
     else if (isUnstarted && id === "implement") {
       drops.set(column, { stageId: "triage", says: "Pick a lane" });
     }

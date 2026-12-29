@@ -177,6 +177,8 @@ export function hubHome({
   function calmNode() {
     const state = lineState();
     const node = el("div", "line-all-clear");
+    // The board, whose cards say the rest, shows it beside them only for this.
+    node.classList.toggle("is-pressing", state.tone === "fail" || state.act !== null);
     node.dataset.digest = JSON.stringify([state.title, state.text]);
     const orb = el("span", `orb tone-${state.tone}${state.icon === "refresh" ? " is-busy" : ""}`);
     orb.append(uiIcon(state.icon));

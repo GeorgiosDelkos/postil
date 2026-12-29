@@ -41,6 +41,8 @@ export function cardDrag({ columnsEl, layer, dropsOf, onDrop, onEnd }) {
 
   columnsEl.addEventListener("pointerdown", (event) => {
     if (event.button !== 0 || event.pointerType === "touch" || press) return;
+    // Control and a click ask for the menu, which may keep the release to itself.
+    if (event.ctrlKey) return;
     if (event.target.closest("a, button:not(.line-title)")) return;
 
     const node = event.target.closest(".board-card");
@@ -55,7 +57,7 @@ export function cardDrag({ columnsEl, layer, dropsOf, onDrop, onEnd }) {
     act.call(window, "pointermove", follow);
     act.call(window, "pointerup", release);
     act.call(window, "pointercancel", cancel);
-    act.call(window, "blur", cancel);
+    act.call(window, "blur", callOff);
     act.call(window, "keydown", onKey, true);
     act.call(window, "selectstart", selectNothing);
   }
@@ -89,6 +91,13 @@ export function cardDrag({ columnsEl, layer, dropsOf, onDrop, onEnd }) {
   }
 
   function follow(event) {
+    // The button was let go where the page was not told.
+    if (!(event.buttons & 1)) {
+      cancel();
+
+      return;
+    }
+
     const dx = event.clientX - press.x;
     const dy = event.clientY - press.y;
     if (!drag && (Math.hypot(dx, dy) < SLOP || !start())) return;
@@ -123,14 +132,7 @@ export function cardDrag({ columnsEl, layer, dropsOf, onDrop, onEnd }) {
       return;
     }
 
-    // The click that ends a drag opens nothing. It comes before the next task, if it comes.
-    const swallow = (event) => {
-      event.stopPropagation();
-      event.preventDefault();
-    };
-    window.addEventListener("click", swallow, { capture: true, once: true });
-    setTimeout(() => window.removeEventListener("click", swallow, true));
-
+    swallowClick();
     const { id, drops } = press;
     const drop = drops.get(drag.over?.dataset.column);
     if (!drop) {
@@ -142,6 +144,33 @@ export function cardDrag({ columnsEl, layer, dropsOf, onDrop, onEnd }) {
     drag.ghost.remove();
     end();
     onDrop(id, drop);
+  }
+
+  // The click that ends a drag opens nothing. It comes before the next task, if it comes.
+  function swallowClick() {
+    const swallow = (event) => {
+      event.stopPropagation();
+      event.preventDefault();
+    };
+    window.addEventListener("click", swallow, { capture: true, once: true });
+    setTimeout(() => window.removeEventListener("click", swallow, true));
+  }
+
+  // Ends a drag with the button still down: letting go of it later is no click on the card. A
+  // new press says that it was let go unseen.
+  function callOff() {
+    if (drag) {
+      const over = new AbortController();
+      const { signal } = over;
+      const letGo = () => {
+        over.abort();
+        swallowClick();
+      };
+      window.addEventListener("pointerup", letGo, { capture: true, signal });
+      window.addEventListener("pointerdown", () => over.abort(), { capture: true, signal });
+    }
+
+    cancel();
   }
 
   // The card goes back to its place.
@@ -165,7 +194,7 @@ export function cardDrag({ columnsEl, layer, dropsOf, onDrop, onEnd }) {
 
     event.preventDefault();
     event.stopPropagation();
-    cancel();
+    callOff();
   }
 
   function end() {

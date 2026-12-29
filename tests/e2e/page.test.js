@@ -2953,7 +2953,7 @@ test("a pull request stands under the issue it is for, a line dropping into it w
 
 // The timeline of the Hub read as `repos` with an open issue per [repository name, number], and
 // what each of its groups holds: its head, then a repository's head or a lane, in order.
-async function timelineByRepository(t, repos, issues) {
+async function timelineByRepository(t, repos, issues, more = () => ({})) {
   const { page } = await openProject(t, "plain");
   const hour = (ago) => new Date(Date.now() - ago * 3_600_000).toISOString();
   const items = issues.map(([name, number]) => ({
@@ -2996,6 +2996,7 @@ async function timelineByRepository(t, repos, issues) {
         items,
         events: [],
         unreadEvents: 0,
+        ...more(),
       },
     });
   });
@@ -3082,6 +3083,28 @@ test("the timeline's lanes are lists, and the arrows step through them", async (
   assert.match(className, /^line-lane/);
 });
 
+test("the board says a repository could not be read, and takes the light of a sync along", async (t) => {
+  let syncing = false;
+  const broken = { path: "/web", name: "web", selected: true, exists: true, error: "No access" };
+  const { page } = await timelineByRepository(t, ["api"], [["api", 1]], () => ({
+    syncing,
+    ...(syncing ? {} : { repos: [{ ...broken, path: "/api", name: "api", error: null }, broken] }),
+  }));
+  const hub = page.locator("#hub");
+  const show = (name) => hub.locator(`.home-views [aria-label="${name}"]`).click();
+  await show("Board");
+  await hub.locator(".board-card").waitFor();
+  assert.match(await hub.locator(".board-state").innerText(), /Could not read web[^]*No access/);
+
+  syncing = true;
+  await page.evaluate(() => window.postil.hubChanged());
+  await hub.locator(".board .line-ruler.is-reading").waitFor();
+  assert.equal(await hub.locator(".board-state").isVisible(), false);
+  await show("Timeline");
+  await hub.locator(".line:not(.board) .line-ruler.is-reading").waitFor();
+  assert.equal(await hub.locator(".is-reading").count(), 1, "one ruler alone has the light");
+});
+
 test("the board shows the timeline's items as cards, one of which a drop opens at a step", async (t) => {
   const { page } = await timelineByRepository(
     t,
@@ -3129,6 +3152,25 @@ test("the board shows the timeline's items as cards, one of which a drop opens a
   await page.mouse.up();
   assert.ok(await isHome());
   await page.waitForFunction(() => !document.querySelector(".board-ghost"));
+
+  // Let go over the card itself after Escape, which would be a click on it.
+  const at = await card.boundingBox();
+  await page.mouse.move(at.x + 40, at.y + 30);
+  await page.mouse.down();
+  await page.mouse.move(at.x + 60, at.y + 35, { steps: 3 });
+  assert.equal(await hub.locator(".board-ghost.is-held").count(), 1);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await page.waitForFunction(() => !document.querySelector(".board-ghost"));
+  assert.ok(await isHome(), "a drag called off opens nothing");
+
+  // Control and a press ask for the menu, and take no card along.
+  await page.keyboard.down("Control");
+  await dragTo("plan");
+  assert.equal(await hub.locator(".board-ghost").count(), 0);
+  await page.mouse.up();
+  await page.keyboard.up("Control");
+  assert.ok(await isHome());
 
   await dragTo("plan");
   await page.mouse.up();

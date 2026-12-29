@@ -70,10 +70,16 @@ export function hubShell(
     viewButtons.forEach((button, at) =>
       button.setAttribute("aria-pressed", String(VIEWS[at].id === view)),
     );
+    const left = syncBtn.closest(".line-ruler");
     keepFocus(home, () => {
       shown.leadEl.prepend(switchEl);
       shown.toolsEl.append(syncBtn, reposBtn);
     });
+    // The light of a sync under way (hub-bar.js) goes with its button.
+    if (left?.classList.contains("is-reading")) {
+      left.classList.remove("is-reading");
+      syncBtn.closest(".line-ruler").classList.add("is-reading");
+    }
 
     return shown;
   }

@@ -24,6 +24,32 @@
   grid-template-columns: auto minmax(0, 1fr) auto;
 }
 
+/* What went wrong with the reading has a row of its own, over the columns. */
+.board {
+  grid-template-rows: 40px auto minmax(0, 1fr);
+}
+
+.board-state .line-all-clear {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  padding: 10px 0 2px;
+}
+
+.board-state .orb {
+  width: 28px;
+  height: 28px;
+  box-shadow: none;
+}
+
+.board-state .line-all-clear strong {
+  font-size: inherit;
+}
+
+.board-state .line-all-clear .pill {
+  margin-top: 0;
+}
+
 .board-legend {
   display: flex;
   justify-content: center;
@@ -42,6 +68,7 @@
 
 .board-columns {
   position: relative;
+  grid-row: 3;
   z-index: 1;
   display: grid;
   grid-template-rows: minmax(0, 1fr);

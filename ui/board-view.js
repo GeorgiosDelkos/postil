@@ -39,8 +39,11 @@ export function boardView({ host, onOpen, onClear, onStop }) {
   const legend = el("div", "board-legend");
   const tools = el("div", "line-tools");
   ruler.append(lead, legend, tools);
+  // What went wrong with the reading, where no card waits for the engineer.
+  const stateEl = el("div", "board-state");
+  stateEl.hidden = true;
   const columnsEl = el("div", "board-columns");
-  root.append(ruler, columnsEl);
+  root.append(ruler, stateEl, columnsEl);
   host.append(root);
 
   const syncClock = laneClocks(columnsEl);
@@ -318,6 +321,13 @@ export function boardView({ host, onOpen, onClear, onStop }) {
     const nodes = isBare
       ? [calm]
       : columns.map((column) => columnNode(column, { nowSecs, hues, doneCount }));
+
+    const isTold =
+      !isBare &&
+      calm.classList.contains("is-pressing") &&
+      !lanes.some((lane) => lane.group === "you");
+    stateEl.hidden = !isTold;
+    keepFocus(stateEl, () => stateEl.replaceChildren(...(isTold ? [calm] : [])));
 
     columnsEl.classList.toggle("is-bare", isBare);
     columnsEl.style.gridTemplateColumns = isBare
