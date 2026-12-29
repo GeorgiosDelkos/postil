@@ -3710,8 +3710,9 @@ engineer turns on one by one.
   "Ready for a pull request in api" only for a pipeline completed there (issue #359), over the
   title, the text and the changes the pull request would hold (`ui/hub-open-pr.js`, read with
   `GET /api/thread/pr/preview?id=…&repo=<path>`, which makes that repository's runner), and
-  "Open PR in api" opens its draft there with `POST /api/thread/pr?repo=<path>`, at the commit
-  that was shown and no other: work that went on since is refused, and read again. Its
+  "Open PR in api" opens its draft there with `POST /api/thread/pr?repo=<path>`, with the
+  text and at the commit that were shown and no other: work that went on since is refused, and
+  read again. Its
   stage line says "Not reached: the lane failed" for one that ended before it (issue #376). The
   Triage stage's last-run row keeps its Retry too. The
   signal

@@ -276,8 +276,6 @@ fn open_pull_request_pushes_the_branch_and_opens_a_draft_into_the_base_branch() 
     assert!(body.contains("has no open pull request"), "{body}");
 }
 
-/// A thread whose run changed no file has no commit past where it started: its pull request
-/// is refused before anything is pushed or asked of `gh`.
 /// Work done in a repository that is not open, with no runner live there: what its pull request
 /// would hold is read, and it is opened there at the commit that was read alone, the open project
 /// left as it is.
@@ -313,17 +311,24 @@ fn a_pull_request_is_read_and_opened_in_a_repository_that_is_not_open() {
     assert_eq!(held["tip"], record["tip"], "{held}");
 
     // Work that went on since it was read is not pushed unseen.
-    let open = |tip: &serde_json::Value| {
-        let body = serde_json::json!({ "thread": "R1", "tip": tip }).to_string();
+    let open = |title: &str, tip: &serde_json::Value| {
+        let read = serde_json::json!({ "title": title, "body": held["body"], "tip": tip });
+        let body = serde_json::json!({ "thread": "R1", "read": read }).to_string();
         let uri = in_repo("postil://localhost/api/thread/pr", &repo.root);
+
         post(&site, &uri, &body)
     };
-    let (status, body) = open(&record["fork"]);
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("no longer at the commit"), "{body}");
+    for (title, tip) in [
+        ("Fix the parser", &record["fork"]),
+        ("Another title", &held["tip"]),
+    ] {
+        let (status, body) = open(title, tip);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("went on since you read it"), "{body}");
+    }
     assert_eq!(git_out(&bare, &["branch", "--list", &branch]), "");
 
-    let (status, body) = open(&held["tip"]);
+    let (status, body) = open("Fix the parser", &held["tip"]);
     assert_eq!(status, StatusCode::OK, "{body}");
 
     let there = in_repo("postil://localhost/api/thread?id=R1", &repo.root);
@@ -349,6 +354,8 @@ fn a_pull_request_is_read_and_opened_in_a_repository_that_is_not_open() {
     site.shutdown();
 }
 
+/// A thread whose run changed no file has no commit past where it started: its pull request
+/// is refused before anything is pushed or asked of `gh`.
 #[test]
 fn a_thread_that_changed_no_file_opens_no_pull_request_and_pushes_no_branch() {
     let (_repo, site, nudges, gh, bare) = published("pull-nothing-changed");
@@ -358,9 +365,11 @@ fn a_thread_that_changed_no_file_opens_no_pull_request_and_pushes_no_branch() {
     let record = thread(&site, "R1");
     assert_eq!(record["tip"], record["fork"], "{record}");
 
-    let (status, body) = ask(&site, "pr", "R1");
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert!(body.contains("the thread left no commit"), "{body}");
+    let read = get(&site, "postil://localhost/api/thread/pr/preview?id=R1");
+    for (status, body) in [read, ask(&site, "pr", "R1")] {
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("the thread left no commit"), "{body}");
+    }
 
     let calls = fs::read_to_string(gh.join("calls")).unwrap_or_default();
     assert!(!calls.contains("pr create"), "{calls}");

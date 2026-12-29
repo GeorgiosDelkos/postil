@@ -378,8 +378,8 @@ pub(super) struct ThreadBody {
 #[serde(deny_unknown_fields)]
 pub(super) struct OpenThreadPrBody {
     pub(super) thread: String,
-    /// The commit the page showed, the only one it may be opened at.
-    pub(super) tip: Option<String>,
+    /// What the page showed of it, the only thing it may be opened with.
+    pub(super) read: Option<crate::run::PullText>,
 }
 
 /// The body of `POST /api/thread/pr/merge`.

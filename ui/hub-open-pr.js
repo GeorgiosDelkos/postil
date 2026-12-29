@@ -29,22 +29,23 @@ const WORKS_KEPT = 12;
 
 // `load` reads the Hub again, and `render` draws the page.
 export function pullOpening({ load, render }) {
-  // By repository and thread, the work read there: `version`, how far its pipeline had got then;
-  // `held`, what the pull request would hold, or `error`, why it could not be read; whether it
-  // `isOpening`, or why that `failed`; and `sections`, what is drawn of `held`.
+  // By repository and thread, the work read there: `version`, how far its pipeline had got then,
+  // and `reads`, how many times; `held`, what the pull request would hold, or `error`, why it
+  // could not be read; whether it `isOpening`, `isOpened`, until the Hub's list says so too, or
+  // why that `failed`; and `sections`, what is drawn of `held`.
   const works = new Map();
 
   function workOf({ repoPath }, pipe) {
     const key = `${repoPath}\n${pipe.id}`;
     if (!works.has(key)) {
-      works.set(key, { version: null, held: null, error: null, isOpening: false, failed: null });
+      works.set(key, { version: null, reads: 0, held: null, error: null, failed: null });
       if (works.size > WORKS_KEPT) works.delete(works.keys().next().value);
     }
 
     const work = works.get(key);
-    const version = JSON.stringify([pipe.activeRunId, pipe.stages]);
+    const version = JSON.stringify([pipe.activeRunId, pipe.stages, pipe.historyRunIds]);
     if (work.version !== version && !work.isOpening) {
-      Object.assign(work, { version, error: null, failed: null });
+      Object.assign(work, { version, error: null, failed: null, isOpened: false });
       void read(repoPath, pipe.id, work);
     }
 
@@ -67,26 +68,35 @@ export function pullOpening({ load, render }) {
     // The work went on meanwhile: the read begun then says more.
     if (work.version !== version) return;
 
-    Object.assign(work, got);
+    Object.assign(work, got, { reads: work.reads + 1 });
     render();
   }
 
-  // Opens the pull request of thread `id` at the commit that was read, and no other.
+  // Opens the pull request of thread `id` with the text and at the commit that were read, and no
+  // other.
   async function open(repoPath, id, work) {
     if (work.isOpening) return;
 
     Object.assign(work, { isOpening: true, failed: null });
     render();
     try {
-      await postText(repoRoute("api/thread/pr", repoPath), { thread: id, tip: work.held.tip });
+      const { title, body, tip } = work.held;
+      await postText(repoRoute("api/thread/pr", repoPath), {
+        thread: id,
+        read: { title, body, tip },
+      });
       work.failed = await followOpening(repoPath, id);
     } catch (error) {
       work.failed = errorText(error);
     }
 
-    if (work.failed === null) await load({ background: true });
-    // What refused it may be work that went on: what is shown is then what there is now.
-    else void read(repoPath, id, work);
+    if (work.failed === null) {
+      work.isOpened = true;
+      await load({ background: true });
+    } else {
+      // What refused it may be work that went on: what is shown is then what there is now.
+      void read(repoPath, id, work);
+    }
 
     work.isOpening = false;
     render();
@@ -182,18 +192,19 @@ export function pullOpening({ load, render }) {
   function openPrThere(selected, pipe, switchRepo) {
     const { repoPath, repoName } = selected;
     const work = workOf(selected, pipe);
-    const { held, error, failed, isOpening } = work;
+    const { held, error, failed, isOpening, isOpened } = work;
+    const isBusy = isOpening || isOpened;
     const asks = autopilotAsksWhy(pipe);
     const head = hero({
       icon: "pr",
-      tone: isOpening ? "work" : asks ? "you" : "rest",
-      title: isOpening
+      tone: isBusy ? "work" : asks ? "you" : "rest",
+      title: isBusy
         ? `Opening a draft in ${repoName}…`
         : asks
           ? "Autopilot stopped to ask you"
-          : `Ready for a pull request in ${repoName}`,
-      sub: asks && !isOpening ? `${asks[0].toUpperCase()}${asks.slice(1)}.` : null,
-      busy: isOpening,
+          : `${error ? "Not ready" : "Ready"} for a pull request in ${repoName}`,
+      sub: asks && !isBusy ? `${asks[0].toUpperCase()}${asks.slice(1)}.` : null,
+      busy: isBusy,
     });
     const banner = (text) => el("div", "hub-banner tone-error", text);
     const goThere = (isMain) =>
@@ -217,7 +228,7 @@ export function pullOpening({ load, render }) {
       () => void open(repoPath, pipe.id, work),
       "code",
     );
-    opens.disabled = !held || isOpening;
+    opens.disabled = !held || isBusy;
     opens.title = `Push its branch to GitHub and open a draft pull request in ${repoName}`;
     const reading = el("p", "hub-insp-hint", "Reading the changes…");
 
@@ -231,7 +242,7 @@ export function pullOpening({ load, render }) {
   function openPrSays({ repoPath }, pipe) {
     const work = works.get(`${repoPath}\n${pipe?.id}`);
 
-    return work && [work.version, work.held?.tip, work.error, work.failed, work.isOpening];
+    return work && [work.reads, work.version, work.failed, work.isOpening, work.isOpened];
   }
 
   return { openPrThere, openPrSays };

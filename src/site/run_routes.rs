@@ -24,7 +24,7 @@ use crate::kept;
 use crate::layout::{self, Layout, RawLayout};
 use crate::repo::Repo;
 use crate::review::Stage;
-use crate::run::{Ending, Runner};
+use crate::run::{Ending, OpenOnly, Runner};
 
 /// What a thread's routes take as its `?id=`.
 const FIRST_RUN: &str = "<the thread's first run>";
@@ -528,13 +528,13 @@ impl Site {
 
     /// The reply to `POST /api/thread/pr`: opens a draft pull request from the thread in the body,
     /// in the runner [`Site::merge_pull_request`] would use: a repository whose work was done
-    /// before this window opened has none live. With `tip`, only at that commit, the one the page
-    /// showed (`GET /api/thread/pr/preview`).
+    /// before this window opened has none live. With `read`, only with the text and at the commit
+    /// the page showed (`GET /api/thread/pr/preview`).
     fn open_pull_request(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
         let request: OpenThreadPrBody = parse_body(body, Error::BadRequest)?;
         self.runner_in(query, true)?.open_pull_request(
             &request.thread,
-            request.tip.as_deref(),
+            request.read.as_ref().map(OpenOnly::Read),
             |_| {},
         )?;
 

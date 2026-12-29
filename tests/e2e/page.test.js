@@ -4693,9 +4693,10 @@ test("with two repositories, the one not open shows its finished work and opens 
   await open.click();
   // Opened, the page goes on to its review.
   await pane.getByText("Draft PR #7 · not reviewed").waitFor();
+  const text = { title: "Greet by name", body: "Prints a **name**." };
   assert.deepEqual(asked, [
-    ["/api", { thread: "R9", tip: "a".repeat(40) }],
-    ["/api", { thread: "R9", tip: "b".repeat(40) }],
+    ["/api", { thread: "R9", read: { ...text, tip: "a".repeat(40) } }],
+    ["/api", { thread: "R9", read: { ...text, tip: "b".repeat(40) } }],
   ]);
   assert.equal(await page.locator("#repo-name").textContent(), repo.name, "never opened");
 });
