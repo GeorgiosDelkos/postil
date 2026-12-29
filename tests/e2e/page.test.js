@@ -8402,6 +8402,36 @@ test("in a file longer than the pane, ticks stand where their lines are in it an
   assert.ok((await scrolled()) <= 300);
 });
 
+test("a line asked for in the finder or the palette is scrolled to", async (t) => {
+  const text = Array.from({ length: 1000 }, (_, index) => `line ${index + 1}\n`).join("");
+  const { page } = await openProject(t, "plain", "new", { files: { "long.txt": text } });
+  const shows = (line) =>
+    until(
+      page,
+      (index) => {
+        const code = document.querySelector("#code").getBoundingClientRect();
+        const row = document.querySelector(`#code-rows .ln.mapped[data-line="${index}"]`);
+        const { top, bottom } = row?.getBoundingClientRect() ?? { top: -1, bottom: -1 };
+
+        return top >= code.top && bottom <= code.bottom;
+      },
+      line - 1,
+    );
+
+  // The focus the code is given after the jump must not stop it on its way (WebKit).
+  await page.evaluate(() => window.postil.menu("go-to-file"));
+  await page.keyboard.type("long.txt:700");
+  await page.keyboard.press("Enter");
+  await shows(700);
+
+  await page.keyboard.press("Meta+k");
+  await page.getByRole("combobox", { name: "Find or do anything" }).fill("long.txt:300");
+  await page.getByRole("option", { name: "long.txt:300" }).waitFor();
+  await page.keyboard.press("Enter");
+  await shows(300);
+  assert.equal(await page.evaluate(() => document.activeElement.id), "code");
+});
+
 test("a note has a tick on the code's right edge, and its card lights its line", async (t) => {
   const text = Array.from({ length: 1000 }, (_, index) => `line ${index + 1}\n`).join("");
   const { page, api } = await openProject(t, "plain", "new", { files: { "long.txt": text } });

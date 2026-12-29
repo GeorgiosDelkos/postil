@@ -1206,7 +1206,8 @@ const finder = palette({
         async atLine(line) {
           hideHub();
           welcome.hide();
-          if (await openAtLine(path, line)) codeEl.focus();
+          // A focus that scrolls would stop the code on its way to the line (file-list.js).
+          if (await openAtLine(path, line)) codeEl.focus({ preventScroll: true });
         },
       })),
     ];
