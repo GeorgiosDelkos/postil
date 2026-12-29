@@ -481,6 +481,8 @@ impl Site {
             return;
         }
 
+        self.start_loading_models();
+
         let weak_events = Arc::downgrade(self);
         self.hub.set_event_listener(Arc::new(move |events, items| {
             let Some(site) = weak_events.upgrade() else {
@@ -533,6 +535,26 @@ impl Site {
                     catching_up || pending_ap || active_eval
                 })
             }),
+        );
+    }
+
+    /// Asks the agents turned on for their models on a thread of its own, as the agent scan it
+    /// waits for takes seconds. Holds no site meanwhile.
+    fn start_loading_models(self: &Arc<Self>) {
+        let agents = self.agents.clone();
+        let weak = Arc::downgrade(self);
+        let load = move || {
+            agents.wait();
+            if let Some(site) = weak.upgrade() {
+                site.load_models();
+            }
+        };
+
+        // With no thread to be had, a dialog asks for the lists as it opens.
+        drop(
+            std::thread::Builder::new()
+                .name("model-lists".to_owned())
+                .spawn(load),
         );
     }
 

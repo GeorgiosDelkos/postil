@@ -907,6 +907,43 @@ fn agents_report_their_models_for_saved_and_unsaved_custom_agents() {
     assert!(reply.contains("cannot hold quotes"), "{reply}");
 }
 
+/// The agents turned on are asked for their models as the app loads, before a dialog asks.
+#[test]
+fn the_models_are_asked_for_as_the_app_loads() {
+    let repo = TempRepo::new("settings-models-load");
+    let path = std::env::var_os("PATH").expect("PATH is set");
+    let site = Arc::new(Site::new(
+        Some(&repo.config()),
+        None,
+        None,
+        Scanner::new(move || path.clone()),
+        quiet(),
+    ));
+    let settings = serde_json::json!({
+        "customAgents": [
+            { "name": "On", "command": fake_agent("plain") },
+            { "name": "Off", "command": fake_agent("no-config") },
+        ],
+        "enabledAgents": ["On"],
+    });
+    assert_eq!(save(&site, &settings.to_string()).0, StatusCode::OK);
+    assert_eq!(site.models.probes_started(), 0);
+
+    site.start_background_services();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while site.models.probes_started() == 0 {
+        assert!(Instant::now() < deadline, "no agent was asked");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    site.models.join_probes();
+
+    let (_, reply) = post(&site, MODELS, &models_body(&["On"], &[]));
+    let first: serde_json::Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(first["loading"], false, "{reply}");
+    assert_eq!(first["models"]["On"]["status"], "ready", "{reply}");
+    assert_eq!(site.models.probes_started(), 1, "only the agent turned on");
+}
+
 /// The effort of the models asked about, and of those alone, is read by setting a session to
 /// each; what was read is kept as another model is asked about.
 #[test]

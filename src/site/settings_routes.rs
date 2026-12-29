@@ -257,13 +257,37 @@ impl Site {
             .iter()
             .map(|(name, command)| (command.as_str(), in_use(name)))
             .collect();
-        let reports = self.models.query(&asked);
+        let answers = self.models.query(&asked);
+        // Asked again too while a list is served that a probe is about to replace.
+        let loading = answers.iter().any(|answer| answer.asking)
+            || models
+                .iter()
+                .any(|(name, report)| report.lacks(in_use(name)));
+        let reports = answers.into_iter().map(|answer| answer.report);
         models.extend(probed.iter().map(|(name, _)| name.clone()).zip(reports));
-        let loading = models
-            .iter()
-            .any(|(name, report)| report.lacks(in_use(name)));
 
         Ok(to_json(&ModelsView { loading, models }))
+    }
+
+    /// Asks every agent turned on and installed for its models, so the lists are there when a
+    /// dialog shows them. Waits for no agent; one the scan has not found yet is left out.
+    pub(super) fn load_models(&self) {
+        let settings = self.current_settings();
+        let commands: Vec<&str> = settings
+            .enabled_agent_names()
+            .iter()
+            .filter_map(|name| match agents::built_in(name) {
+                Some(agent) => match self.agents.find_program(agent.program) {
+                    agents::ProgramLookup::Found(_) => Some(agent.command),
+                    agents::ProgramLookup::Scanning | agents::ProgramLookup::Missing => None,
+                },
+                None => settings.custom_command(name),
+            })
+            .collect();
+        let asked: Vec<(&str, &[String])> =
+            commands.iter().map(|command| (*command, &[][..])).collect();
+
+        self.models.query(&asked);
     }
 }
 

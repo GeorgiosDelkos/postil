@@ -2687,8 +2687,12 @@ it goes with the job (section "Effort per job"). The models are the agent's own:
 Claude's adapter) reports a model select in `session/new`'s `configOptions`, and the dialogs
 show that list. `POST /api/agents/models {agents, customAgents, effortOf}` answers it (`src/models.rs`):
 it starts each agent once in `$TMPDIR/postil-models`, opens a session, reads the select, and
-stops it, on a thread of its own, so the page asks again while a probe runs. A list is kept until
-Rescan; a failed probe is tried again after 5 s. The custom agents travel in the body, so the
+stops it, on a thread of its own, so the page asks again while a probe runs. The agents
+turned on are asked as the app loads (`Site::load_models`), so the lists are there when a dialog
+opens. A list is kept for an hour, or until Rescan: a query after that is served the old one while
+the agent is asked anew, and the page asks again until the answer is in, since the app may run for
+days while its agents are updated (asked for by the owner on 2026-12-29: Claude's list still ended
+at Opus 5.5, an older adapter's answer). A failed probe is tried again after 5 s. The custom agents travel in the body, so the
 wizard can ask about one it has not saved. No list is written down in Postil: it would be out
 of date with the next release of an agent. A free-text model id was rejected, since it cannot
 be checked before a run.
