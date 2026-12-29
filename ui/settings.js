@@ -49,12 +49,6 @@ export function sameJson(a, b) {
 // sent to, the planner and its judge when Postil chooses them (`Site::resolve_plan_agent`,
 // src/site/plan_routes.rs).
 
-export const CAPABILITY_TIERS = [
-  ["frontier", "Frontier", "Plans, judges and builds what is hard. Two of them check each other."],
-  ["standard", "Standard", "Builds and reviews the everyday work"],
-  ["fast", "Fast", "Sorts the issues and does the small things"],
-];
-
 // The capability tiers and the lanes' switches of `settings`, or the defaults for settings
 // written before there were any (src/settings.rs).
 export function tiersOf(settings) {
@@ -79,24 +73,24 @@ export function mapTierSlots(tiers, change) {
   };
 }
 
-// What an agent is used for, in words, or null when it is free to disable or remove.
+// `settings` with the agent called `name` in none of the capability tiers: a tier may name only an
+// enabled agent (src/settings.rs, `check_slot`).
+function withoutInTiers(settings, name) {
+  if (!settings.modelTiers) return settings;
+
+  const without = (slots) => slots.filter((slot) => slot.name !== name);
+
+  return { ...settings, modelTiers: mapTierSlots(settings.modelTiers, without) };
+}
+
+// What an agent is used for, in words, or null when it is free to disable or remove. A capability
+// tier does not hold it: the dialog has no control for the tiers, so the agent leaves them.
 export function usage(settings, name) {
   if (settings.agent?.name === name) return "notes are sent to it";
   if (settings.analyzer?.name === name) return "it analyzes the repository";
   if (settings.planner?.name === name) return "it writes the plans";
   if (settings.planJudge?.name === name) return "it judges the plans";
   if (settings.reviewers.some((slot) => slot.name === name)) return "it reviews the agent's work";
-
-  const tiers = tiersOf(settings);
-  for (const [tier, label] of [
-    ["frontier", "Frontier"],
-    ["standard", "Standard"],
-    ["fast", "Fast"],
-  ]) {
-    if ((tiers[tier] ?? []).some((slot) => slot.name === name)) {
-      return `it is one of the ${label} models`;
-    }
-  }
 
   return null;
 }
@@ -175,7 +169,7 @@ export function setEnabled(settings, name, enabled) {
 
     const enabledAgents = settings.enabledAgents.filter((each) => each !== name);
 
-    return { settings: { ...settings, enabledAgents } };
+    return { settings: { ...withoutInTiers(settings, name), enabledAgents } };
   }
 
   return { settings: { ...settings, enabledAgents: [...settings.enabledAgents, name] } };
@@ -251,7 +245,7 @@ export function removeCustomAgent(settings, name) {
   if (used) return { error: `${name} cannot be removed while ${used}: choose another first.` };
   return {
     settings: {
-      ...settings,
+      ...withoutInTiers(settings, name),
       customAgents: settings.customAgents.filter((each) => each.name !== name),
       enabledAgents: settings.enabledAgents.filter((each) => each !== name),
     },
@@ -295,8 +289,7 @@ export function setAnalyzerModel(settings, model) {
 }
 
 // What the planner does, as the dialog and the wizard say it.
-export const PLANNER_HINT =
-  "Writes the plans you ask for. Automatic takes your first Frontier model, or the agent that builds.";
+export const PLANNER_HINT = "Writes the plans you ask for. Automatic takes the agent that builds.";
 
 // The agent that writes the plans of plan mode, as `setAnalyzer`; null has Postil choose it.
 export function setPlanner(settings, name) {
@@ -404,30 +397,6 @@ export function setAgentMemory(settings, enabled, state) {
     return { error: "Set up hippius-mem before giving agents team memory." };
   }
   return { settings: { ...settings, agentMemory: enabled } };
-}
-
-// Adds an enabled agent to a capability tier ("fast" | "standard" | "frontier").
-export function addTierSlot(settings, tier, name, model = null) {
-  if (!settings.enabledAgents.includes(name)) return { error: `Turn ${name} on first.` };
-
-  const tiers = tiersOf(settings);
-  const next = [...(tiers[tier] ?? []), { name, model }];
-
-  return { settings: { ...settings, modelTiers: { ...tiers, [tier]: next } } };
-}
-
-// Updates the model of a slot inside a capability tier.
-export function setTierSlotModel(settings, tier, index, model) {
-  const tiers = tiersOf(settings);
-  const next = (tiers[tier] ?? []).map((slot, at) => (at === index ? { ...slot, model } : slot));
-  return { settings: { ...settings, modelTiers: { ...tiers, [tier]: next } } };
-}
-
-// Removes a slot from a capability tier.
-export function removeTierSlot(settings, tier, index) {
-  const tiers = tiersOf(settings);
-  const next = (tiers[tier] ?? []).toSpliced(index, 1);
-  return { settings: { ...settings, modelTiers: { ...tiers, [tier]: next } } };
 }
 
 // Toggles whether Hard Lane pauses after Stage 2 (Plan Judge) for human approval.

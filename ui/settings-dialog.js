@@ -28,7 +28,6 @@ import {
   dialogMenu,
   fontStepper,
   iconControl,
-  modelSelect,
   replacePanel,
   restoreDialogFocus,
   rescanButton,
@@ -37,8 +36,6 @@ import {
   segmented,
   settingRow,
   settingSection,
-  slotAddRow,
-  slotRow,
   switchRow,
   tileChoice,
 } from "./settings-controls.js";
@@ -46,14 +43,11 @@ import { SCAN_POLL_MS, fetchSettingsJson, modelReports } from "./settings-reques
 import {
   PLANNER_HINT,
   PLAN_JUDGE_HINT,
-  CAPABILITY_TIERS,
   addReviewer,
-  addTierSlot,
   agentRows,
   moveReviewer,
   removeCustomAgent,
   removeReviewer,
-  removeTierSlot,
   sameJson,
   saveCustomAgent,
   setAgent,
@@ -69,8 +63,6 @@ import {
   setCheckCommands,
   setEnabled,
   setReviewerModel,
-  setTierSlotModel,
-  tiersOf,
 } from "./settings.js";
 import { autopilotSettings, pendingImplLabelSave } from "./settings-autopilot.js";
 import { memorySettings } from "./settings-memory.js";
@@ -320,12 +312,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   const PAGES = [
     { key: "look", label: "Look", icon: "sun", draw: () => [appearance()] },
     { key: "agents", label: "Agents", icon: "users", draw: () => agents() },
-    {
-      key: "models",
-      label: "Models",
-      icon: "layers",
-      draw: () => [capabilityTiers(), effortSettings()],
-    },
+    { key: "models", label: "Models", icon: "layers", draw: () => [effortSettings()] },
     { key: "autopilot", label: "Autopilot", icon: "pilot", draw: () => autopilotSection() },
     { key: "memory", label: "Team memory", icon: "database", draw: () => [teamMemory()] },
   ];
@@ -617,44 +604,6 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       onModel: (index, model) => save(setReviewerModel(ui.view.settings, index, model)),
     });
     return slotSection("Reviews", "Each one checks the agent's work, in this order", control);
-  }
-
-  function capabilityTiers() {
-    const settings = ui.view.settings;
-    const tiers = tiersOf(settings);
-    const node = el("div", "settings-sections");
-    for (const [tierKey, label, hint] of CAPABILITY_TIERS) {
-      const slots = tiers[tierKey] ?? [];
-      const card = el("div", "slot-card");
-      const list = el("ol", "reviewer-list");
-      slots.forEach((slot, index) => {
-        const model = modelSelect(
-          `tier-${tierKey}-model-${index}`,
-          slot,
-          models.models[slot.name],
-          (chosen) => save(setTierSlotModel(ui.view.settings, tierKey, index, chosen)),
-          { disabled: locked(), of: `${label} ${index + 1}` },
-        );
-        const remove = iconControl(
-          "close",
-          `Remove ${slot.name} from ${label}`,
-          `tier-${tierKey}-remove-${index}`,
-          () => save(removeTierSlot(ui.view.settings, tierKey, index)),
-          { disabled: locked() },
-        );
-        list.append(slotRow(index, slot.name, model, [remove]));
-      });
-      const addRow = slotAddRow(`tier-${tierKey}-add`, `Add to ${label}`, settings.enabledAgents, {
-        disabled: locked(),
-        menu: agentMenu,
-        quotaBadge,
-        onAdd: (name) => save(addTierSlot(ui.view.settings, tierKey, name)),
-      });
-      card.append(list, addRow);
-      node.append(slotSection(label, hint, card));
-    }
-
-    return node;
   }
 
   // How hard each job is thought about, and what that comes to on the models in use.

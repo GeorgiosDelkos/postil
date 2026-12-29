@@ -3,7 +3,6 @@ import test from "node:test";
 
 import {
   addReviewer,
-  addTierSlot,
   agentRows,
   agentState,
   autopilotOf,
@@ -18,7 +17,6 @@ import {
   pickedReviewers,
   removeCustomAgent,
   removeReviewer,
-  removeTierSlot,
   reviewCandidates,
   saveCustomAgent,
   setAgent,
@@ -36,7 +34,6 @@ import {
   setPlanJudge,
   setPlanJudgeModel,
   setReviewerModel,
-  setTierSlotModel,
   settingsEffects,
 } from "./settings.js";
 import { modelSelectOptions } from "./settings-controls.js";
@@ -365,17 +362,28 @@ test("Set up is offered only when doctor found no configuration, whatever its ex
   }
 });
 
-test("capability tier slots validate enabled agents, block disabling, and support lane toggles", () => {
-  const added = addTierSlot(settings(), "frontier", "Claude", "opus-4.5").settings;
-  assert.deepEqual(added.modelTiers.frontier, [slot("Claude", "opus-4.5")]);
-  assert.match(setEnabled(added, "Claude", false).error, /one of the Frontier models/);
-  assert.match(addTierSlot(settings(), "fast", "Antigravity").error, /Turn Antigravity on first/);
+test("an agent turned off or removed leaves the capability tiers", () => {
+  const free = {
+    ...settings(),
+    enabledAgents: ["Claude", "Bot"],
+    customAgents: [{ name: "Bot", command: "bot" }],
+    agent: slot("Claude"),
+    analyzer: null,
+    reviewers: [],
+    modelTiers: { fast: [slot("Bot")], standard: [slot("Claude")], frontier: [slot("Bot", "big")] },
+  };
+  const left = { fast: [], standard: [slot("Claude")], frontier: [] };
 
-  const updated = setTierSlotModel(added, "frontier", 0, "opus-5").settings;
-  assert.deepEqual(updated.modelTiers.frontier, [slot("Claude", "opus-5")]);
-  const removed = removeTierSlot(updated, "frontier", 0).settings;
-  assert.deepEqual(removed.modelTiers.frontier, []);
+  const off = setEnabled(free, "Bot", false).settings;
+  assert.deepEqual(off.enabledAgents, ["Claude"]);
+  assert.deepEqual(off.modelTiers, left);
 
+  const removed = removeCustomAgent(free, "Bot").settings;
+  assert.deepEqual(removed.customAgents, []);
+  assert.deepEqual(removed.modelTiers, left);
+});
+
+test("the lanes' switches and Autopilot's settings are set", () => {
   const gated = setHardHumanGate(settings(), false).settings;
   assert.equal(gated.lanes.hardHumanGate, false);
   const triaged = setAutoTriage(gated, false).settings;
