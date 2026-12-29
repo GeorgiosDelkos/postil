@@ -542,6 +542,9 @@ export function prConversations({ filesOf, showFile, redraw }) {
 
   // What was read of `item` at last, `{ talk, error }`, both null until then.
   const talkOf = (item) => commentsOf(item);
+  // What is known of them now, with nothing read: for an `item` that may be old, whose version
+  // would pass for a change of the pull request.
+  const knownTalkOf = (item) => reads.get(keyOf(item)) ?? { talk: null, error: null };
 
   // Reads the conversations of `item` again after the engineer did something in one, which is
   // drawn anew even when GitHub says the same.
@@ -555,5 +558,5 @@ export function prConversations({ filesOf, showFile, redraw }) {
   // What was just posted is in no read under way.
   const readNow = (item) => void readAgain(item, commentsOf(item));
 
-  return { conversationSection, talksOnLines, lineTalk, talkOf, readNow };
+  return { conversationSection, talksOnLines, lineTalk, talkOf, knownTalkOf, readNow };
 }

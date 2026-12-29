@@ -18150,6 +18150,8 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   said = later;
   await talk.locator("button", { hasText: "Try again" }).click();
   await talk.locator(".brief-says").waitFor({ state: "detached" });
+  // Once as it opened, once for each change, and once when asked.
+  assert.deepEqual(listens, ["55", "55", "55", "55"]);
 
   // A reply is written in the conversation: one refused keeps its words, one posted is read back.
   const answers = [];

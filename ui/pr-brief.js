@@ -174,7 +174,8 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
       .finally(() => {
         redraw();
         setTimeout(() => {
-          if (sinceOf(item) !== "reading") return;
+          // `item` is as it was when the read began.
+          if (sinceOf(item, conversations.knownTalkOf(item)) !== "reading") return;
 
           read.isLate = true;
           redraw();
@@ -187,8 +188,7 @@ export function prBriefs({ ui, reEvaluate, factsOf, issuesOf, openIssue, redraw 
   // Where the engineer's last review of `item` leaves its changes: null without one of an earlier
   // commit, else `{ name, from, at, head, read }`, `read` what came since (`sinceReviews`), its
   // commit `from` null when a force push took it away. "reading" until it is known.
-  function sinceOf(item) {
-    const { talk, error } = talkOf(item);
+  function sinceOf(item, { talk, error } = talkOf(item)) {
     if (!talk) return error ? null : "reading";
 
     const head = headOf(item);
