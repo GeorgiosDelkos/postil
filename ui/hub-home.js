@@ -323,7 +323,7 @@ export function hubHome({
       const said = lane ? nextLabel(lane, { manyRepos: manyRepos() }) : "Back to the Hub";
       if (lane?.group === "you") go.classList.add("is-hot", `tone-${lane.tone}`);
       go.append(el("span", "", said), uiIcon("arrowRight"));
-      go.title = lane?.title ?? "";
+      go.title = lane ? `${said}: ${lane.title}` : "";
       go.addEventListener("click", () => {
         showSelf();
         if (lane) openLane(lane);
@@ -353,7 +353,8 @@ export function hubHome({
       go.classList.add("is-hot", `tone-${next.tone}`);
       const said = nextLabel(next, { manyRepos: manyRepos() });
       go.append(el("span", "", said), uiIcon("arrowRight"));
-      go.title = ui.shown ? `${next.title} (space)` : next.title;
+      // The dock may have to cut the label: the hover text has it whole.
+      go.title = `${said}: ${next.title}${ui.shown ? " (space)" : ""}`;
       go.addEventListener(
         "click",
         here(() => openLane(next)),

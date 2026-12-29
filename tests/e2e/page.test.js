@@ -1307,7 +1307,9 @@ test("the dock in Code has the edges of the code, whatever stands beside it", as
         button.right < dock.right &&
         words.closest("button").offsetLeft >= 0 &&
         words.getBoundingClientRect().right < dock.right &&
-        field.left > dock.left
+        field.left > dock.left &&
+        field.width >= 56 &&
+        field.right <= button.left
       );
     }, label);
   await holds("#code-dock-next .dock-main > span");
