@@ -77,7 +77,7 @@ export function triageParts({
         for (const comp of item.affectedComponents) chips.append(el("span", "hub-map-chip", comp));
         return chips;
       };
-      peeks.push({ key: "parts", icon: "layers", kind: "map", label: "Parts it touches", draw });
+      peeks.push({ key: "parts", icon: "map", kind: "map", label: "Parts it touches", draw });
     }
 
     return peeks;

@@ -238,6 +238,26 @@ export function roll(node, text) {
   node.animate({ translate: [`0 ${from}`, "0 0"], opacity: [0, 1] }, ROLL);
 }
 
+// What each count drawn anew said last, by its `slot`: `{ id, text }`.
+const counted = new Map();
+
+// For a count whose node is made anew with every drawing: gives `node` back, rolling it in when
+// it says something else than the node drawn before it in `slot` did. `id` names what is
+// counted: the count of another thing is not a change of this one.
+export function rolled(node, slot, id = "") {
+  const text = node.textContent;
+  const was = counted.get(slot);
+  counted.set(slot, { id, text });
+  if (!was || was.id !== id || was.text === text || isStill()) return node;
+  if (typeof node.animate !== "function") return node;
+
+  node.classList.add("rolls");
+  const from = (numberIn(text) ?? 0) < (numberIn(was.text) ?? 0) ? "-40%" : "40%";
+  node.animate({ translate: [`0 ${from}`, "0 0"], opacity: [0, 1] }, ROLL);
+
+  return node;
+}
+
 // ---- A reply that arrives -------------------------------------------------------------------
 
 // How long a piece of a reply takes to come up, as `.stream-piece` in runs.css has it.
@@ -371,4 +391,103 @@ export function flyTo(places, target) {
     target.classList.add("takes-hit");
     once(target, "takes-hit");
   });
+}
+
+// ---- A sheet that leaves --------------------------------------------------------------------
+
+// The sheets that leave as they came, and how long that takes (`sheet-leave` in cockpit.css).
+const SHEETS = ".sheet, .settings, .note-dialog, .wizard";
+const LEAVE_MS = 150;
+
+// A sheet of more parts than this, a long run's, closes with no picture: copying it would hold
+// the close back.
+const MOST_PARTS = 1500;
+
+// The sheets on their way out.
+const leaving = new WeakSet();
+
+// A closed dialog is gone from the screen at once, and WebKit cannot hold it there while it
+// fades (it has no `overlay` to transition). So a sheet that closes leaves a picture of itself
+// behind, which fades where it stood: a copy of what it showed, that nothing can reach, gone
+// after `LEAVE_MS`. `close()` stays what it was, done when it returns.
+export function sheetsLeave() {
+  // A page under automation asks the document for a sheet's parts the moment it has closed,
+  // and would find the picture's: there a sheet closes as it always did.
+  if (navigator.webdriver) return;
+
+  // A dialog is drawn over the whole page, a picture still fading too, whose shade would lie
+  // under the dialog's own: a sheet opened as another leaves takes the picture away.
+  const showModal = HTMLDialogElement.prototype.showModal;
+  HTMLDialogElement.prototype.showModal = function showOverNoPicture(...given) {
+    for (const ghost of document.querySelectorAll(".sheet-ghost")) ghost.remove();
+
+    return showModal.apply(this, given);
+  };
+
+  const close = HTMLDialogElement.prototype.close;
+  HTMLDialogElement.prototype.close = function closeAndLeave(...given) {
+    leave(this);
+
+    return close.apply(this, given);
+  };
+
+  // Escape closes with no call of `close()`. The dialog's own listeners may refuse it, so the
+  // answer is read after them.
+  document.addEventListener(
+    "cancel",
+    (event) => {
+      const dialog = event.target;
+      if (!(dialog instanceof HTMLDialogElement)) return;
+
+      const last = (end) => {
+        if (!end.defaultPrevented) leave(dialog);
+      };
+      dialog.addEventListener("cancel", last, { once: true });
+    },
+    true,
+  );
+}
+
+function leave(dialog) {
+  if (!dialog.open || !dialog.matches(SHEETS) || leaving.has(dialog) || isStill()) return;
+
+  // Under a dialog that stays open the picture would not show, and its shade would darken the
+  // page a second time; so would the shade of a second picture, when every sheet closes at once.
+  const others = [...document.querySelectorAll("dialog[open]")].some((open) => open !== dialog);
+  if (others || document.querySelector(".sheet-ghost")) return;
+
+  const box = dialog.getBoundingClientRect();
+  if (box.width === 0 || dialog.getElementsByTagName("*").length > MOST_PARTS) return;
+
+  const ghost = el("div", `${dialog.className} sheet-ghost`);
+  ghost.setAttribute("open", "");
+  ghost.setAttribute("aria-hidden", "true");
+  ghost.inert = true;
+  for (const child of dialog.childNodes) ghost.append(child.cloneNode(true));
+  // Before it is in the page: a copy with a name would take its radio group's choice, and one
+  // with an id would answer for the sheet's own part.
+  for (const part of ghost.querySelectorAll("[id], [name], [for]")) {
+    for (const name of ["id", "name", "for"]) part.removeAttribute(name);
+  }
+
+  Object.assign(ghost.style, {
+    left: `${box.left}px`,
+    top: `${box.top}px`,
+    width: `${box.width}px`,
+    height: `${box.height}px`,
+  });
+  document.body.append(ghost);
+
+  // What was scrolled stays where it was.
+  const parts = dialog.querySelectorAll("*");
+  const copies = ghost.querySelectorAll("*");
+  parts.forEach((part, at) => {
+    if (part.scrollTop > 0 && copies[at]) copies[at].scrollTop = part.scrollTop;
+  });
+
+  leaving.add(dialog);
+  setTimeout(() => {
+    ghost.remove();
+    leaving.delete(dialog);
+  }, LEAVE_MS);
 }

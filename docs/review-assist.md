@@ -722,7 +722,10 @@ server's own limits (`ui/memory.js`, `pollMemory`).
   are several: it lists them down the file, each with its line, and choosing one goes there
   (Cmd-[ goes back), or opens it when it is on no line. A tick on the code's right edge shows
   where each marked line is in the whole file, and goes to it; those on no line share one at the
-  top, which opens them.
+  top, which opens them. A note has a tick there too, in the note's gold, on the line it starts
+  on: with notes on the edge the memories' ticks keep to its right and the notes' to its left.
+  In the Memory tab, the card the pointer or the keyboard is on lights up together with the
+  line its memory is on, as a note's card does with its lines (`ui/card-light.js`).
   - A memory is tied to a file by hippius-mem's `path:<file>` tag, asked for with `recall`'s
     `tags` (`Memory::tied_to`, `GET /api/memory/marks`). The tab's recall by likeness is not used:
     a guess drawn on a line reads as a fact about it. A `path:` tag on a folder marks nothing.

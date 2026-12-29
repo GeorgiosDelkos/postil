@@ -172,6 +172,16 @@ const UI_ICON_PATHS = {
     '<path d="M5.75 7.25 3.75 7.75 2.75 9.75l2.5.5M8.75 10.25l-.5 2-2 1-.5-2.5"/>',
     '<circle cx="9.5" cy="6.5" r="0.9" fill="currentColor" stroke="none"/>',
   ],
+  flask: [
+    '<path d="M6 2.5h4M6.75 2.5v3.75L3.4 12a1 1 0 0 0 .87 1.5h7.46a1 1 0 0 0 .87-1.5L9.25 6.25V2.5"/>',
+    '<path d="M5 9.75h6"/>',
+  ],
+  // The Map's, as its button in the top bar draws it (index.html).
+  map: [
+    '<rect x="5.75" y="2" width="4.5" height="3.5" rx="1"/>',
+    '<rect x="1.75" y="10.5" width="4.5" height="3.5" rx="1"/>',
+    '<rect x="9.75" y="10.5" width="4.5" height="3.5" rx="1"/><path d="M8 5.5V8M4 10.5V8h8v2.5"/>',
+  ],
   layers: [
     '<path d="M8 2.75 13.25 5.5 8 8.25 2.75 5.5 8 2.75Z"/>',
     '<path d="M2.75 8.25 8 11l5.25-2.75M2.75 10.75 8 13.5l5.25-2.75"/>',

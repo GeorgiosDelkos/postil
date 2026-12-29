@@ -190,7 +190,7 @@ pub(super) const PAGE: &[(&str, &str, &[u8])] = &[
     page_file!("/code-dock.js", "text/javascript"),
     page_file!("/file-history.js", "text/javascript"),
     page_file!("/notes-margin.js", "text/javascript"),
-    page_file!("/note-thread.js", "text/javascript"),
+    page_file!("/card-light.js", "text/javascript"),
     page_file!("/motion.js", "text/javascript"),
     page_file!("/inbox.js", "text/javascript"),
     page_file!("/work-tree.js", "text/javascript"),

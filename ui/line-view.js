@@ -6,7 +6,7 @@
 // a running clock alone is written in place.
 
 import { el, keepFocus, plainButton } from "./dom.js";
-import { once } from "./motion.js";
+import { once, rolled } from "./motion.js";
 import { uiIcon } from "./ui-icons.js";
 import { byRepository, repoHues, repoOf, repoSections } from "./line-groups.js";
 import {
@@ -369,7 +369,10 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
 
       // Those that stand here for another's sake are not counted as the group's own.
       const own = mine.filter((lane) => lane.group === group.id).length;
-      const count = el("span", "num", more ? `${own} of ${doneCount}` : `${own}`);
+      const count = rolled(
+        el("span", "num", more ? `${own} of ${doneCount}` : `${own}`),
+        `group:${group.id}`,
+      );
       if (more) count.title = `The latest ${own}`;
       head.append(count);
       parts.push(head);

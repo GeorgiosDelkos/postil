@@ -13,19 +13,6 @@
 export const ZOOM_MIN = 0.25;
 export const ZOOM_MAX = 2;
 
-/**
- * The first `n` UTF-16 units of `text`, one fewer when the cut would split a surrogate pair
- * (an emoji, say), which would draw as U+FFFD.
- * @param {string} text
- * @param {number} n
- * @returns {string}
- */
-export function cutAt(text, n) {
-  const end = Math.max(0, n);
-  const last = text.charCodeAt(end - 1);
-  return text.slice(0, last >= 0xd800 && last <= 0xdbff && end < text.length ? end - 1 : end);
-}
-
 // Characters about as wide as they are tall: CJK, Hangul, full-width forms, emoji and flags.
 const WIDE =
   /[MW@\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\uff00-\uff60\u{20000}-\u{3ffff}\p{Extended_Pictographic}\p{Regional_Indicator}]/u;
@@ -91,10 +78,10 @@ export function curveAt([a, c, d, b], t) {
   return { x: at("x"), y: at("y") };
 }
 
-// Wraps `text` onto at most `maxLines` lines of at most `maxChars` characters, breaking on
-// spaces when possible and ellipsising the final line when text overflows, and a word cut to
-// fit a line.
-export function wrapLines(text, maxChars, maxLines = 2) {
+// Wraps `text` onto at most `maxLines` lines, each with room for `room` lowercase letters
+// (`roomOf`: wide ones take more), breaking on spaces when possible. A word too long for a line is
+// cut, and the last line ends in an ellipsis when text is left over.
+export function wrapLines(text, room, maxLines = 2) {
   const clean = String(text ?? "")
     .trim()
     .replace(/\s+/g, " ");
@@ -106,14 +93,14 @@ export function wrapLines(text, maxChars, maxLines = 2) {
   for (let i = 0; i < words.length; i += 1) {
     const word = words[i];
     const next = line ? `${line} ${word}` : word;
-    if (next.length <= maxChars) {
+    if (roomOf(next) <= room) {
       line = next;
       continue;
     }
 
     if (lines.length === maxLines - 1) {
       const rest = line ? `${line} ${words.slice(i).join(" ")}` : words.slice(i).join(" ");
-      lines.push(rest.length > maxChars ? `${cutAt(rest, maxChars - 1).trimEnd()}…` : rest);
+      lines.push(fitLabel(rest, room).replace(/ …$/, "…"));
 
       return lines;
     }
@@ -121,9 +108,9 @@ export function wrapLines(text, maxChars, maxLines = 2) {
     if (line) {
       lines.push(line);
       // A word longer than a line is cut, and says so, wherever it falls.
-      line = word.length > maxChars ? `${cutAt(word, maxChars - 1)}…` : word;
+      line = fitLabel(word, room);
     } else {
-      lines.push(`${cutAt(word, maxChars - 1)}…`);
+      lines.push(fitLabel(word, room));
       line = "";
     }
   }

@@ -58,7 +58,7 @@ import { isConfigured, memoryBar, showsLoading } from "./memory-bar.js";
 import { memoryDialog } from "./memory-dialog.js";
 import { fileMemories, memoryMarks } from "./memory-marks.js";
 import { memoryTab } from "./memory-tab.js";
-import { pointerLight, slideThumbs } from "./motion.js";
+import { pointerLight, rolled, sheetsLeave, slideThumbs } from "./motion.js";
 import { pollMemory, replyProblem, tiedPath } from "./memory.js";
 import { noteDialog } from "./note-dialog.js";
 import { fullPlace, onRepo } from "./note-place.js";
@@ -456,6 +456,12 @@ const memoryDetail = memoryDialog($("memory-dialog"));
 const memory = memoryTab({
   panelEl: $("memory"),
   headerEl: $("memory-header"),
+  codeEl,
+  lineOf: (id) => {
+    const line = state.memories.find((memory) => memory.id === id)?.line;
+
+    return line ? line - 1 : null;
+  },
   currentFile: () => (state.file ? { path: state.file.path, node: map.selectedNodeLabel() } : null),
   openMemory: (id) => memoryDetail.open(id),
   openSettings: () => settings.open("memory"),
@@ -511,7 +517,8 @@ const changes = changesView({
       backButton(() => changes.close(), "Back to the file", "changes-close"),
     );
     tray.render();
-    $("file-meta").replaceChildren(...controls, el("span", "meta-counts", meta));
+    const counts = rolled(el("span", "meta-counts", meta), "changes", title);
+    $("file-meta").replaceChildren(...controls, counts);
   },
   notes: () => state.notes,
   noteCard: (note) => tray.noteCard(tray.cardOf(note), () => noteDetail.open(note.id)),
@@ -796,6 +803,9 @@ const welcome = welcomeScreen({
     if (!welcome.isShown()) isFromHub = false;
     pressViews();
   },
+  // A project chosen on the projects is asked for itself: it opens on its code, whatever view
+  // the page was left in. What the Hub asked to go on with there is kept apart (pending-open.js).
+  onPicked: () => saveMode("reader"),
   loadQuote: async ({ fresh = false } = {}) => {
     const res = await fetch(fresh ? "api/welcome/quote?fresh=1" : "api/welcome/quote");
     return res.ok ? res.json() : null;
@@ -1160,7 +1170,7 @@ const finder = palette({
         run: goToTimeline,
       },
       { id: "code", icon: "code", label: "Code", key: "⌘2", run: () => goToCode() },
-      { id: "map", icon: "layers", kind: "map", label: "Map", key: "⌘3", run: () => goToMap() },
+      { id: "map", icon: "map", kind: "map", label: "Map", key: "⌘3", run: () => goToMap() },
       { id: "settings", icon: "sliders", label: "Settings", key: "⌘,", run: () => settings.open() },
       { id: "usage", icon: "activity", label: "Usage", key: "⇧⌘U", run: () => usage.open() },
       { id: "setup", icon: "rocket", label: "Set up agents", run: () => wizard.open() },
@@ -1643,6 +1653,7 @@ toastOverDialogs();
 hints({ root: document.body, hintEl: $("hover-hint") });
 slideThumbs();
 pointerLight();
+sheetsLeave();
 
 // ---- Input --------------------------------------------------------------------------------
 

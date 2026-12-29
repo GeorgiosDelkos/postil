@@ -22,6 +22,11 @@ body.keyboard-input .changes-view:focus-visible {
   border-radius: 0 0 calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px);
 }
 
+/* The rail of ticks lies over the code's right edge: it leaves the ring its place. */
+body.keyboard-input .code:focus-visible:not(:has(> .code-markdown:not([hidden]))) ~ .memory-rail {
+  clip-path: inset(2px 2px 2px 0 round 0 0 calc(var(--radius-lg) - 3px) 0);
+}
+
 /* A Markdown file shown rendered is a page of prose at the pane's middle, and the ring
    would frame the whole document: its focus is a line down the pane's edge instead. */
 body.keyboard-input .code:focus-visible:has(> .code-markdown:not([hidden])) {

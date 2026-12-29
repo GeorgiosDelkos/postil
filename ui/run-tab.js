@@ -5,6 +5,7 @@
 import { permissionCard } from "./dialog-parts.js";
 import { confirmOf } from "./confirm-keys.js";
 import { el, plainButton, statusIcon } from "./dom.js";
+import { rolled } from "./motion.js";
 import { openingCard } from "./run-dialog-parts.js";
 import { actOnSecondClick } from "./second-click.js";
 import { agentLogoIcon } from "./ui-icons.js";
@@ -130,7 +131,7 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
     // A question alone, of an analysis run, has no runs to name.
     if (shown.length > 0) {
       const label = shown.length === 1 ? "Run" : `Runs · ${shown.length}`;
-      wanted.push(["label", label, () => el("div", "run-label", label)]);
+      wanted.push(["label", label, () => rolled(el("div", "run-label", label), "runs")]);
     }
 
     for (const { id, root: view, latest } of shown) {

@@ -2,7 +2,7 @@
 // with the code as it scrolls. Where two would meet, the later one moves down.
 
 import { el, keepFocus } from "./dom.js";
-import { noteThread } from "./note-thread.js";
+import { cardLight } from "./card-light.js";
 
 const GAP = 8;
 
@@ -22,7 +22,7 @@ export function stackCards(wanted, heights, gap = GAP) {
 // scrolled to.
 export function notesMargin({ notesEl, codeEl, code }) {
   const track = el("div", "margin-track");
-  const thread = noteThread({ codeEl });
+  const light = cardLight({ codeEl, name: "note-lit" });
 
   // The notes drawn: `{ line, last, node }`, the note's first and last line, 0-based.
   let cards = [];
@@ -35,23 +35,22 @@ export function notesMargin({ notesEl, codeEl, code }) {
     if (!on) return;
     const shift = codeEl.getBoundingClientRect().top - notesEl.getBoundingClientRect().top;
     track.style.transform = `translateY(${shift - codeEl.scrollTop}px)`;
-    thread.follow();
   }
 
-  // The card the pointer or the keyboard is on is joined to its lines by the thread.
+  // The card the pointer or the keyboard is on lights up together with its lines.
   function join(event) {
     const card = cards.find(({ node }) => node.contains(event.target));
-    if (card) thread.show(card.node, card.line, card.last ?? card.line);
-    else thread.hide();
+    if (card) light.show(card.node, card.line, card.last ?? card.line);
+    else light.hide();
   }
 
   track.addEventListener("pointerover", join);
-  track.addEventListener("pointerleave", () => thread.hide());
+  track.addEventListener("pointerleave", () => light.hide());
   track.addEventListener("focusin", join);
-  // The focus that moves within a card, to its own buttons, keeps its thread.
+  // The focus that moves within a card, to its own buttons, keeps its light.
   track.addEventListener("focusout", (event) => {
     const card = cards.find(({ node }) => node.contains(event.target));
-    if (!card?.node.contains(event.relatedTarget)) thread.hide();
+    if (!card?.node.contains(event.relatedTarget)) light.hide();
   });
 
   function place() {
@@ -99,7 +98,7 @@ export function notesMargin({ notesEl, codeEl, code }) {
     // Draws `next` beside the code, in the order of their lines, with `foot` under them all.
     show(next, foot = null) {
       on = true;
-      thread.hide();
+      light.hide();
       cards = next.toSorted((a, b) => a.line - b.line);
       drawing = true;
       try {
@@ -118,7 +117,7 @@ export function notesMargin({ notesEl, codeEl, code }) {
 
       on = false;
       cards = [];
-      thread.hide();
+      light.hide();
       code.setOverhang(0);
     },
     place,

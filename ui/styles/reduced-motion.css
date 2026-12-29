@@ -60,13 +60,12 @@
     transition: none;
   }
 
-  .note-thread path,
-  .thread-halo,
-  .thread-knot,
-  .note-thread.is-on path:not(.thread-spark),
-  .note-thread.is-on .thread-halo,
-  .note-thread.is-on .thread-knot,
-  .note-item.threaded > .note {
+  .top-views #toggle-map,
+  body.hub-mode .top-views #toggle-map,
+  .top-bar .repo-pill,
+  body.hub-mode:not(.no-project) .top-bar .repo-pill,
+  .note-item.note-lit > .note,
+  .note.memory-card.memory-lit {
     transition: none;
   }
 
@@ -109,6 +108,8 @@
     animation: none;
   }
 
+  body > .left-rail,
+  body > .pane,
   :is(.sheet, .note-dialog)[open] {
     transition: none;
   }

@@ -85,6 +85,10 @@ export function drawNoteMark(row, mark) {
   const { label, others, resolved } = mark.chip;
   const chip = markButton("note-chip", label, label);
   chip.classList.toggle("resolved", resolved);
+  // A question, which changes nothing, is the outline alone (`.is-ask` in app.css).
+  const isAsk = mark.note?.intent === "ask";
+  chip.classList.toggle("is-ask", isAsk);
+  if (isAsk) chip.setAttribute("aria-label", `Question. ${label}`);
   row.append(chip);
   if (others.length > 0) row.append(moreNode("note-chip-more", others.length, "note"));
 }
@@ -111,6 +115,23 @@ export function memoryTick({ lines, top, mark }) {
   const tick = markButton(`memory-tick ${mark.look.tone}`, "", `${where}\n${mark.label}`);
   tick.setAttribute("aria-label", `Team memory. ${where}. ${mark.label}`);
   if (lines.length > 0) tick.dataset.line = String(lines[0]);
+  tick.style.top = `${top}px`;
+
+  return tick;
+}
+
+// The tick `{ lines, top, notes }` on the code's right edge for the notes that start on `lines`,
+// `notes` the mark of each (note-place.js, `noteMarks`). Out of the Tab order, as a memory's is:
+// the keyboard has the cards.
+export function noteTick({ lines, top, notes }) {
+  const label = notes.map((mark) => mark.label).join("\n\n");
+  const tick = markButton("note-rail-tick", "", label);
+  tick.setAttribute("aria-label", `Note. ${label}`);
+  tick.classList.toggle(
+    "resolved",
+    notes.every((mark) => mark.resolved),
+  );
+  tick.dataset.line = String(lines[0]);
   tick.style.top = `${top}px`;
 
   return tick;

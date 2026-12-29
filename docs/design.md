@@ -132,7 +132,13 @@ Rules for this app:
   logo on a lane), and the map's nodes (a component orchid, a store teal, an external service
   steel and dashed). A node's orb glows in that ink, the one light that says what a thing is: on
   the map nothing waits or runs but a node an agent is changing, which is ringed in sage. A quantity is never a new hue but more or less of one: of the priorities,
-  P0 is filled red, P1 outlined orange, P3 dim.
+  P0 is filled red, P1 outlined orange, P3 dim, and a lane's size is one, two or three dots lit.
+  One ink can take two shapes: a note's chip is filled for a change and the outline alone
+  for a question. A team memory is in memory's blue, and its icon tells a decision from the
+  rest; a gotcha alone is orange, the colour of what needs the engineer, since its tick on the
+  code's edge and its line's tint have no icon to say so (decided with the owner on 2026-12-28). Code has twelve colours: beside keyword, function, string, type,
+  comment, constant and punctuation, a number, a macro, an attribute, a parameter (which
+  leans) and a label or lifetime (`STYLES` in `src/highlight.rs`).
 - **Lit from above, on paper.** A pane, the dock, a sheet and a menu have a one-pixel
   highlight on their top edge (`--edge-light`, in every shadow token), and the canvas has a
   faint grain (`--grain`), which also takes the banding out of the glows. The dock is glass:
@@ -170,10 +176,14 @@ Rules for this app:
   succeeds. A dialog opened after a signal lies over it, and takes the presses there.
 - **A cockpit around one timeline** (asked for by the owner on 2026-12-17). One top bar, 56 px
   tall in every view, so switching views moves no edge: the project and branch (a click
-  switches project), the three views in the middle (Timeline, Code, Map), and at the right a
+  switches project), the views in the middle (Timeline, Code, Map), and at the right a
   ring for the team's memory, a ring per agent with what is left of its quota, which opens
   Usage, the activity bell and Settings. In a narrow window the views move left to leave the
-  rings their room; the window is never under 720 x 480. The
+  rings their room; the window is never under 720 x 480. In the Hub the bar has the Timeline
+  and Code alone and names no project (asked for by the owner on 2026-12-28): the Hub shows every
+  project followed, and the Map is a view of the code, whose button unfolds from Code's side with
+  the workspace and folds back in the Hub. With no project open the pill stays, as the way to
+  open one. A project chosen on the projects opens on its code, whatever view was left. The
   timeline (`ui/line-view.js`) has one lane per issue, pull request and local pipeline, in
   four groups: You, Agents, Up next and Done. For a screen reader each group is a list named by
   its head, and by the repository when there are more; Up, Down, Home and End move the focus
@@ -548,12 +558,18 @@ Motion: every animation is short and ends still.
 | The lit wash sliding to the view, tab or segment chosen | 280 ms | spring |
 | A folder's rows arriving, one after another | 200 ms, 16 ms apart | ease-out |
 | A count rolling to its new value | 320 ms | ease-out |
-| A note's thread to its lines, while the pointer is on its card | 420 ms, then one spark | ease-out |
+| A sheet leaving, and the panes stepping back behind one | 150 ms, 220 ms | ease-in, ease-out |
 | Sent notes flying to the Run tab, which takes the hit | 420 ms | ease-in-out |
 | Work that ended: a light down its lane, a bloom on its stage, a shake if it broke | 900 ms at most | ease-out |
 | A piece of a reply under way coming up | 260 ms | ease-out |
 
-The one-shot motions are in `ui/motion.js` and `ui/note-thread.js`. Two things move for as long
+The one-shot motions are in `ui/motion.js`. A card of the tray and its lines of the code are
+tied by light alone, with nothing drawn between them: the note's or memory's card the pointer
+is on lights up together with its lines (`ui/card-light.js`). WebKit cannot hold a
+closed dialog on screen while it fades, so a sheet that closes leaves a picture of itself, a
+copy nothing can reach, which fades where the sheet stood (`sheetsLeave`), unless another
+sheet is open or opens meanwhile, which would cover it; a page under
+automation gets none, as the app's other first-run parts do not show there. Two things move for as long
 as work is under way and stop with it: the lights of a live lane, and the caret at the end of a
 reply being written. The pointer lights what is under it, a card's ground and the welcome
 screen's dots, in a white that is no state's colour; that draws only while the pointer moves.
