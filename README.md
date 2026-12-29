@@ -179,13 +179,17 @@ Without `POSTIL_NOTARY_PROFILE` it signs only.
 Postil talks to any agent that speaks ACP over stdio. It detects these on the `PATH` and lists
 them in Settings (`Cmd-,`):
 
-| Agent       | Command it runs                                |
-| ----------- | ---------------------------------------------- |
-| Claude      | `npx -y @agentclientprotocol/claude-agent-acp` |
-| Codex       | `npx -y @zed-industries/codex-acp`             |
-| Antigravity | `agy acp`                                      |
-| Grok        | `grok agent stdio`                             |
-| OpenCode    | `opencode acp`                                 |
+| Agent       | Command it runs                                       |
+| ----------- | ----------------------------------------------------- |
+| Claude      | `npx -y @agentclientprotocol/claude-agent-acp@latest` |
+| Codex       | `npx -y @zed-industries/codex-acp@latest`             |
+| Antigravity | `agy acp`                                             |
+| Grok        | `grok agent stdio`                                    |
+| OpenCode    | `opencode acp`                                        |
+
+Claude and Codex speak ACP through an adapter from npm. Postil starts each at its latest release
+(`@latest`, with `--fetch-retries=1 --fetch-retry-mintimeout=1000` so that a registry that does
+not answer costs a second), so you update only the agent's own program.
 
 You can add any other agent by name and command in Settings. Settings also choose the agent
 notes go to by default and the reviewers, in order, for a review, each with a model picked from

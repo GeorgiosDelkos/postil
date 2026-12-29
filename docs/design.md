@@ -2644,13 +2644,31 @@ Mac. Antigravity runs through its CLI, `agy`, which replaced the older `gemini` 
 
 | Name | Found by | Command | ACP support |
 |---|---|---|---|
-| Claude | `claude` | `npx -y @agentclientprotocol/claude-agent-acp` | Adapter around Claude Code. Each session is set to the `default` mode, so it asks ("Agents that ask"). |
-| Codex | `codex` | `npx -y @zed-industries/codex-acp` | Adapter. A session on `full-access` is set to `auto`, one that only reads to `read-only`. |
+| Claude | `claude` | `npx -y … @agentclientprotocol/claude-agent-acp@latest` | Adapter around Claude Code. Each session is set to the `default` mode, so it asks ("Agents that ask"). |
+| Codex | `codex` | `npx -y … @zed-industries/codex-acp@latest` | Adapter. A session on `full-access` is set to `auto`, one that only reads to `read-only`. |
 | Antigravity | `agy` | `agy acp` | Native (`initialize` and `session/new` checked 2026-11-26, agy 1.5.18). Each session is set to the `default` mode. |
 | Grok | `grok` | `grok agent stdio` | Native (checked 2026-11-22). Started with `GROK_AUTO_PERMISSION_MODE=false`, and a reopened session gets a second session beside it, so it asks for its tool calls, and, in a run that only reads, with `--disable-web-search` and `--no-leader` ("ACP integration", "Agents that ask"). |
 | OpenCode | `opencode` | `opencode acp` | Native. Started with `OPENCODE_CONFIG_CONTENT` rules that make it ask for edits, commands and fetches, and with `OPENCODE_DISABLE_PROJECT_CONFIG`, so no plugin, tool or MCP server of the repository's runs in it ("Repository code in OpenCode"). |
 
 Cursor's CLI (`cursor-agent`) had no ACP mode on 2026-11-22, so it is not in the catalog.
+
+Postil keeps the two adapters current, so the engineer updates only the agent's own program
+(asked for by the owner on 2026-12-29). The `…` in their commands stands for
+`--fetch-retries=1 --fetch-retry-mintimeout=1000` (`agents.rs`, `adapter!`). Given a bare package
+name, `npx` runs a copy installed globally for the `npm` it belongs to, however old, and
+otherwise the copy it first downloaded, for good: a Mac with claude-agent-acp 0.94.0 installed
+under nvm, the first `npx` on the login shell's `PATH`, offered Opus 5.5 while 0.120.1 offered
+Opus 5.6, and emptying npm's cache changed nothing. Given `@latest`, `npx` asks the registry at
+every start which release that is, and replaces the copy in its cache when it is another; an
+older global copy is passed over (npm 11.20.0, 2026-12-29). The two options
+bound the wait for a registry that does not answer: npm asks three times over 70 s, more than a
+model probe's 30 s, and with them twice, a second apart, then starts the copy it has. With no
+copy and no registry the agent does not start, as before. npm hands options given on the command
+line on to what it starts, so an `npm` the agent runs asks twice too. A new release is downloaded
+by the start that finds it, most often the model probe as the app loads or an hour after
+(`models.rs`, `LIST_TTL`). A session kept from before the commands changed is not reopened once
+(`run/resume.rs`, `mismatch`: the command is part of what it was opened under). A custom agent's
+command runs as it is written.
 
 An agent is installed when its program is on the search path: the login shell's `PATH`, then
 the app's own. An app opened from the Dock gets launchd's short `PATH`, which misses
