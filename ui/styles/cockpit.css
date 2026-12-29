@@ -1634,6 +1634,11 @@ a.line-blocked:hover {
   border-bottom: 1px solid var(--border);
 }
 
+/* With nothing to choose in the middle, a long title has the whole line. */
+.sheet-head:has(> .sheet-middle:empty) {
+  grid-template-columns: 1fr auto auto;
+}
+
 .sheet-head > :last-child {
   justify-self: end;
 }

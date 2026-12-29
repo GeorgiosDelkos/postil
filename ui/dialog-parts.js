@@ -51,7 +51,7 @@ export function permissionCard(run, request, answer, label, focusPrefix = null) 
   const buttons = el("div", "permission-actions");
   for (const option of request.options) {
     const primary = option.kind === "allow_once";
-    const button = plainButton(primary ? "button primary" : "button");
+    const button = plainButton(primary ? "button primary tone-you" : "button");
     if (focusPrefix) button.dataset.focusKey = `${focusPrefix}:${option.id}`;
     button.append(option.name);
     const key = keyFor(keys, option.id);

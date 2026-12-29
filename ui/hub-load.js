@@ -98,7 +98,7 @@ export function hubLoading({
         const drawn = failuresText();
         setFailedReads(failed, autopilotSeq);
         ui.recent = recent ?? ui.recent;
-        onBadgeChange?.(ui.data?.items?.length ?? 0);
+        onBadgeChange?.(ui.data?.items ?? []);
         syncPoll();
         if (failuresText() !== drawn) render();
 
@@ -231,7 +231,7 @@ export function hubLoading({
 
     ui.data = keepMarkedReady(hub, ui.markedReady);
     onItems?.(ui.data);
-    onBadgeChange?.(ui.data?.items?.length ?? 0);
+    onBadgeChange?.(ui.data?.items ?? []);
     drawBell((ui.data?.events ?? []).filter((event) => !event.read).length);
 
     // What waits under an open answer sheet may have been answered elsewhere meanwhile.

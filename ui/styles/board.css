@@ -274,14 +274,21 @@
   height: 14px;
 }
 
+/* The repository's name takes the room its card has, and gives way before the numbers do. */
+.board .line-tag.is-repo {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+}
+
 .board .line-repo {
-  display: inline-block;
+  display: block;
+  min-width: 0;
+  max-width: none;
 }
 
 .board-from {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  flex: none;
 }
 
 .board-head .line-asked {

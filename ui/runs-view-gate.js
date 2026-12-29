@@ -1,6 +1,6 @@
 // The Plan Gate of the Work view (runs-view.js): the plan to approve, to send back or to discard.
 
-import { ACT_THERE, buildArchitectPlanCard, firstLine, leads } from "./runs-view-parts.js";
+import { ACT_THERE, buildArchitectPlanCard, leads, titleLine } from "./runs-view-parts.js";
 import { hero, holdButton, peekRow, pill } from "./cockpit-parts.js";
 import { el, errorText } from "./dom.js";
 import { showToast } from "./toast.js";
@@ -125,7 +125,7 @@ export function planGate({
         tone: "you",
         icon: "plan",
         agent: planner?.agent,
-        title: firstLine(plan?.summary) || "The plan is ready",
+        title: titleLine(plan?.summary) || "The plan is ready",
         sub: [
           steps.length ? count(steps.length, "step") : null,
           proposals.length ? count(proposals.length, "proposal") : null,

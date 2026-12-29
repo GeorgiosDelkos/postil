@@ -24,8 +24,12 @@ export function notesMargin({ notesEl, codeEl, code }) {
   const track = el("div", "margin-track");
   const light = cardLight({ codeEl, name: "note-lit" });
 
-  // The notes drawn: `{ line, last, node }`, the note's first and last line, 0-based.
+  // The notes drawn: `{ id, line, last, node }`, the note's first and last line, 0-based.
   let cards = [];
+
+  // The id of the note whose card the pointer lit last, until the pointer leaves the cards or the
+  // keyboard goes to another one; null when there is none.
+  let pointed = null;
   let on = false;
 
   // While the cards are drawn anew, the focus put back on one is no move of the keyboard's.
@@ -40,17 +44,28 @@ export function notesMargin({ notesEl, codeEl, code }) {
   // The card the pointer or the keyboard is on lights up together with its lines.
   function join(event) {
     const card = cards.find(({ node }) => node.contains(event.target));
+    if (event.type === "pointerover") pointed = card?.id ?? null;
+    else if (!drawing && card?.id !== pointed) pointed = null;
+
+    lightCard(card);
+  }
+
+  // Lights `card` and its lines, or nothing when there is none.
+  function lightCard(card) {
     if (card) light.show(card.node, card.line, card.last ?? card.line);
     else light.hide();
   }
 
   track.addEventListener("pointerover", join);
-  track.addEventListener("pointerleave", () => light.hide());
+  track.addEventListener("pointerleave", () => {
+    pointed = null;
+    lightCard(null);
+  });
   track.addEventListener("focusin", join);
   // The focus that moves within a card, to its own buttons, keeps its light.
   track.addEventListener("focusout", (event) => {
     const card = cards.find(({ node }) => node.contains(event.target));
-    if (!card?.node.contains(event.relatedTarget)) light.hide();
+    if (!card?.node.contains(event.relatedTarget)) lightCard(null);
   });
 
   function place() {
@@ -111,13 +126,19 @@ export function notesMargin({ notesEl, codeEl, code }) {
       }
 
       place();
+
+      // The pointer has not left the card it was on, and tells nothing of the one in its place.
+      // A card the keyboard was on is lit by the focus put back on it, if it still takes it.
+      const under = cards.find(({ id }) => id === pointed);
+      if (under) lightCard(under);
     },
     hide() {
       if (!on) return;
 
       on = false;
       cards = [];
-      light.hide();
+      pointed = null;
+      lightCard(null);
       code.setOverhang(0);
     },
     place,
