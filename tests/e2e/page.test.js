@@ -8470,7 +8470,14 @@ test("a line asked for in the finder or the palette is scrolled to", async (t) =
   // A hit clicked twice is one jump, though the second click comes while the code still glides.
   await page.keyboard.press("Meta+Shift+f");
   await page.keyboard.type("line 950");
-  await page.locator("#files .search-hit").first().dblclick();
+  const hit = page.locator("#files .search-hit").first();
+  await hit.waitFor();
+  await hit.evaluate(async (button, top) => {
+    const code = document.querySelector("#code");
+    button.click();
+    while (Math.abs(code.scrollTop - top) < 50) await new Promise(requestAnimationFrame);
+    button.click();
+  }, at300);
   await shows(950);
   await page.locator("#code").focus();
   await page.keyboard.press("Meta+BracketLeft");
