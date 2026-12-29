@@ -1461,8 +1461,6 @@ mod tests {
 
     #[test]
     fn a_command_is_told_by_the_agent_it_names() {
-        let catalog = |name: &str| crate::agents::built_in(name).unwrap().command;
-
         for (command, agent) in [
             (
                 "npx -y @agentclientprotocol/claude-agent-acp",
@@ -1470,9 +1468,6 @@ mod tests {
             ),
             ("/opt/homebrew/bin/claude", AgentKind::Claude),
             ("npx -y @zed-industries/codex-acp", AgentKind::Codex),
-            // The catalog's commands, with npm's options before the package.
-            (catalog("Claude"), AgentKind::Claude),
-            (catalog("Codex"), AgentKind::Codex),
             ("/Users/claude/.grok/bin/grok agent stdio", AgentKind::Grok),
             ("/Users/dev/.local/bin/agy acp", AgentKind::Antigravity),
             ("opencode acp", AgentKind::OpenCode),

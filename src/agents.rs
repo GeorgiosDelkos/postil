@@ -37,29 +37,6 @@ pub(crate) struct BuiltIn {
     pub(crate) command: &'static str,
 }
 
-/// The command that starts the ACP adapter `$package` of npm, at its latest release.
-///
-/// Postil keeps the adapters current, so the engineer updates only the agent's own program
-/// (asked for by the owner on 2026-12-29). `npx` given a bare package name runs a copy
-/// installed globally for the `npm` it belongs to, however old, and otherwise the copy it
-/// first downloaded, for good: a Mac with claude-agent-acp 0.94.0 installed under nvm offered
-/// Opus 5.5 while 0.120.1 offered Opus 5.6. Given `@latest`, it asks the registry at every
-/// start which release that is, and replaces its copy when it is another (npm 11.20.0,
-/// 2026-12-29).
-///
-/// The registry is asked twice at most, a second apart, in place of npm's three times over
-/// 70 s: when it does not answer, `npx` starts the copy it has. npm hands the two options on
-/// to the `npm` an agent starts.
-macro_rules! adapter {
-    ($package:literal) => {
-        concat!(
-            "npx -y --fetch-retries=1 --fetch-retry-mintimeout=1000 ",
-            $package,
-            "@latest",
-        )
-    };
-}
-
 /// The catalog. Each command was checked against the tool's own `--help` on 2026-11-22 where
 /// the tool was at hand (Grok `agent stdio`); Claude and Codex speak ACP through the adapters
 /// docs/design.md names, and OpenCode through its `acp` command. Antigravity runs through its
@@ -71,12 +48,12 @@ pub(crate) const BUILT_IN: [BuiltIn; 5] = [
     BuiltIn {
         name: "Claude",
         program: "claude",
-        command: adapter!("@agentclientprotocol/claude-agent-acp"),
+        command: "npx -y @agentclientprotocol/claude-agent-acp",
     },
     BuiltIn {
         name: "Codex",
         program: "codex",
-        command: adapter!("@zed-industries/codex-acp"),
+        command: "npx -y @zed-industries/codex-acp",
     },
     BuiltIn {
         name: "Antigravity",
@@ -519,7 +496,7 @@ mod tests {
             "/Users/me/grok/node agent stdio",
             "env grok agent stdio",
             "agy acp",
-            "npx -y @agentclientprotocol/claude-agent-acp@latest",
+            "npx -y @agentclientprotocol/claude-agent-acp",
             "node tests/fake-agent.mjs agent stdio",
         ] {
             assert_eq!(read_only(command), command);
@@ -592,14 +569,6 @@ mod tests {
         // Both start through npx: Claude's own program is missing, Codex's is there.
         assert!(!is_installed(&choice("Claude", command("Claude")), &path));
         assert!(is_installed(&choice("Codex", command("Codex")), &path));
-
-        // Each adapter is asked for at its latest release (`adapter!`).
-        for agent in BUILT_IN
-            .iter()
-            .filter(|agent| agent.command.starts_with("npx "))
-        {
-            assert!(agent.command.ends_with("-acp@latest"), "{}", agent.command);
-        }
 
         // A custom agent needs only the program its command starts.
         assert!(is_installed(&choice("Mine", "npx mine"), &path));
