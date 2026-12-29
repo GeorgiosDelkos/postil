@@ -5,8 +5,12 @@
 import { NODE_HEIGHT, NODE_WIDTH, placeDiagram } from "./diagram-layout.js";
 import { boundaries } from "./diagram.js";
 
-// The smallest zoom the cards are read at without effort, found by eye.
+// The smallest zoom the cards are read at without effort, found by eye: a part is opened at no
+// less.
 export const READABLE = 0.7;
+// The zoom from which the whole of a diagram is shown instead: a part of one only a little smaller
+// than `READABLE` would hide cards and gain nothing.
+export const WHOLE_FROM = 0.6;
 
 // Between two cards side by side, room for the edges that pass from a row further away, and
 // between two rows, room for an edge's label.

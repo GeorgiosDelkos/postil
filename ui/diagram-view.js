@@ -15,7 +15,7 @@ import { diagramFlows } from "./diagram-flows.js";
 import { diagramHighlight } from "./diagram-highlight.js";
 import { nodeDialog } from "./diagram-node-dialog.js";
 import { edgeLine, groupBox, mapLegend, nodeCard } from "./diagram-nodes.js";
-import { layoutPart, nearPart, READABLE } from "./diagram-near.js";
+import { layoutPart, nearPart, WHOLE_FROM } from "./diagram-near.js";
 import { diagramPan } from "./diagram-pan.js";
 import { diagramPeek } from "./diagram-peek.js";
 import { diagramRun } from "./diagram-run.js";
@@ -765,7 +765,7 @@ export function diagramView({
       const isWide = isWidePane(diagram);
       const whole = layoutDiagram(diagram, window.dagre, layouts, isWide);
 
-      return shownBeside(whole, isWide) < READABLE ? part : null;
+      return shownBeside(whole, isWide) < WHOLE_FROM ? part : null;
     } catch {
       // The whole could not be led to: `drawDiagram` says so.
       return null;

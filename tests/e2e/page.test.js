@@ -10479,7 +10479,6 @@ test("the menu item on a folder starts a run, and Data and a node's Analyze deep
 
   // A right-click on Store analyzes its inside, which opens under it.
   await page.locator(".map-crumb", { hasText: /^System$/ }).click();
-  await page.locator(".map-near").getByRole("button", { name: "Show the whole map" }).click();
   const store = await node(page, "Store").getAttribute("data-node-id");
   await node(page, "Store").click({ button: "right" });
   await menuItem(page, "Analyze Deeper").click();
