@@ -98,8 +98,12 @@ const KEEP_OLD: Duration = Duration::from_hours(3 * 24);
 /// [`INSTALL_TIMEOUT`], so none still written to is removed.
 const KEEP_UNFINISHED: Duration = Duration::from_hours(1);
 
-/// What is kept of what `npm` prints: a version, or the end of its errors.
+/// What is kept of what `npm` prints: a version, or the start of its errors.
 const MAX_OUTPUT: usize = 4096;
+
+/// What the settings show of why a check failed, in characters. Arbitrary: a line of a hover
+/// text.
+const MAX_REASON: usize = 200;
 
 /// The longest version taken. Arbitrary: npm's are some ten characters.
 const MAX_VERSION: usize = 64;
@@ -186,10 +190,22 @@ pub(crate) struct Status {
 pub(crate) fn status(agent: &str, root: &Path) -> Option<Status> {
     let adapter = ADAPTERS.iter().find(|adapter| adapter.agent == agent)?;
     let failed = fs::read_to_string(adapter.folder(root).join("failed")).ok();
+    // Its first line: npm goes on with a stack trace, which the file keeps.
+    let reason = |text: String| {
+        let line: String = text
+            .lines()
+            .next()?
+            .trim()
+            .chars()
+            .take(MAX_REASON)
+            .collect();
+
+        (!line.is_empty()).then_some(line)
+    };
 
     Some(Status {
         version: adapter.current(root),
-        failed: failed.filter(|reason| !reason.trim().is_empty()),
+        failed: failed.and_then(reason),
     })
 }
 
@@ -228,7 +244,11 @@ pub(crate) fn keep_current(
     let failed = folder.join("failed");
     match &kept {
         Ok(_) => drop(fs::remove_file(failed)),
-        Err(error) => drop(files::write_atomically(&failed, error.as_bytes())),
+        // npm masks a registry's password itself; a token something else printed is masked too.
+        Err(error) => drop(files::write_atomically(
+            &failed,
+            crate::redact::tokens(error).as_bytes(),
+        )),
     }
 
     kept
@@ -328,7 +348,8 @@ fn run_npm(
     let limits = Limits {
         timeout,
         stdout: Keep::Head(MAX_OUTPUT),
-        stderr: Some(Keep::Tail(MAX_OUTPUT)),
+        // Its start: npm names the error first, and goes on with a stack trace.
+        stderr: Some(Keep::Head(MAX_OUTPUT)),
         end_group: true,
     };
 
@@ -566,6 +587,19 @@ mod tests {
         };
         assert_eq!(status("Codex", &root), Some(nothing));
         assert_eq!(status("Grok", &root), None);
+        // As the page reads it (`ui/settings.js`, `adapterLines`).
+        assert_eq!(
+            serde_json::to_value(status("Claude", &root)).unwrap(),
+            serde_json::json!({ "version": "0.120.1", "failed": error })
+        );
+        // Of a long failure, the settings show the first line, cut; the file keeps it all.
+        let long = format!("npm failed: {}\n    at stack (node:1:1)\n", "x".repeat(500));
+        fs::write(folder.join("failed"), &long).unwrap();
+        let shown = status("Claude", &root).unwrap().failed.unwrap();
+        assert_eq!(shown, long[..MAX_REASON]);
+        fs::write(folder.join("failed"), " \n").unwrap();
+        assert_eq!(status("Claude", &root), said("0.120.1", None));
+        fs::write(folder.join("failed"), &error).unwrap();
 
         // What stands under a version's name without being the current one is replaced.
         let half = folder.join("0.121.0/node_modules/left");

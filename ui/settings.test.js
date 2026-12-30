@@ -139,6 +139,10 @@ test("a row says which adapter Postil keeps for its agent, and when an update fa
     "Adapter 0.120.1, kept up to date by Postil",
     "Its last update failed: npm failed: E404",
   ]);
+  assert.deepEqual(lines({ version: null, failed: "npm is not installed" }), [
+    "Adapter not installed by Postil yet: starts through npx",
+    "Its last update failed: npm is not installed",
+  ]);
   // None is kept for an agent that is not installed.
   assert.deepEqual(lines({ version: null, failed: null }, null), []);
 });
