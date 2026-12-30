@@ -50,6 +50,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
+use serde::Serialize;
+
 use crate::agents;
 use crate::child::{self, Keep, Limits, Outcome};
 use crate::files;
@@ -167,6 +169,28 @@ pub(crate) fn current_versions(root: &Path) -> Vec<Option<String>> {
         .iter()
         .map(|adapter| adapter.current(root))
         .collect()
+}
+
+/// What the settings say of the adapter Postil keeps for one agent.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub(crate) struct Status {
+    /// The version agents start; `None` until a first install is done, while the agent starts
+    /// through `npx`.
+    version: Option<String>,
+    /// Why the last check failed, when it did.
+    failed: Option<String>,
+}
+
+/// The adapter kept under `root` for the catalog's agent `agent`: `None` for an agent that has
+/// none.
+pub(crate) fn status(agent: &str, root: &Path) -> Option<Status> {
+    let adapter = ADAPTERS.iter().find(|adapter| adapter.agent == agent)?;
+    let failed = fs::read_to_string(adapter.folder(root).join("failed")).ok();
+
+    Some(Status {
+        version: adapter.current(root),
+        failed: failed.filter(|reason| !reason.trim().is_empty()),
+    })
 }
 
 /// The program that `command` starts in place of `npx`: the copy under `root` of the adapter
@@ -528,6 +552,20 @@ mod tests {
         // Nothing of the install is left, and why is there to read until a check succeeds.
         assert_eq!(names(&folder), ["0.120.1", "current", "failed"]);
         assert_eq!(fs::read_to_string(folder.join("failed")).unwrap(), error);
+        // The settings say both: what agents start, and that it could not be brought up to date.
+        let said = |version: &str, failed: Option<&str>| {
+            Some(Status {
+                version: Some(version.to_owned()),
+                failed: failed.map(str::to_owned),
+            })
+        };
+        assert_eq!(status("Claude", &root), said("0.120.1", Some(&error)));
+        let nothing = Status {
+            version: None,
+            failed: None,
+        };
+        assert_eq!(status("Codex", &root), Some(nothing));
+        assert_eq!(status("Grok", &root), None);
 
         // What stands under a version's name without being the current one is replaced.
         let half = folder.join("0.121.0/node_modules/left");
@@ -536,6 +574,7 @@ mod tests {
         assert_eq!(keep_current(CLAUDE, &root, &second), Ok(true));
         assert!(!half.exists());
         assert_eq!(names(&folder), ["0.120.1", "0.121.0", "current"]);
+        assert_eq!(status("Claude", &root), said("0.121.0", None));
     }
 
     #[test]

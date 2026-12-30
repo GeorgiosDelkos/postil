@@ -223,6 +223,8 @@ pub(super) struct AgentView<'a> {
     pub(super) built_in: bool,
     /// Where the agent's program is; `None` when it is not installed.
     pub(super) found: Option<String>,
+    /// The adapter Postil keeps for it ([`crate::adapters`]); `None` for an agent without one.
+    pub(super) adapter: Option<crate::adapters::Status>,
 }
 
 /// The reply to `GET /api/usage` and `POST /api/usage/refresh`.
