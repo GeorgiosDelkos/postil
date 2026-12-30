@@ -2671,7 +2671,10 @@ a copy of its own, `~/.postil/adapters/<bin>/<version>`, with the version agents
   installs into. When `current` names another version than before the check, whichever window
   installed it, the agents are asked for their models again. A check that fails changes
   nothing, leaves its reason in `<bin>/failed` until one succeeds, and is made again at the
-  next; nothing in the app says so yet.
+  next. The agent's tile in Settings says both in its hover text, under the command: the
+  version agents start, and why the last update failed (`GET /api/settings`, an agent's
+  `adapter`; `ui/settings.js`, `adapterLines`). It is words only, with no mark: the agent goes
+  on starting what it started before.
 - **The start** (`acp/connection.rs`, `Process::spawn`): a command that is exactly the catalog's
   `npx -y <package>` starts the current copy's program, `node_modules/.bin/<bin>`. Any other
   command, a custom agent's included, runs as it is written, and so does the catalog's until a

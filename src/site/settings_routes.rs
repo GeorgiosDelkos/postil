@@ -329,11 +329,15 @@ fn agent_views<'a>(
     agents: &agents::Scanner,
     search_path: &OsStr,
 ) -> Vec<AgentView<'a>> {
+    let kept = crate::adapters::root();
     let built_in = BUILT_IN.iter().map(|agent| AgentView {
         name: agent.name,
         command: agent.command,
         built_in: true,
         found: program_path(agents, agent.program, search_path),
+        adapter: kept
+            .as_deref()
+            .and_then(|root| crate::adapters::status(agent.name, root)),
     });
     let custom = settings.custom_agents().iter().map(|agent| AgentView {
         name: &agent.name,
@@ -341,6 +345,7 @@ fn agent_views<'a>(
         built_in: false,
         found: agents::program_of(&agent.command)
             .and_then(|program| program_path(agents, program, search_path)),
+        adapter: None,
     });
 
     built_in.chain(custom).collect()

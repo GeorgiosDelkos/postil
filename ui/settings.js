@@ -157,6 +157,21 @@ export function agentState(agent) {
   return { kind: "absent", label: "Not installed" };
 }
 
+// What a row's hover text says of the adapter Postil keeps for its agent (`adapter`, as
+// api/settings gives it: the version agents start and why the last update failed), in lines;
+// none for an agent without one, or not installed: Postil keeps no adapter for it then. A
+// failure is said beside the version, since the agent goes on starting what it started before.
+export function adapterLines(agent) {
+  const { adapter } = agent;
+  if (!adapter || !agent.found) return [];
+
+  const kept = adapter.version
+    ? `Adapter ${adapter.version}, kept up to date by Postil`
+    : "Adapter not installed by Postil yet: starts through npx";
+
+  return adapter.failed ? [kept, `Its last update failed: ${adapter.failed}`] : [kept];
+}
+
 // Ticks or unticks an agent. An agent in use cannot be unticked: the settings would name an
 // agent that is not offered, which the Rust process refuses.
 export function setEnabled(settings, name, enabled) {

@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   addReviewer,
+  adapterLines,
   agentRows,
   agentState,
   autopilotOf,
@@ -121,6 +122,29 @@ test("a row's state: found first, then a pending check, then on but missing", ()
   assert.equal(state({ found: null, enabled: false }), "absent");
   assert.equal(agentState({ found: null, enabled: true }).label, "Not found on PATH");
   assert.equal(agentState({ found: null, enabled: false }).label, "Not installed");
+});
+
+test("a row says which adapter Postil keeps for its agent, and when an update failed", () => {
+  const lines = (adapter, found = "/bin/claude") =>
+    adapterLines({ name: "Claude", found, adapter });
+  assert.deepEqual(lines(null), []);
+  assert.deepEqual(adapterLines({ name: "Local", found: "/bin/local" }), []);
+  assert.deepEqual(lines({ version: "0.120.1", failed: null }), [
+    "Adapter 0.120.1, kept up to date by Postil",
+  ]);
+  assert.deepEqual(lines({ version: null, failed: null }), [
+    "Adapter not installed by Postil yet: starts through npx",
+  ]);
+  assert.deepEqual(lines({ version: "0.120.1", failed: "npm failed: E404" }), [
+    "Adapter 0.120.1, kept up to date by Postil",
+    "Its last update failed: npm failed: E404",
+  ]);
+  assert.deepEqual(lines({ version: null, failed: "npm is not installed" }), [
+    "Adapter not installed by Postil yet: starts through npx",
+    "Its last update failed: npm is not installed",
+  ]);
+  // None is kept for an agent that is not installed.
+  assert.deepEqual(lines({ version: null, failed: null }, null), []);
 });
 
 test("an agent can be turned off only while nothing uses it", () => {

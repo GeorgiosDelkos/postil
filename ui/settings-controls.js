@@ -6,7 +6,7 @@ import { contextMenu } from "./context-menu.js";
 import { el, isComposing, plainButton, radioArrowKeys } from "./dom.js";
 import { agentLogoIcon, uiIcon } from "./ui-icons.js";
 import { effortOptions, effortView } from "./effort.js";
-import { agentState } from "./settings.js";
+import { adapterLines, agentState } from "./settings.js";
 
 export const THEMES = [
   ["system", "System", "monitor"],
@@ -172,9 +172,9 @@ export function stateMark(state) {
 }
 
 // The agents as tiles, each a switch that lights up while the agent is on: its logo, its name,
-// and a mark for where it stands. The command, what it is used for and the state in words are
-// the hover text. One that is not installed is dimmed. A custom agent also has Edit and Remove;
-// the last tile adds one.
+// and a mark for where it stands. The command, what it is used for, the state in words and the
+// adapter Postil keeps for it are the hover text. One that is not installed is dimmed. A custom
+// agent also has Edit and Remove; the last tile adds one.
 export function agentTiles(
   agents,
   { disabled = false, formOpen = false, addKey, onToggle, onEdit, onRemove, onAdd },
@@ -200,7 +200,9 @@ export function agentTiles(
     tile.className = "tile";
     const used = agent.usage ? agent.usage[0].toUpperCase() + agent.usage.slice(1) : "";
     const where = agent.found ? `${state.label}: ${agent.found}` : state.label;
-    box.title = [agent.name, used, where, agent.command].filter(Boolean).join("\n");
+    box.title = [agent.name, used, where, agent.command, ...adapterLines(agent)]
+      .filter(Boolean)
+      .join("\n");
     tile.append(
       agentLogoIcon(agent.name) ?? uiIcon("terminal"),
       el("span", "tile-name", agent.name),
