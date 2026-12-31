@@ -171,14 +171,23 @@ pub(super) fn settled(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) -> ser
 #[test]
 fn a_pull_request_puts_an_empty_first_commit_on_an_empty_remote_only() {
     let (repo, site, nudges, gh, bare) = published("pull-first-commit");
-    repo.git(&["push", "--quiet", "origin", "trunk:other", ":trunk"]);
+    let filled = git_out(&repo.root, &["rev-parse", "HEAD"]);
     // As a new project's: no commit, and nothing known of the remote.
     repo.git(&["update-ref", "-d", "HEAD"]);
-    git_out(&repo.root, &["fetch", "--quiet", "--prune", "origin"]);
-    repo.git(&["update-ref", "-d", "refs/remotes/origin/other"]);
-    let (status, body) = post(&site, "postil://localhost/api/first-commit", "");
+    repo.git(&["update-ref", "-d", "refs/remotes/origin/trunk"]);
+    let make = || post(&site, "postil://localhost/api/first-commit", "");
+
+    // The remote's own commits, never fetched, would share no history with a first one here.
+    let (status, body) = make();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("pull them first"), "{body}");
+    assert_eq!(git_out(&repo.root, &["for-each-ref", "refs/heads"]), "");
+
+    git_out(&bare, &["update-ref", "-d", "refs/heads/trunk"]);
+    let (status, body) = make();
     assert_eq!(status, StatusCode::OK, "{body}");
     let first = git_out(&repo.root, &["rev-parse", "HEAD"]);
+    git_out(&bare, &["update-ref", "refs/heads/other", &filled]);
     sent(&site, &nudges, "one");
 
     assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);

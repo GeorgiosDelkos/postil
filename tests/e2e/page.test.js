@@ -14045,6 +14045,13 @@ test("a plan in a project with no commit offers to make the first one, then draf
   const asked = page.waitForResponse(
     (response) => response.url().endsWith("api/plans/turn") && response.ok(),
   );
+
+  // The keys that sent it, pressed again as the offer opens, do not answer it.
+  await offer.waitFor({ state: "visible" });
+  await page.keyboard.press("Meta+Enter");
+  await page.waitForTimeout(500);
+  assert.equal(await offer.isVisible(), true);
+  assert.throws(() => execFileSync("git", ["-C", root, "rev-parse", "--verify", "-q", "HEAD"]));
   await offer.getByRole("button", { name: "Make it and go on" }).click();
   await asked;
   await offer.waitFor({ state: "hidden" });

@@ -679,13 +679,15 @@ impl Repo {
     /// Makes the first commit of a repository that has none, for agents to branch from. The
     /// commit is empty, and neither the index nor a file is touched: which files belong in git,
     /// and which hold a secret, is the engineer's to say. Does nothing when `HEAD` already names
-    /// a commit.
+    /// a commit. A remote is asked first whether it has branches, with the login shell's
+    /// `search_path`, for [`UPSTREAM_TIMEOUT`] at most: one never fetched is not seen here.
     ///
     /// # Errors
     ///
-    /// [`Error::BadRequest`] when another branch has commits, whose history this one would not
-    /// share, and the git errors, such as a missing `user.name`.
-    pub(crate) fn make_first_commit(&self) -> Result<()> {
+    /// [`Error::BadRequest`] when another branch has commits, here or on the remote, whose
+    /// history this one would not share, or the remote does not say; and the git errors, such
+    /// as a missing `user.name`.
+    pub(crate) fn make_first_commit(&self, search_path: &OsStr) -> Result<()> {
         if self.head()?.is_some() {
             return Ok(());
         }
@@ -702,15 +704,35 @@ impl Repo {
             ));
         }
 
-        // Not `git commit --allow-empty`, which would commit what is staged.
-        let tree = self.empty_tree()?;
+        if let Some(remote) = self.default_remote()? {
+            let is_empty = self
+                .remote_is_empty(&remote, search_path)
+                .map_err(|error| {
+                    Error::BadRequest(format!(
+                        "cannot tell whether {remote} has commits already, which a first commit \
+                     here would not share ({error}): try again, or commit here yourself"
+                    ))
+                })?;
+            if !is_empty {
+                return Err(Error::BadRequest(format!(
+                    "{remote} has commits that are not here yet: pull them first"
+                )));
+            }
+        }
+
+        // Not `git commit --allow-empty`, which would commit what is staged. The tree is written:
+        // git knows the empty one without it, but `git fsck` would report it missing.
+        let tree = git(
+            self.place(),
+            &["hash-object", "-w", "-t", "tree", "/dev/null"],
+        )?;
         let commit = git(
             self.place(),
             &[
                 "-c",
                 "commit.gpgSign=false",
                 "commit-tree",
-                &tree,
+                tree.trim(),
                 "-m",
                 "Initial commit",
             ],

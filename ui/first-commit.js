@@ -5,7 +5,9 @@
 import { el } from "./dom.js";
 import { openFormSheet } from "./form-sheet.js";
 import { repoRoute } from "./hub.js";
+import { CONFIRM_AFTER_MS } from "./second-click.js";
 
+// The sheet that is open, and the repository it asks for.
 let asking = null;
 
 // `fetch`, for a request that starts an agent in the repository at `repoPath`, or in the open
@@ -14,12 +16,18 @@ export async function fetchFromCommit(route, init, repoPath = null) {
   const response = await fetch(route, init);
   if (response.ok || response.headers.get("x-postil-refused") !== "no-commit") return response;
 
-  // One sheet at a time: a second start waits for the same answer.
-  asking ??= askFirstCommit(repoPath).finally(() => {
-    asking = null;
-  });
+  // One sheet at a time: a second start in the repository waits for the same answer, and one in
+  // another for its turn.
+  while (asking && asking.repoPath !== repoPath) await asking.answer;
 
-  return (await asking) ? fetch(route, init) : response;
+  if (!asking) {
+    const answer = askFirstCommit(repoPath).finally(() => {
+      asking = null;
+    });
+    asking = { repoPath, answer };
+  }
+
+  return (await asking.answer) ? fetch(route, init) : response;
 }
 
 // Resolves to whether the commit was made, once the sheet is closed.
@@ -46,6 +54,7 @@ function askFirstCommit(repoPath) {
       ],
       action: "Make it and go on",
       actionBusy: "Committing…",
+      confirmAfter: CONFIRM_AFTER_MS,
       async submit() {
         const response = await fetch(repoRoute("api/first-commit", repoPath), { method: "POST" });
         if (!response.ok) throw new Error(await response.text());

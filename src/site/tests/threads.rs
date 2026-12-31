@@ -315,6 +315,7 @@ fn a_first_commit_is_empty_and_lets_a_send_start() {
     let (status, body) = post(&site, "postil://localhost/api/first-commit", "");
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(git_out(&repo.root, &["ls-tree", "-r", "HEAD"]), "");
+    git_out(&repo.root, &["fsck", "--full"]);
     assert_eq!(
         git_out(&repo.root, &["status", "--porcelain"]),
         "A  a.txt\n?? new.txt"
