@@ -12996,6 +12996,18 @@ test("live Fix PR in Hub hides duplicate horizontal stepper and preserves timeli
     await view.locator(".steps-target", { hasText: `Check step ${tick}` }).waitFor();
     // The card says what kind of step it is, and leaves the command to the steps under it.
     assert.equal(await view.locator(".hero .hub-pane-title").textContent(), "Running a command…");
+
+    // Its icon is in a run's ink, as its stage's is, and not in the colour of its ring.
+    const ink = await view.locator(".hero .orb > .ui-icon").evaluate((icon) => {
+      const probe = document.createElement("i");
+      probe.style.color = "var(--run)";
+      icon.parentElement.append(probe);
+      const [drawn, run] = [icon, probe].map((node) => getComputedStyle(node).color);
+      probe.remove();
+
+      return { drawn, run };
+    });
+    assert.equal(ink.drawn, ink.run);
   }
 
   assert.deepEqual(

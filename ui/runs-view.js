@@ -837,7 +837,7 @@ export function runsView({
 
     const head = failure
       ? { tone: "fail", icon: "alertCircle", sub: "Could not read the run" }
-      : { tone: "rest", icon: "activity", sub: "Loading…" };
+      : { tone: "rest", icon: "activity", kind: "run", sub: "Loading…" };
     drawView(hero({ ...head, title: runId }), {}, failure ? [banner(failure, "error")] : []);
   }
 
@@ -1021,6 +1021,7 @@ export function runsView({
     const head = hero({
       tone: ended?.tone ?? toneOf(tone),
       icon: "activity",
+      kind: "run",
       agent: view.agent,
       title: ended?.title ?? (live ? liveRunDoing(view) : word),
       sub: [who, effort && `${effort} effort`, ...(live ? [] : facts), ...said],
