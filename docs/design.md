@@ -2187,8 +2187,9 @@ is left to refuse it. It cannot write there, so a token it renews is not saved.
 
 Postil's own git works in an untrusted thread's worktree inside a fence of its own
 (`sandbox::GitFence`): it writes only the worktree, its git record, the shared objects, the thread's
-branch, Postil's own refs (`refs/postil`), git-lfs's files and temporary folders, and reads the same
-credentials as the agent, that is none, but git's own config. Nor does it reach the SSH agent, start
+branch, Postil's own refs (`refs/postil`), git-lfs's files and temporary folders, and reads none
+of the credentials closed to the agent but git's own config, nor the Keychain's files, whichever the
+agent is. Nor does it reach the SSH agent, start
 programs outside the sandbox or get the tokens of Postil's environment, as a filter in the
 engineer's config may run a program of the worktree. It keeps no record of resolved conflicts
 (`rerere`). In a repository that keeps its refs in reftables all branches share their files, so a
@@ -2215,7 +2216,10 @@ still win.
 
 A new version of an agent may need another path. On 2026-12-23, under these rules and with the
 versions installed then, Claude, Grok and Antigravity started, were signed in, finished a turn
-with a commit, and went on with that session in a new process. Codex started and opened a session,
+with a commit, and went on with that session in a new process. The Keychain was closed to
+Antigravity then, which most likely signed in from the file `agy` keeps its token in on some Macs
+(`~/.gemini/antigravity-cli/antigravity-oauth-token`): a check of its sign-in needs that file closed
+too. Codex started and opened a session,
 but its saved sign-in had expired, so no turn was seen. OpenCode, which did not start before,
 started and opened a session; the model server it was set to use was not running, so no turn was
 seen.
