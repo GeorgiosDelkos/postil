@@ -1671,6 +1671,7 @@ async function inView(page, id) {
     // At the top of what scrolls, a gap short of the card over it, or clear of the fade there.
     const box = turn.closest(".runs-detail-body").getBoundingClientRect();
     const under = turn.getBoundingClientRect().top - box.top;
+
     return under >= 15 && under < 32;
   }, id);
   await seen.catch(async (error) => {
