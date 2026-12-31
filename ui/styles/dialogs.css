@@ -46,7 +46,7 @@
 .wizard[open] {
   display: flex;
   flex-direction: column;
-  animation: sheet-rise 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  animation: sheet-rise 260ms var(--ease);
 }
 
 .settings::backdrop,
@@ -289,15 +289,15 @@
   height: 112px;
   padding: 12px;
   border: 0;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   background: var(--card);
   box-shadow: inset 0 0 0 1px var(--border);
   color: var(--text-muted);
   font: inherit;
   transition:
-    background-color 160ms ease,
-    box-shadow 200ms ease,
-    color 160ms ease;
+    background-color var(--t-base) var(--ease),
+    box-shadow var(--t-base) var(--ease),
+    color var(--t-base) var(--ease);
 }
 
 .tile:hover:not(:disabled) {
@@ -354,7 +354,7 @@
   left: 4px;
   display: flex;
   opacity: 0;
-  transition: opacity 120ms ease;
+  transition: opacity var(--t-fast) var(--ease);
 }
 
 .agent-tile:hover .agent-tile-actions,
@@ -385,7 +385,7 @@
   gap: 8px;
   height: 36px;
   padding: 0 32px 0 12px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
 }
 
 .settings-panel .agent-tiles .tile > :is(.ui-icon, .agent-logo) {
@@ -547,14 +547,14 @@
   padding: 0 6px;
   background: none;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   color: var(--text-muted);
   font: inherit;
   font-size: var(--fs-lg);
   line-height: 1;
   transition:
-    background-color 80ms linear,
-    color 80ms linear;
+    background-color var(--t-instant) linear,
+    color var(--t-instant) linear;
 }
 
 /* A link has no centring of its own, as a button has. */
@@ -587,7 +587,7 @@ a.icon-button {
   gap: 2px;
   height: var(--control-lg);
   padding: 4px;
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   background: var(--canvas);
   box-shadow: inset 0 0 0 1px var(--border);
 }
@@ -597,7 +597,7 @@ a.icon-button {
   height: 24px;
   padding: 0 12px;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   background: none;
   color: var(--text-muted);
   font: inherit;
@@ -605,8 +605,8 @@ a.icon-button {
   font-weight: 500;
   white-space: nowrap;
   transition:
-    background-color 120ms ease,
-    color 120ms ease;
+    background-color var(--t-fast) var(--ease),
+    color var(--t-fast) var(--ease);
 }
 
 .segment:hover:not(:disabled) {
@@ -654,7 +654,7 @@ a.icon-button {
   background: var(--border-strong);
   border: 0;
   border-radius: 10px;
-  transition: background-color 120ms ease;
+  transition: background-color var(--t-fast) var(--ease);
 }
 
 .switch::after {
@@ -667,7 +667,7 @@ a.icon-button {
   background: var(--knob);
   border-radius: 50%;
   box-shadow: var(--knob-shadow);
-  transition: transform 120ms ease;
+  transition: transform var(--t-fast) var(--ease);
 }
 
 .switch[aria-checked="true"] {
@@ -686,7 +686,7 @@ a.icon-button {
 .slot-card {
   display: flex;
   flex-direction: column;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   box-shadow: inset 0 0 0 1px var(--border);
   overflow: hidden;
 }
@@ -765,7 +765,7 @@ a.icon-button {
   flex-direction: column;
   gap: 12px;
   padding: 16px;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   box-shadow: inset 0 0 0 1px var(--border);
 }
 
@@ -812,8 +812,8 @@ a.icon-button {
   white-space: nowrap;
   cursor: pointer;
   transition:
-    background-color 80ms linear,
-    border-color 80ms linear;
+    background-color var(--t-instant) linear,
+    border-color var(--t-instant) linear;
 }
 
 .settings-row > .select {
@@ -908,7 +908,7 @@ a.icon-button {
   box-sizing: border-box;
   border-radius: var(--radius-sm);
   color: var(--text-strong);
-  transition: background-color 80ms linear;
+  transition: background-color var(--t-instant) linear;
 }
 
 .slot-row .slot-agent:has(> .picker),
@@ -925,8 +925,8 @@ a.icon-button {
   align-self: stretch;
   font-size: var(--fs-sm);
   transition:
-    background-color 80ms linear,
-    border-color 80ms linear;
+    background-color var(--t-instant) linear,
+    border-color var(--t-instant) linear;
 }
 
 .slot-row .slot-agent:has(> .picker):hover,
@@ -1012,7 +1012,7 @@ body.keyboard-input .picker:has(.picker-select:focus-visible) {
 .slot-actions {
   display: flex;
   opacity: 0;
-  transition: opacity 80ms linear;
+  transition: opacity var(--t-instant) linear;
 }
 
 .slot-row:hover .slot-actions,
@@ -1049,7 +1049,7 @@ body.keyboard-input .picker:has(.picker-select:focus-visible) {
   border-radius: var(--radius-sm);
   color: var(--text-muted);
   font: inherit;
-  transition: color 80ms linear;
+  transition: color var(--t-instant) linear;
 }
 
 .slot-add .slot-lead {
@@ -1210,18 +1210,18 @@ body.keyboard-input .slot-add:focus-visible {
   padding: 0;
   border: 0;
   background: none;
-  transition: width 200ms ease;
+  transition: width var(--t-base) var(--ease);
 }
 
 .wizard-step::before {
   content: "";
   width: 8px;
   height: 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   background: var(--border-strong);
   transition:
-    width 200ms ease,
-    background-color 200ms ease;
+    width var(--t-base) var(--ease),
+    background-color var(--t-base) var(--ease);
 }
 
 .wizard-step.current {

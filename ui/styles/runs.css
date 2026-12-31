@@ -3,7 +3,7 @@
 
 .send-bar {
   display: flex;
-  border-radius: 999px;
+  border-radius: var(--radius-control);
 }
 
 .send-bar.split {
@@ -203,7 +203,8 @@
 }
 
 .run-time {
-  font: var(--fs-xs) var(--font-mono);
+  font: var(--fs-xs) var(--font-ui);
+  font-variant-numeric: tabular-nums;
 }
 
 .button.stop kbd {
@@ -268,7 +269,7 @@
   font: inherit;
   font-size: var(--fs-md);
   text-align: left;
-  transition: border-color 80ms linear;
+  transition: border-color var(--t-instant) linear;
 }
 
 /* A button: a check the log never ran is a card that opens nothing. `:where` keeps the
@@ -393,8 +394,14 @@
   color: var(--text-muted);
 }
 
+/* The branch is a thing to read and copy, not a sentence: a quiet chip of its own width. */
 .run-thread-line .run-thread-branch {
-  display: inline;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 2px 8px;
+  background: var(--surface);
+  border-radius: var(--radius-xs);
+  box-shadow: inset 0 0 0 1px var(--border);
   color: var(--text-soft);
 }
 
@@ -521,7 +528,7 @@
   text-align: center;
   color: var(--text-soft);
   background: var(--surface);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
 }
 
 .detail-tab-panel {
@@ -928,7 +935,7 @@
 .run-progress {
   position: relative;
   display: flex;
-  height: 6px;
+  height: 4px;
   overflow: hidden;
   background: var(--surface);
   border-radius: var(--radius-xs);
@@ -938,7 +945,7 @@
   height: 100%;
   background: var(--summary-tone);
   border-radius: inherit;
-  transition: width 200ms ease;
+  transition: width var(--t-base) var(--ease);
 }
 
 /* A live run with no plan to measure by: a stripe runs along the bar using a composited
@@ -1019,7 +1026,7 @@
   border-radius: 1px;
   background: var(--accent);
   opacity: 0;
-  transition: opacity 80ms linear;
+  transition: opacity var(--t-instant) linear;
 }
 
 .divider:hover::after,
@@ -1165,7 +1172,7 @@ body.resizing * {
   font-size: var(--fs-sm);
   line-height: 22px;
   opacity: 0;
-  transition: opacity 80ms linear;
+  transition: opacity var(--t-instant) linear;
 }
 
 .note-item:hover .note-send,
@@ -1199,6 +1206,12 @@ body.resizing * {
   text-overflow: ellipsis;
   font: var(--fs-xs) var(--font-mono);
   color: var(--text-muted);
+}
+
+/* In a run's dialog it is how the run stands and since when, not a place in the code. */
+#run-detail .note-dialog-where {
+  font-family: var(--font-ui);
+  font-variant-numeric: tabular-nums;
 }
 
 .note-dialog-actions {
@@ -1239,7 +1252,7 @@ body.resizing * {
 }
 
 .note-dialog-stats {
-  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   letter-spacing: normal;
   text-transform: none;
   color: var(--added);
@@ -1316,7 +1329,8 @@ body.resizing * {
 .note-dialog-history .verb {
   flex: none;
   width: 40px;
-  font: var(--fs-xs) var(--font-mono);
+  font: var(--fs-xs) var(--font-ui);
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 
@@ -1331,7 +1345,8 @@ body.resizing * {
 
 .note-dialog-history .state {
   margin-left: auto;
-  font: var(--fs-xs) var(--font-mono);
+  font: var(--fs-xs) var(--font-ui);
+  font-variant-numeric: tabular-nums;
   color: var(--added);
 }
 
@@ -1621,6 +1636,17 @@ body.resizing * {
   min-height: 60px;
   line-height: 1.5;
   resize: vertical;
+}
+
+/* Where the box can grow with what is written in it, it does, up to a part of the window, and
+   has no corner to drag. */
+@supports (field-sizing: content) {
+  .follow-up-input,
+  .note-edit-input {
+    max-height: 40vh;
+    field-sizing: content;
+    resize: none;
+  }
 }
 
 .follow-up-actions {
