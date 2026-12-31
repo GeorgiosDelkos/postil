@@ -1742,6 +1742,43 @@ fn a_judge_is_not_skipped_while_another_pipeline_holds_the_issue() {
     );
 }
 
+/// A lane that failed at its build has a plan too, and its judge is done: only one that ended at
+/// the judge goes back to the gate. Its run is told as failed only when it did fail.
+#[test]
+fn only_a_lane_that_ended_at_its_judge_skips_it() {
+    let dir = TempDir::new("pipeline-skip-where");
+    let runner = runner(&dir);
+    let ended = |id: &str, number, status, at: usize| {
+        let mut pipeline = gated(id);
+        pipeline.number = number;
+        pipeline.status = status;
+        pipeline.current_stage = at;
+        pipeline.stages[at].status = StageStatus::Failed;
+        pipeline.stages[at].error = Some("sign in".to_owned());
+        pipeline.plan = serde_json::from_str(r#"{"summary":"Split it"}"#).unwrap();
+        insert(&runner, pipeline);
+    };
+    ended("R1", 1, PipelineStatus::Failed, 2);
+    ended("R2", 2, PipelineStatus::Failed, 1);
+    ended("R3", 3, PipelineStatus::Stopped, 1);
+
+    let settings = enabled(&["Fake"]);
+    let error = runner.skip_plan_judge("R1", &settings).unwrap_err();
+    assert!(
+        error.to_string().contains("did not end at the judge"),
+        "{error}"
+    );
+    assert_eq!(
+        runner.pipeline("R1").unwrap().status,
+        PipelineStatus::Failed
+    );
+
+    for (id, why) in [("R2", Some("sign in")), ("R3", None)] {
+        let waiting = runner.skip_plan_judge(id, &settings).unwrap();
+        assert_eq!(waiting.earlier_tries[0].error.as_deref(), why, "{id}");
+    }
+}
+
 /// The judge's agent is turned off as it cannot sign in, and the stages after it had it too.
 #[test]
 fn a_judge_skipped_leaves_the_stages_after_it_to_agents_that_are_turned_on() {
