@@ -313,8 +313,7 @@ screen must not be locked: macOS draws nothing then, and the page never paints.
 cargo test --locked --test window -- --ignored
 ```
 
-CI runs it on the macOS runner's desktop session, in the same job as the page's end-to-end
-tests.
+CI runs it on the macOS runner's desktop session, in the same job as the other Rust tests.
 
 The page's end-to-end tests (`tests/e2e/page.test.js`) click through the page in Playwright's
 WebKit while a run streams, against real sites served over HTTP on localhost by
@@ -326,6 +325,9 @@ installed once into `tests/e2e/`, the one place in the repository with npm packa
 (cd tests/e2e && npm ci --ignore-scripts && npx --no-install playwright-core install webkit)
 cargo test --locked page_end_to_end -- --ignored
 ```
+
+They run one after another. `POSTIL_E2E_SHARD=1/3` in front of the command runs the first of three
+parts, as CI does with the three side by side.
 
 Before a pull request is marked ready, run mutation testing over its changes and kill or
 explain each surviving mutant, with the cargo-mutants CI pins:
