@@ -220,6 +220,7 @@ export const ICON_KIND = {
   issue: "issue",
   pr: "pr",
   prDraft: "pr",
+  gitMerge: "pr",
   plan: "plan",
   note: "note",
   diff: "change",

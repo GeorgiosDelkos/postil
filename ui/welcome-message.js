@@ -33,7 +33,7 @@ export function welcomeMessage({ onDropped }) {
   function answerButtons(actions) {
     const shown = drawn;
     const buttons = actions.map(({ label, run }, index) => {
-      const button = plainButton(index === 0 ? "button primary" : "button", label);
+      const button = plainButton(index === 0 ? "button primary tone-you" : "button", label);
       button.onclick = async () => {
         for (const each of buttons) each.disabled = true;
         let outcome = false;

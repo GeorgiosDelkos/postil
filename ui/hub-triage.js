@@ -263,7 +263,7 @@ export function triageParts({
         relevant: ["Relevant", "tone-done"],
         possiblyFixed: ["Possibly fixed", "tone-attention"],
         irrelevant: ["Irrelevant", "tone-muted"],
-        needsRescoping: ["Needs rescoping", "tone-note"],
+        needsRescoping: ["Needs rescoping", "tone-attention"],
       }[aiEval.relevance] ?? [aiEval.relevance, "tone-muted"];
       const aiRow = el("div", "hub-ai-eval-head");
       const metaParts = [

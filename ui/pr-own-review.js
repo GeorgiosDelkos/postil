@@ -378,7 +378,7 @@ export function ownReviews({ redraw, headOf, showFile, onPosted }) {
     const section = el("section", "brief-own");
     const head = el("header", "brief-section-head");
     const says = el("span", "brief-quiet", saysOf(item, state));
-    head.append(uiIcon("pencil"), el("strong", "", "Your review"), says);
+    head.append(uiIcon("pencil", "", "review"), el("strong", "", "Your review"), says);
 
     const area = el("textarea", "field");
     area.rows = 3;

@@ -505,8 +505,8 @@
 
 .settings-problem {
   padding: 12px;
-  background: var(--note-wash);
-  border: 1px solid var(--note);
+  background: var(--attention-wash);
+  border: 1px solid var(--attention);
   border-radius: var(--radius-md);
   color: var(--text-strong);
   user-select: text;
@@ -727,7 +727,7 @@ a.icon-button {
 }
 
 .agent-mark.missing {
-  background: var(--note);
+  background: var(--attention);
 }
 
 .agent-mark.unchecked {
@@ -752,7 +752,7 @@ a.icon-button {
 }
 
 .memory-output.failed {
-  border-color: var(--note);
+  border-color: var(--removed);
 }
 
 .agent-usage {
@@ -1256,8 +1256,8 @@ body.keyboard-input .slot-add:focus-visible {
 }
 
 .wizard-callout.warning {
-  background: var(--note-wash);
-  border-color: var(--note);
+  background: var(--attention-wash);
+  border-color: var(--attention);
   color: var(--text-strong);
 }
 

@@ -342,14 +342,14 @@
 
 /* The first click of Delete arms it, as a note card's does. */
 .map-flow-item.confirming .map-flow-delete {
-  color: var(--attention);
+  color: var(--removed);
 }
 
 /* Not on the map: the files added since the diagram's run that no node covers. */
 .map-unmapped {
   flex: none;
   padding: 7px 12px;
-  background: var(--note-wash);
+  background: var(--info-wash);
   border-bottom: 1px solid var(--border);
   font-size: var(--fs-sm);
 }
@@ -359,7 +359,7 @@
   align-items: center;
   gap: 6px;
   list-style: none;
-  color: var(--note);
+  color: var(--info);
   font-weight: 500;
   cursor: pointer;
 }
@@ -495,6 +495,10 @@
   color: var(--attention);
 }
 
+.map-run-problem.is-failed {
+  color: var(--removed);
+}
+
 .map-body {
   position: relative;
   flex: 1;
@@ -578,7 +582,7 @@
 }
 
 .map-error p {
-  color: var(--attention);
+  color: var(--removed);
   overflow-wrap: anywhere;
 }
 
@@ -1060,15 +1064,15 @@
   fill: var(--attention);
 }
 
-/* Its code moved or went since the analysis: dashed in the note color, which Update fixes. A
-   boundary is marked as a card is. */
+/* Its code moved or went since the analysis: dashed in the colour of what needs the engineer,
+   whose Update fixes it. A boundary is marked as a card is. */
 .map-node.outdated .map-node-summary {
-  fill: var(--note);
+  fill: var(--attention);
 }
 
 .map-node.outdated .map-node-box,
 .map-group.outdated .map-group-box {
-  stroke: var(--note);
+  stroke: var(--attention);
   stroke-dasharray: 5 4;
 }
 
@@ -1334,7 +1338,7 @@ body.keyboard-input .map-node:focus .map-node-box {
 }
 
 .node-anchor.outdated .node-anchor-state {
-  color: var(--note);
+  color: var(--attention);
 }
 
 .node-edge {

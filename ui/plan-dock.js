@@ -194,7 +194,10 @@ export function planDock({
         if (target) void launchIssueLane(plan, next);
         else void publishPlan(plan, { publishSubIssues: split, launch: true });
       },
-      { disabled: busy || !ready || Boolean(next.why) || (!target && !ui.ghAvailable) },
+      {
+        tone: "run",
+        disabled: busy || !ready || Boolean(next.why) || (!target && !ui.ghAvailable),
+      },
     );
     const inLane = `In the ${laneLabel(ui.launchLane)} Lane`;
     const what = next.sub ? `${next.sub.title} · ${inLane}` : inLane;

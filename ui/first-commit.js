@@ -53,6 +53,7 @@ function askFirstCommit(repoPath) {
         ),
       ],
       action: "Make it and go on",
+      tone: "you",
       actionBusy: "Committing…",
       confirmAfter: CONFIRM_AFTER_MS,
       async submit() {

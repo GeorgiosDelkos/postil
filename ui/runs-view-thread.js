@@ -339,6 +339,7 @@ export function threadWork({
       const button = pill("Apply", () => void applyThreadWithConflictRecovery(root.id), {
         key: `${isMain ? "apply" : "apply-local"}:${root.id}`,
         main: isMain,
+        tone: isMain ? "change" : null,
         disabled,
         icon: "check",
       });

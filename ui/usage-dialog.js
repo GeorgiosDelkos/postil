@@ -45,9 +45,9 @@ const SUMMARY_ICONS = {
   active: ["clock", "Time"],
 };
 
-// A quota's message as a paragraph, its `code` spans drawn as code.
-function noteParagraph(text, isError = false) {
-  const node = el("p", `usage-note${isError ? " is-error" : ""}`);
+// A quota's message as a paragraph, its `code` spans drawn as code, in the colour of `tone`.
+function noteParagraph(text, tone = null) {
+  const node = el("p", `usage-note${tone ? ` tone-${tone}` : ""}`);
   const parts = String(text).split(/(`[^`]+`)/g);
   for (const part of parts) {
     if (part.length >= 2 && part.startsWith("`") && part.endsWith("`")) {
@@ -62,10 +62,12 @@ function noteParagraph(text, isError = false) {
 
 // What stands in for a quota with nothing to show: that it is being read, or why it is not.
 function noQuotaNote(quota) {
-  if (needsAction(quota) && quota.message) return noteParagraph(quota.message, true);
+  if (needsAction(quota) && quota.message) return noteParagraph(quota.message, "you");
   if (!quota || quota.status === "loading") return el("p", "usage-note", "Checking live quota…");
 
-  return noteParagraph(quota.message ?? "Live quota unavailable", quota.status === "error");
+  const tone = quota.status === "error" ? "fail" : null;
+
+  return noteParagraph(quota.message ?? "Live quota unavailable", tone);
 }
 
 // A quota window's bar, filled to its used share and coloured by its tone.
@@ -318,7 +320,7 @@ export function usageDialog(dialogEl, { openSettings, onView }) {
     const shown = document.createDocumentFragment();
     shown.append(rowCard(...rows));
     if ((quota.status === "error" || needsAction(quota)) && quota.message) {
-      const note = noteParagraph(quota.message, true);
+      const note = noteParagraph(quota.message, needsAction(quota) ? "you" : "fail");
       note.classList.add("sheet-note");
       shown.append(note);
     }

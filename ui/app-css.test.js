@@ -120,6 +120,27 @@ test("every kind an icon can have has a colour", () => {
   }
 });
 
+// Whose hue a rule may read: what a selector must name for each ink that was once borrowed for a
+// warning or an emphasis (docs/design.md, "The colour map").
+const OWNERS = {
+  note: /note|composer|\.count\b|prompt-heading|send-ghost|welcome-quote/,
+  map: /map|node|welcome\.at-evening/,
+  hippius: /memor|remembered|hub-mem/,
+};
+
+test("a note's, the map's and memory's ink are on nothing else", () => {
+  const rules = css.slice(0, dark.start) + css.slice(dark.end, light.start) + css.slice(light.end);
+  const strays = [];
+  for (const [, selector, body] of rules.matchAll(/([^{};]+)\{([^{}]*)\}/g)) {
+    for (const [ink, owner] of Object.entries(OWNERS)) {
+      const reads = new RegExp(`var\\(--${ink}(?:-wash|-border)?\\)`).test(body);
+      if (reads && !owner.test(selector)) strays.push(`${ink}: ${selector.trim()}`);
+    }
+  }
+
+  assert.deepEqual(strays, []);
+});
+
 test("every variable a rule reads without a fallback is declared", () => {
   // A misspelt name makes the declaration that reads it invalid, and the browser drops it
   // without a word. Variables the page sets (pane widths, gutter digits) carry a fallback.

@@ -409,12 +409,12 @@
 
 .work-verdict-pill.tone-done {
   background: var(--added-wash);
-  border-color: var(--accent-border);
+  border-color: var(--added-border);
   color: var(--added);
 }
 
 .work-verdict-pill.tone-attention {
-  background: var(--note-wash);
+  background: var(--attention-wash);
   border-color: var(--attention-border);
   color: var(--attention);
 }
@@ -661,11 +661,11 @@
 
 .runs-turn-head .run-entry-status.tone-done {
   background: var(--added-wash);
-  border-color: var(--accent-border);
+  border-color: var(--added-border);
 }
 
 .runs-turn-head .run-entry-status.tone-attention {
-  background: var(--note-wash);
+  background: var(--attention-wash);
   border-color: var(--attention-border);
 }
 
@@ -793,7 +793,7 @@
 }
 
 .work-pr-comment-card {
-  border-left-color: var(--accent);
+  border-left-color: var(--review);
 }
 
 .work-finding-row:hover {
@@ -914,7 +914,7 @@
   margin: 0 16px 14px;
   padding: 11px 14px;
   background: var(--added-wash);
-  border: 1px solid var(--accent-border);
+  border: 1px solid var(--added-border);
   border-left: 3px solid var(--added);
   border-radius: var(--radius-sm);
 }
@@ -1032,16 +1032,19 @@
 }
 
 .git-badge-m {
-  color: var(--note);
+  color: var(--info);
 }
 
 .git-badge-a,
 .git-badge-u {
-  color: var(--accent);
+  color: var(--added);
 }
 
-.git-badge-conflict,
 .git-badge-d {
+  color: var(--removed);
+}
+
+.git-badge-conflict {
   color: var(--attention);
 }
 
@@ -1292,9 +1295,9 @@
   gap: 12px;
   padding: 10px 14px;
   margin-top: 8px;
-  border: 1px solid var(--note);
+  border: 1px solid var(--attention-border);
   border-radius: var(--radius-md);
-  background: var(--note-wash);
+  background: var(--attention-wash);
 }
 
 .runs-conflict-copy {
