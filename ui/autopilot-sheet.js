@@ -92,7 +92,6 @@ function queuedRow(sheet, state, queued, openItem) {
     {
       key: `ap-queued:${queued.repoPath ?? ""}:${queued.number ?? ""}:${queued.rule ?? ""}`,
       ...autopilotQueuedSays(state, queued),
-      tone: "you",
       at: queued.queuedAt,
     },
   );
@@ -109,9 +108,9 @@ function notes(ap, rules) {
     ["", off ? autopilotTurnOnSays(rules) : null],
     ["hub-ap-paused-note", autopilotPausedSays(ap)],
     ["hub-ap-disk-note tone-you", autopilotDiskHoldSays(ap)],
-    ["hub-ap-daily-note tone-you", autopilotDailyHoldSays(ap)],
+    ["hub-ap-daily-note tone-info", autopilotDailyHoldSays(ap)],
     ...autopilotCatchUpHeldSays(ap).map((held) => ["hub-ap-catch-up-note tone-you", held]),
-    ...autopilotQuotaHoldSays(ap).map((held) => ["hub-ap-quota-note tone-you", held]),
+    ...autopilotQuotaHoldSays(ap).map((held) => ["hub-ap-quota-note tone-info", held]),
   ]
     .filter(([, says]) => says)
     .map(([className, says]) => el("p", `hub-ap-note ${className}`.trim(), says));

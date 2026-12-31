@@ -5,9 +5,10 @@ import { pill } from "./cockpit-parts.js";
 import { closeButton, el, errorText, isComposing } from "./dom.js";
 
 // `dialog` takes the form, also while it shows another one. `middle` stands in the header and
-// `tools` at the foot's left. `submit()` returns why it cannot go, or sends it and resolves once
-// done; a throw is shown and leaves the form. `isDraft()` says whether closing would lose
-// something. `focus` is the field to start in, the button without one.
+// `tools` at the foot's left. `tone` is that of what the button makes or answers, null for none.
+// `submit()` returns why it cannot go, or sends it and resolves once done; a throw is shown and
+// leaves the form. `isDraft()` says whether closing would lose something. `focus` is the field to
+// start in, the button without one.
 // `confirmAfter` ms after it opens it cannot be sent yet, nor by Enter held down: for a question
 // that opens by itself, which the keys of what came before must not answer.
 export function openFormSheet({
@@ -17,6 +18,7 @@ export function openFormSheet({
   fields,
   tools = [],
   action,
+  tone = null,
   actionBusy,
   submit,
   isDraft = () => false,
@@ -38,7 +40,7 @@ export function openFormSheet({
   error.setAttribute("role", "alert");
   error.hidden = true;
   body.append(...fields);
-  const go = pill(action, null, { main: true });
+  const go = pill(action, null, { main: true, tone });
   go.type = "submit";
   go.title = `${action} (⌘↵)`;
   const foot = el("footer", "sheet-foot");

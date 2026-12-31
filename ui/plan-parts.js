@@ -286,7 +286,7 @@ export function planParts({
     cards.append(
       card("sparkles", "Draft it", `${planner} reads the code`, ask(0), busy),
       card("ask", "Ask me first", "Questions before a plan", ask(1), busy),
-      card("note", "Write it", "By hand", () => showPart(plan, "edit"), false),
+      card("pencil", "Write it", "By hand", () => showPart(plan, "edit"), false),
     );
 
     return cards;
@@ -351,7 +351,7 @@ export function planParts({
         : buildStart(plan);
     return [
       { key: "plan", icon: "plan", label: "The plan", bare: !plan.document, draw },
-      { key: "edit", icon: "note", label: "Edit the plan", draw: () => buildEditor(plan) },
+      { key: "edit", icon: "pencil", label: "Edit the plan", draw: () => buildEditor(plan) },
       plan.judge && {
         key: "judge",
         icon: "scale",

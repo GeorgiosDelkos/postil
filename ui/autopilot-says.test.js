@@ -63,10 +63,11 @@ test("what Autopilot did is said in plain words, never by the server's names", (
   }
 
   assert.equal(autopilotOutcome("launched").tone, "work");
-  assert.equal(autopilotOutcome("deferredConcurrency").tone, "you");
+  assert.equal(autopilotOutcome("deferredConcurrency").tone, "info");
   assert.equal(autopilotOutcome("skippedIgnoredLabel").tone, "rest");
   assert.equal(autopilotOutcome("pushedFix").tone, "work");
   assert.equal(autopilotOutcome("skippedPullRequest").tone, "you");
+  assert.equal(autopilotOutcome("deferredPlanGate").tone, "you");
   assert.equal(autopilotOutcome("failed").tone, "fail");
 });
 
@@ -77,7 +78,7 @@ test("an outcome a newer server sends is said by its name, in words", () => {
   });
   assert.deepEqual(autopilotOutcome("deferredRateLimit"), {
     words: "Deferred rate limit",
-    tone: "you",
+    tone: "info",
   });
   assert.deepEqual(autopilotOutcome("launchFailed"), { words: "Launch failed", tone: "fail" });
   assert.deepEqual(autopilotOutcome("handed_over"), { words: "Handed over", tone: "work" });
@@ -346,12 +347,18 @@ test("a queued launch says what it waits for, once", () => {
   assert.deepEqual(autopilotQueuedSays("on", queued[0]), {
     words: "Waiting for a free slot",
     reason: "a pipeline already runs in this repository",
+    tone: "info",
   });
   assert.deepEqual(autopilotQueuedSays("paused", queued[0]), {
     words: "Waiting: paused",
     reason: "P0",
+    tone: "you",
   });
 
   const [unsaid] = autopilotRows({ pending: [launch], entries: [] }).queued;
-  assert.deepEqual(autopilotQueuedSays("on", unsaid), { words: "Waiting to start", reason: "P0" });
+  assert.deepEqual(autopilotQueuedSays("on", unsaid), {
+    words: "Waiting to start",
+    reason: "P0",
+    tone: "info",
+  });
 });

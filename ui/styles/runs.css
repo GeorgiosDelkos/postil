@@ -376,11 +376,11 @@
 }
 
 .run-thread-state.pr-open {
-  color: var(--added);
+  color: var(--accent);
 }
 
 .run-thread-state.pr-merged {
-  color: var(--accent);
+  color: var(--added);
 }
 
 /* Where the thread's work is, under the bar. */
@@ -628,7 +628,7 @@
 }
 
 .plan-step.in_progress .plan-mark {
-  color: var(--note);
+  color: var(--accent);
 }
 
 .tool-verb {
@@ -1606,7 +1606,7 @@ body.resizing * {
   background: none;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  color: var(--accent);
+  color: var(--hippius);
   font: inherit;
   font-size: var(--fs-sm);
   text-align: left;
@@ -1616,7 +1616,7 @@ body.resizing * {
 
 .finding-memory:hover,
 .finding-memory:focus-visible {
-  border-color: var(--accent);
+  border-color: var(--hippius);
   outline: none;
 }
 

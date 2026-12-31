@@ -40,7 +40,7 @@ function questionForm(question, agent, answer) {
   fields.forEach((field, index) => form.append(fieldView(field, index, values)));
   const actions = el("div", "question-actions");
   const skip = plainButton("button", `Skip, let ${agent} decide`);
-  const send = el("button", "button primary tone-run");
+  const send = el("button", "button primary tone-you");
   send.type = "submit";
   send.append("Send answer", el("kbd", "", "⌘↵"));
   actions.append(skip, el("span", "spacer"), send);

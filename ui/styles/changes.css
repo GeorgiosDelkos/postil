@@ -302,7 +302,7 @@ button.changes-fold:focus-visible {
 }
 
 .changes-comment {
-  border-color: var(--accent-border);
+  border-color: color-mix(in srgb, var(--run) 36%, transparent);
 }
 
 .changes-comment > .note-where {
@@ -312,7 +312,7 @@ button.changes-fold:focus-visible {
 
 .changes-comment-word {
   flex: 1;
-  color: var(--accent);
+  color: var(--run);
 }
 
 .changes-comment-line {
@@ -517,11 +517,11 @@ body.focus-mode .code {
 }
 
 .quota-mini-fill.tone-warn {
-  background: var(--note);
+  background: var(--attention);
 }
 
 .quota-mini-fill.tone-critical {
-  background: var(--attention);
+  background: var(--removed);
 }
 
 .usage-note {
@@ -540,7 +540,7 @@ body.focus-mode .code {
 }
 
 .usage-note.is-error {
-  color: var(--attention);
+  color: var(--removed);
 }
 
 .quota-track {
@@ -558,11 +558,11 @@ body.focus-mode .code {
 }
 
 .quota-fill.tone-warn {
-  background: var(--note);
+  background: var(--attention);
 }
 
 .quota-fill.tone-critical {
-  background: var(--attention);
+  background: var(--removed);
 }
 
 /* Team memory: the tray's Memory tab and a memory's dialog (memory-tab.js, memory-dialog.js) */
@@ -670,8 +670,8 @@ body.focus-mode .code {
   margin-right: 6px;
   padding: 0 8px;
   font-size: var(--fs-sm);
-  color: var(--accent);
-  border-color: var(--accent);
+  color: var(--hippius);
+  border-color: var(--hippius);
 }
 
 /* Inline find-in-file and find-in-diff highlights and toggle controls. */
@@ -682,7 +682,7 @@ body.focus-mode .code {
 }
 
 mark.find-hit {
-  background: var(--note-wash);
+  background: var(--info-wash);
   color: inherit;
   border-radius: 2px;
   padding: 0 1px;

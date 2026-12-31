@@ -65,19 +65,20 @@ export function autopilotRule(rule) {
   return Object.hasOwn(RULES, rule) ? RULES[rule] : plainWords(rule);
 }
 
-// What came of a rule's match, and its colour: sage for what was started, amber for what
-// waits or is left to the engineer, red for what failed, grey for what was passed over.
+// What came of a rule's match, and its colour: sage for what was started, steel for what waits
+// by itself, orange for what waits for the engineer or is left to them, red for what failed,
+// grey for what was passed over.
 const OUTCOMES = {
   launched: ["Started", "work"],
-  deferredQuota: ["Waiting for quota", "you"],
-  deferredConcurrency: ["Waiting for a free slot", "you"],
+  deferredQuota: ["Waiting for quota", "info"],
+  deferredConcurrency: ["Waiting for a free slot", "info"],
   deferredPlanGate: ["Waiting for your approval", "you"],
   deferredUnknownUser: ["Waiting for your GitHub sign-in", "you"],
-  deferredEvaluation: ["Waiting for its evaluation", "you"],
-  deferredCiFix: ["Waiting for the fix of its checks", "you"],
-  deferredChecks: ["Waiting for its checks", "you"],
+  deferredEvaluation: ["Waiting for its evaluation", "info"],
+  deferredCiFix: ["Waiting for the fix of its checks", "info"],
+  deferredChecks: ["Waiting for its checks", "info"],
   deferredDisk: ["Waiting for disk space", "you"],
-  deferredDailyLimit: ["Waiting for the daily limit", "you"],
+  deferredDailyLimit: ["Waiting for the daily limit", "info"],
   deferredFirstCommit: ["Waiting for a first commit", "you"],
   // Also an issue that repeats another open one, which that one covers.
   skippedDuplicate: ["Skipped: already covered", "rest"],
@@ -101,7 +102,8 @@ const OUTCOMES = {
 // The colour a name this page has no words for suggests, the first that fits.
 const OUTCOME_TONES = [
   [/fail|error/i, "fail"],
-  [/defer|wait|block|queue/i, "you"],
+  [/block/i, "you"],
+  [/defer|wait|queue/i, "info"],
   [/skip|drop/i, "rest"],
 ];
 
@@ -196,16 +198,17 @@ export function autopilotRows(ap) {
   return { queued, done: entries.filter(isNews) };
 }
 
-// What a queued launch's row says: what it waits for, or, paused or off, why it would launch.
+// What a queued launch's row says, and its colour: what it waits for, or, paused or off, why it
+// would launch, which is then for the engineer to turn on.
 export function autopilotQueuedSays(state, { reason, wait }) {
-  if (state === "off") return { words: "Waiting: off", reason };
+  if (state === "off") return { words: "Waiting: off", reason, tone: "you" };
 
-  if (state === "paused") return { words: "Waiting: paused", reason };
+  if (state === "paused") return { words: "Waiting: paused", reason, tone: "you" };
 
-  if (!wait) return { words: "Waiting to start", reason };
+  if (!wait) return { words: "Waiting to start", reason, tone: "info" };
 
   return {
-    words: autopilotOutcome(wait.outcome).words,
+    ...autopilotOutcome(wait.outcome),
     reason: (wait.detail ?? "").replace(/^Deferred: /, "") || reason,
   };
 }

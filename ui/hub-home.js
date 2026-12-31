@@ -297,7 +297,7 @@ export function hubHome({
     });
     mine.dataset.focusKey = "dock-mine";
     mine.setAttribute("aria-pressed", String(ui.onlyMine));
-    const auto = iconButton("bolt", "", () => openSheet("autopilot"));
+    const auto = iconButton("bolt", "", () => openSheet("autopilot"), { kind: "auto" });
     auto.classList.add("hub-autopilot-btn");
     auto.dataset.focusKey = "dock-auto";
     auto.dataset.state = apState;
@@ -423,7 +423,13 @@ export function hubHome({
       },
       newPlan && { id: "new-plan", icon: "plan", label: "New plan", run: () => newPlan() },
       { id: "repos", icon: "layers", label: "Repositories", run: () => openSheet("repos") },
-      { id: "autopilot", icon: "bolt", label: "Autopilot", run: () => openSheet("autopilot") },
+      {
+        id: "autopilot",
+        icon: "bolt",
+        kind: "auto",
+        label: "Autopilot",
+        run: () => openSheet("autopilot"),
+      },
       {
         id: "activity",
         icon: "bell",

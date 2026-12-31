@@ -433,14 +433,11 @@ export function launchParts({
   }
 
   function runActs(item, pipe, { onJumpToStage, isActiveRepo }) {
-    const goBtn = plainButton("pill dock-main is-main tone-run");
+    const atGate = pipe.status === "awaitingGate";
+    const goBtn = plainButton(`pill dock-main is-main tone-${atGate ? "you" : "run"}`);
     goBtn.append(
-      uiIcon(pipe.status === "awaitingGate" ? "plan" : "activity"),
-      el(
-        "span",
-        "",
-        pipe.status === "awaitingGate" ? `Review Plan Gate (${pipe.id})` : `Open Run (${pipe.id})`,
-      ),
+      uiIcon(atGate ? "plan" : "activity"),
+      el("span", "", atGate ? `Review Plan Gate (${pipe.id})` : `Open Run (${pipe.id})`),
     );
     goBtn.addEventListener("click", () => {
       if (isActiveRepo && onJumpToStage) {
@@ -523,7 +520,9 @@ export function launchParts({
         : blocked
           ? "Start anyway"
           : "Implement";
-    const startBtn = el("button", leads && !blocked ? "pill dock-main is-main tone-run" : "pill");
+    const isReview = item.kind === "pullRequest" && ui.prMode !== "fix";
+    const lead = `pill dock-main is-main tone-${isReview ? "review" : "run"}`;
+    const startBtn = el("button", leads && !blocked ? lead : "pill");
     if (blocked) startBtn.title = `${blocked.title}: not recommended to start`;
     startBtn.type = "button";
     startBtn.disabled = ui.launching || (Boolean(ui.stagePreviewError) && !ui.customStages);
@@ -535,7 +534,7 @@ export function launchParts({
     const conflictsOnly = fix?.kind === "conflicts";
     const startLabel = conflictsOnly ? fix.labelBase : `${verb} · ${laneLabel(lane)}`;
     startBtn.append(
-      uiIcon(item.kind === "pullRequest" && ui.prMode !== "fix" ? "shieldCheck" : "play"),
+      uiIcon(isReview ? "shieldCheck" : "play"),
       el("span", "", ui.launching ? "Starting…" : startLabel),
     );
     if (fix) {

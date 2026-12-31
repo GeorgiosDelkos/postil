@@ -176,7 +176,7 @@ export function buildEndedElsewhereCard(item, { onRetry, onSwitchRepo, onTriage 
   }
 
   const lead = retries
-    ? mainPill("Retry", "refresh", onRetry)
+    ? mainPill("Retry", "refresh", onRetry, "run")
     : mainPill("Pick a lane", "arrowRight", onTriage, "run");
 
   return { nodes, acts: [switchPill(item, onSwitchRepo), lead] };

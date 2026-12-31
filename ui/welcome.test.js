@@ -187,7 +187,7 @@ test("a run in progress offers to keep it running or stop it, and sends the choi
     assert.deepEqual(
       actions.map((button) => [button.textContent, button.className]),
       [
-        ["Keep it running and open", "button primary"],
+        ["Keep it running and open", "button primary tone-you"],
         ["Stop the run and open", "button"],
       ],
     );

@@ -73,6 +73,7 @@
   /* Lines a run added and removed, and a run that needs the engineer. */
   --added: #a8c98c;
   --added-wash: rgb(168 201 140 / 9%);
+  --added-border: color-mix(in srgb, var(--added) 34%, transparent);
   --removed: #d98c8c;
   --removed-wash: rgb(217 140 140 / 9%);
   --removed-border: rgb(217 140 140 / 34%);
@@ -112,6 +113,7 @@
   /* Hotter than a note's gold, so that what waits for the engineer is never read as a note. */
   --attention: #f08a4b;
   --attention-border: rgb(240 138 75 / 36%);
+  --attention-wash: color-mix(in srgb, var(--attention) 10%, transparent);
 
   --glow-fill: 16%;
   --glow-fill-hover: 24%;
@@ -1553,7 +1555,7 @@ body.tray-collapsed > #divider-tray {
   align-items: center;
   gap: 4px;
   margin-right: 8px;
-  color: var(--accent);
+  color: var(--hippius);
 }
 
 .memory-loading .ui-icon {

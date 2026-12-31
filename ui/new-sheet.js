@@ -143,6 +143,7 @@ export function openNewSheet({
       : [titleField, bodyField, ...(planner ? [planner.node] : []), labelsField],
     tools,
     action: whole ? "Write it" : "Create",
+    tone: kind,
     actionBusy: whole ? "Starting…" : "Creating…",
     isDraft: () => Boolean(typed().title.trim() || bodyField.value.trim()),
     submit() {

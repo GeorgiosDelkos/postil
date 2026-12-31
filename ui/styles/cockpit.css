@@ -266,6 +266,22 @@ body.hub-mode:not(.no-project) .top-bar .repo-pill {
   color: var(--kind);
 }
 
+/* In a row or under a heading, the same: the state is in the words beside it. */
+:is(.sheet-row.is-link, .row-line, .review-rows > .sheet-row, .brief-issue > summary)
+  > .ui-icon[data-kind],
+.brief-section-head > .ui-icon[data-kind] {
+  color: var(--kind);
+}
+
+/* In a light, whose ring and glow are its state's; dim where it is at rest, as on the spine. */
+:is(.hero, .lamp) .orb > .ui-icon[data-kind] {
+  color: var(--kind);
+}
+
+:is(.hero, .lamp).tone-rest .orb > .ui-icon[data-kind] {
+  color: color-mix(in srgb, var(--kind) 55%, var(--text-muted));
+}
+
 /* The open one: a wash of its colour. */
 :is(.top-views, .sidebar-modes, .tray-tabs, .sheet-middle, .peeks, .detail-tabs, .dock)
   :is(.icon-button, .detail-tab)[data-kind]:is(
@@ -613,7 +629,7 @@ body.hub-mode:not(.no-project) .top-bar .repo-pill {
   height: 16px;
   padding: 0 4px;
   border-radius: var(--radius-control);
-  background: var(--attention);
+  background: var(--info);
   color: var(--canvas);
   font-size: 10px;
   font-weight: 600;
@@ -2696,7 +2712,7 @@ button.sheet-row:hover {
 .brief-section-head > .ui-icon {
   width: 16px;
   height: 16px;
-  color: var(--info);
+  color: var(--text-muted);
 }
 
 .brief-section-head strong {
@@ -3541,8 +3557,8 @@ button.sheet-row:hover {
 }
 
 .dock-say .dictation-btn.recording {
-  background: color-mix(in srgb, var(--removed) 18%, transparent);
-  color: var(--removed);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
 }
 
 .dock-drawer .select,
@@ -4470,7 +4486,7 @@ body.welcome-mode > .hub {
 }
 
 .project-remove {
-  --c: var(--map);
+  --c: var(--text-muted);
   position: absolute;
   top: calc(50% - var(--control-sm) / 2);
   right: 12px;

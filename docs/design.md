@@ -110,7 +110,10 @@ Rules for this app:
      of what the stage makes and its ring in the colour of its state. A stage that is done
      keeps its icon and gains a small check on its ring, so that the stages are known by their
      colours at every moment (asked for by the owner on 2026-12-31), and the work on a lane of
-     the timeline, and the way between an item's stages, is a line in the stage's ink.
+     the timeline, and the way between an item's stages, is a line in the stage's ink. The
+     light of an item's card and of a lamp follows the same rule: an icon with a kind keeps its
+     ink inside a ring in the state's colour, and one with none (a check, a cross) takes the
+     state's.
   2. *One hue, one meaning.* The lights: orange (`--attention`) waits for the engineer, sage
      is work under way, green is done, red has failed, and steel (`--info`) only informs or
      waits by itself. The inks: gold (`--note`) for a note, cyan (`--run`) for a run and the
@@ -118,7 +121,9 @@ Rules for this app:
      request, rose (`--review`) for a review, teal (`--plan`) for a plan, orchid (`--map`) for
      the map, Hippius's blue for memory, yellow (`--auto`) for what Autopilot started, and
      green for changes, shared with "done" on purpose, since an added line is green.
-     `--attention` is hotter than a note's gold so that the two are never read as one.
+     `--attention` is hotter than a note's gold so that the two are never read as one, and a
+     warning is orange, never gold. A launch in Autopilot's queue that waits for quota, a free
+     slot or a check is steel; one that waits for an answer, a commit or disk space is orange.
   3. *Strengths by formula.* A hue's border, wash and glow are mixed from its one variable, so
      a third theme stays a new list of hues.
   4. *Grey is for rest and for verbs.* What has no state, and the icon of an action, are
@@ -126,8 +131,8 @@ Rules for this app:
   5. *A button wears what it makes.* A primary button (`.pill.is-main`, `.button.primary`)
      takes the `tone-` class of what it makes: Send makes a run, Review a review, Open PR and
      Merge are of the pull request, Analyze makes the map, a note's Save is gold, Apply is
-     green. One that answers what waits for the engineer is orange, and one that makes nothing
-     with a kind (Done, Add repository, Switch to) is near white.
+     green, Start on a plan is a run's. One that answers what waits for the engineer is orange,
+     and one that makes nothing with a kind (Done, Add repository, Switch to) is near white.
 
   The icon that is open has a wash of its colour. Three things have a colour that is neither
   a kind nor a state, and it is used for nothing else: a repository's (`--repo-1` to

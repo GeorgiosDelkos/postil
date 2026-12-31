@@ -7,10 +7,10 @@ import { carriedEffort, effortView } from "./effort.js";
 import { checkState, isFailingCheck, prNumberOf } from "./runs-overview.js";
 
 export const PRIORITY_META = {
-  P0: { id: "P0", label: "P0 · Critical", tone: "attention" },
-  P1: { id: "P1", label: "P1 · High", tone: "note" },
-  P2: { id: "P2", label: "P2 · Medium", tone: "accent" },
-  P3: { id: "P3", label: "P3 · Low", tone: "muted" },
+  P0: { id: "P0", label: "P0 · Critical", tone: "fail" },
+  P1: { id: "P1", label: "P1 · High", tone: "you" },
+  P2: { id: "P2", label: "P2 · Medium", tone: "rest" },
+  P3: { id: "P3", label: "P3 · Low", tone: "rest" },
 };
 
 export const LANES = ["easy", "middle", "hard", "custom"];

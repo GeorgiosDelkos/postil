@@ -280,7 +280,7 @@ body.hub-mode > .divider {
   border-radius: var(--radius-sm);
   border: 1px solid var(--attention-border);
   border-left: 3px solid var(--attention);
-  background: var(--note-wash);
+  background: var(--attention-wash);
   color: var(--text);
   font-size: var(--fs-sm);
   line-height: 1.5;
@@ -302,7 +302,7 @@ body.hub-mode > .divider {
 }
 
 .hub-banner.tone-done {
-  border-color: var(--accent-border);
+  border-color: var(--added-border);
   border-left-color: var(--added);
   background: var(--added-wash);
 }
@@ -345,6 +345,7 @@ body.hub-mode > .divider {
   line-height: 1.25;
 }
 
+/* How pressing the item is, in the light its `tone-` class sets. */
 .hub-eval-card {
   display: flex;
   flex-direction: column;
@@ -353,23 +354,7 @@ body.hub-mode > .divider {
   border-radius: var(--radius-md);
   background: var(--card);
   border: 1px solid var(--border);
-  border-left: 3px solid var(--accent);
-}
-
-.hub-eval-card.tone-attention {
-  border-left-color: var(--attention);
-}
-
-.hub-eval-card.tone-note {
-  border-left-color: var(--note);
-}
-
-.hub-eval-card.tone-accent {
-  border-left-color: var(--accent);
-}
-
-.hub-eval-card.tone-muted {
-  border-left-color: var(--border-strong);
+  border-left: 3px solid var(--c);
 }
 
 .hub-eval-top {
@@ -388,19 +373,7 @@ body.hub-mode > .divider {
   font-variant-numeric: tabular-nums;
   font-size: var(--fs-xs);
   font-weight: 600;
-  color: var(--text-soft);
-}
-
-.hub-eval-score.tone-attention {
-  color: var(--attention);
-}
-
-.hub-eval-score.tone-note {
-  color: var(--note);
-}
-
-.hub-eval-score.tone-accent {
-  color: var(--accent);
+  color: var(--c);
 }
 
 .hub-score-track {
@@ -415,23 +388,7 @@ body.hub-mode > .divider {
 .hub-score-fill {
   height: 100%;
   border-radius: var(--radius-control);
-  background: var(--accent);
-}
-
-.hub-score-fill.tone-attention {
-  background: var(--attention);
-}
-
-.hub-score-fill.tone-note {
-  background: var(--note);
-}
-
-.hub-score-fill.tone-accent {
-  background: var(--accent);
-}
-
-.hub-score-fill.tone-muted {
-  background: var(--text-muted);
+  background: var(--c);
 }
 
 .hub-insp-text {
@@ -532,7 +489,7 @@ body.hub-mode > .divider {
 }
 
 .hub-prose h4 {
-  color: var(--accent);
+  color: var(--text-soft);
 }
 
 .hub-prose h5 {
@@ -989,7 +946,7 @@ body.hub-mode > .divider {
 .md-inline mark {
   padding: 0 3px;
   border-radius: 3px;
-  background: var(--note-wash);
+  background: var(--info-wash);
   color: var(--text-strong);
 }
 
@@ -1135,7 +1092,7 @@ body.hub-mode > .divider {
 
 .hub-prose .md-alert-tip,
 .run-message .md-alert-tip {
-  border-color: var(--accent-border);
+  border-color: var(--added-border);
   border-left-color: var(--added);
   background: var(--added-wash);
 }
@@ -1152,14 +1109,14 @@ body.hub-mode > .divider {
 
 .hub-prose .md-alert-important,
 .run-message .md-alert-important {
-  border-color: var(--map-border);
-  border-left-color: var(--map);
-  background: var(--map-wash);
+  border-color: var(--border-strong);
+  border-left-color: var(--text-strong);
+  background: var(--card);
 }
 
 .hub-prose .md-alert-important .md-alert-title,
 .run-message .md-alert-important .md-alert-title {
-  color: var(--map);
+  color: var(--text-strong);
 }
 
 .hub-prose .md-alert-important .md-alert-title::before,
@@ -1170,13 +1127,13 @@ body.hub-mode > .divider {
 .hub-prose .md-alert-warning,
 .run-message .md-alert-warning {
   border-color: var(--attention-border);
-  border-left-color: var(--note);
-  background: var(--note-wash);
+  border-left-color: var(--attention);
+  background: var(--attention-wash);
 }
 
 .hub-prose .md-alert-warning .md-alert-title,
 .run-message .md-alert-warning .md-alert-title {
-  color: var(--note);
+  color: var(--attention);
 }
 
 .hub-prose .md-alert-warning .md-alert-title::before,
@@ -1407,14 +1364,14 @@ body.hub-mode > .divider {
   border-radius: var(--radius-md);
   background: var(--card);
   border: 1px solid var(--border);
-  border-left: 2px solid var(--accent);
+  border-left: 2px solid var(--hippius);
   font-size: var(--fs-sm);
 }
 
 .hub-mem-id {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
-  color: var(--accent);
+  color: var(--hippius);
 }
 
 .hub-chip-row {
@@ -1468,11 +1425,6 @@ body.hub-mode > .divider {
 .hub-ai-rel.tone-attention {
   color: var(--attention);
   border-color: var(--attention);
-}
-
-.hub-ai-rel.tone-note {
-  color: var(--note);
-  border-color: var(--note);
 }
 
 .hub-ai-rel.tone-muted {
@@ -1540,7 +1492,7 @@ body.hub-mode > .divider {
 
 .hub-roster-error {
   font-size: var(--fs-sm);
-  color: var(--attention);
+  color: var(--removed);
   overflow-wrap: anywhere;
 }
 
@@ -1570,7 +1522,7 @@ body.hub-mode > .divider {
 .plan-path {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
-  color: var(--accent);
+  color: var(--code);
 }
 
 /* What an option of an implementer's decision costs, under the option it names. */
@@ -1607,7 +1559,7 @@ body.hub-mode > .divider {
   font-variant-numeric: tabular-nums;
   font-size: var(--fs-xs);
   font-weight: 600;
-  color: var(--note);
+  color: var(--text-strong);
 }
 
 .proposal-list {
@@ -1728,8 +1680,9 @@ body.hub-mode > .divider {
   font-size: var(--fs-xs);
 }
 
-/* Why launches are held for a quota (#346): in the colour of what waits for you. */
-.hub-ap-quota-note {
+/* Why launches are held (#346, #368, #381): steel for what waits by itself, orange for what waits
+   for you. */
+.hub-ap-note[class*="tone-"] {
   color: var(--c);
 }
 
@@ -1766,7 +1719,7 @@ body.hub-mode > .divider {
 }
 
 .hub-ai-close-btn:hover:not(:disabled) {
-  background: var(--note-wash);
+  background: var(--attention-wash);
   color: var(--attention);
 }
 

@@ -142,7 +142,8 @@ export function diagramRun({ view, strip, runs, diagrams, load, render, onError 
       };
     }
 
-    const problemText = (text) => el("span", "map-run-status map-run-problem", text);
+    const problemText = (text, failed = "") =>
+      el("span", `map-run-status map-run-problem${failed}`, text);
     if (view.check?.state === "blocked") {
       const { reason } = view.check;
 
@@ -156,7 +157,10 @@ export function diagramRun({ view, strip, runs, diagrams, load, render, onError 
     return {
       key: `ended:${ended.id}:${problem}:${Boolean(view.retry)}`,
       build: () => {
-        const parts = [problemText(problem), stripButton("Open run", () => runs.openRun(ended.id))];
+        const parts = [
+          problemText(problem, " is-failed"),
+          stripButton("Open run", () => runs.openRun(ended.id)),
+        ];
         if (view.retry) {
           const { route, request } = view.retry;
           parts.push(stripButton("Retry", () => startRun(route, request)));
