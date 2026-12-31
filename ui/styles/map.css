@@ -120,8 +120,8 @@
   text-overflow: ellipsis;
   cursor: pointer;
   transition:
-    background-color 80ms linear,
-    color 80ms linear;
+    background-color var(--t-instant) linear,
+    color var(--t-instant) linear;
 }
 
 .map-crumb:hover {
@@ -182,8 +182,8 @@
   font-weight: 500;
   cursor: pointer;
   transition:
-    background-color 120ms ease,
-    color 120ms ease;
+    background-color var(--t-fast) var(--ease),
+    color var(--t-fast) var(--ease);
 }
 
 .map-kind:hover {
@@ -273,8 +273,8 @@
   font: inherit;
   cursor: pointer;
   transition:
-    background-color 80ms linear,
-    color 80ms linear;
+    background-color var(--t-instant) linear,
+    color var(--t-instant) linear;
 }
 
 .map-flow-chip-clear:hover,
@@ -307,7 +307,7 @@
   gap: 4px;
   padding-right: 2px;
   border-radius: var(--radius-sm);
-  transition: background-color 80ms linear;
+  transition: background-color var(--t-instant) linear;
 }
 
 .map-flow-item:hover {
@@ -373,7 +373,7 @@
   border-left: 4px solid currentColor;
   border-top: 3.5px solid transparent;
   border-bottom: 3.5px solid transparent;
-  transition: transform 80ms linear;
+  transition: transform var(--t-instant) linear;
 }
 
 .map-unmapped[open] > .map-unmapped-title::before {
@@ -402,8 +402,8 @@
   overflow-wrap: anywhere;
   cursor: pointer;
   transition:
-    background-color 80ms linear,
-    color 80ms linear;
+    background-color var(--t-instant) linear,
+    color var(--t-instant) linear;
 }
 
 .map-unmapped-file:hover {
@@ -620,8 +620,8 @@
   line-height: 1;
   cursor: pointer;
   transition:
-    background-color 80ms linear,
-    color 80ms linear;
+    background-color var(--t-instant) linear,
+    color var(--t-instant) linear;
 }
 
 .map-zoom-btn:hover {
@@ -636,7 +636,7 @@
 
 .map-zoom-fit {
   min-width: 42px;
-  font: var(--fs-xs) var(--font-mono);
+  font: var(--fs-xs) var(--font-ui);
   font-variant-numeric: tabular-nums;
 }
 
@@ -785,14 +785,14 @@
   stroke: color-mix(in srgb, var(--place) 32%, transparent);
   stroke-width: 1;
   transition:
-    fill 120ms ease,
-    stroke 120ms ease;
+    fill var(--t-fast) var(--ease),
+    stroke var(--t-fast) var(--ease);
 }
 
 .map-group-head {
   cursor: pointer;
   outline: none;
-  transition: opacity 120ms ease;
+  transition: opacity var(--t-fast) var(--ease);
 }
 
 .map-group-head.dimmed {
@@ -804,8 +804,8 @@
   stroke: color-mix(in srgb, var(--place) 34%, transparent);
   stroke-width: 1;
   transition:
-    fill 120ms ease,
-    stroke 120ms ease;
+    fill var(--t-fast) var(--ease),
+    stroke var(--t-fast) var(--ease);
 }
 
 .map-group-dot {
@@ -838,7 +838,7 @@
 
 /* Edges: a line of light from the ink of one end to the ink of the other. */
 .map-edge {
-  transition: opacity 120ms ease;
+  transition: opacity var(--t-fast) var(--ease);
 }
 
 .map-edge.dimmed {
@@ -859,8 +859,8 @@
   stroke-linejoin: round;
   pointer-events: none;
   transition:
-    stroke-width 120ms ease,
-    opacity 120ms ease;
+    stroke-width var(--t-fast) var(--ease),
+    opacity var(--t-fast) var(--ease);
 }
 
 .map-edge[class*="kind-"] :is(.map-edge-glow, .map-edge-line) {
@@ -941,7 +941,7 @@
 .map-node {
   cursor: pointer;
   outline: none;
-  transition: opacity 120ms ease;
+  transition: opacity var(--t-fast) var(--ease);
 }
 
 .map-node.dimmed {
@@ -962,15 +962,15 @@
   stroke: color-mix(in srgb, var(--ink) 34%, var(--border));
   stroke-width: 1;
   transition:
-    fill 120ms ease,
-    stroke 120ms ease,
-    stroke-width 120ms ease;
+    fill var(--t-fast) var(--ease),
+    stroke var(--t-fast) var(--ease),
+    stroke-width var(--t-fast) var(--ease);
 }
 
 .map-node-sheen,
 .map-node-halo {
   pointer-events: none;
-  transition: opacity 120ms ease;
+  transition: opacity var(--t-fast) var(--ease);
 }
 
 .map-node-halo {
@@ -981,7 +981,7 @@
   fill: color-mix(in srgb, var(--ink) var(--glow-fill), var(--surface));
   stroke: color-mix(in srgb, var(--ink) 72%, transparent);
   stroke-width: 1.5;
-  transition: stroke 120ms ease;
+  transition: stroke var(--t-fast) var(--ease);
 }
 
 .map-node-icon {
@@ -1393,7 +1393,7 @@ body.keyboard-input .map-node:focus .map-node-box {
   background: var(--accent);
   transform-origin: bottom center;
   transform: scaleY(calc(0.25 + var(--level, 0) * 0.75));
-  transition: transform 60ms linear;
+  transition: transform var(--t-instant) linear;
 }
 
 .dictation-btn.recording .dictation-meter {

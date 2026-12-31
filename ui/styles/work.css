@@ -46,7 +46,7 @@
   height: 24px;
   padding: 0 5px;
   border: 1px solid var(--border-strong);
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   background: var(--raised);
   color: var(--text-strong);
   font:
@@ -148,8 +148,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   transition:
-    background-color 120ms ease,
-    color 120ms ease;
+    background-color var(--t-fast) var(--ease),
+    color var(--t-fast) var(--ease);
 }
 
 .work-crumb-btn:hover {
@@ -211,8 +211,8 @@
   text-align: left;
   cursor: pointer;
   transition:
-    background-color 80ms linear,
-    border-color 80ms linear;
+    background-color var(--t-instant) linear,
+    border-color var(--t-instant) linear;
 }
 
 .runs-card:hover {
@@ -376,10 +376,9 @@
   min-width: 20px;
   height: 20px;
   padding: 0 7px;
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   background: var(--surface);
   border: 1px solid var(--border);
-  font-family: var(--font-mono);
   font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
   color: var(--text-soft);
@@ -450,8 +449,8 @@
   text-align: left;
   cursor: pointer;
   transition:
-    background-color 120ms ease,
-    border-color 120ms ease;
+    background-color var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease);
 }
 
 .runs-stage-card.stage-completed {
@@ -496,7 +495,7 @@
 }
 
 .runs-stage-state {
-  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: var(--fs-xs);
   color: var(--text-muted);
 }
@@ -565,8 +564,8 @@
   font-size: var(--fs-xs);
   cursor: pointer;
   transition:
-    background-color 120ms ease,
-    border-color 120ms ease;
+    background-color var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease);
 }
 
 .runs-note-chip:hover:not(:disabled) {
@@ -698,8 +697,8 @@
   text-align: left;
   cursor: pointer;
   transition:
-    background-color 120ms ease,
-    border-color 120ms ease;
+    background-color var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease);
 }
 
 .runs-tool-row:hover {
@@ -747,8 +746,8 @@
   border-radius: var(--radius-md);
   overflow: hidden;
   transition:
-    opacity 120ms ease,
-    border-color 120ms ease;
+    opacity var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease);
 }
 
 .runs-finding-card:hover {
@@ -864,9 +863,9 @@
   cursor: pointer;
   text-align: left;
   transition:
-    background-color 120ms ease,
-    border-color 120ms ease,
-    color 120ms ease;
+    background-color var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease),
+    color var(--t-fast) var(--ease);
 }
 
 .runs-finding-where.is-link:hover {

@@ -44,8 +44,8 @@
   background: transparent;
   cursor: pointer;
   transition:
-    background-color 100ms ease,
-    border-color 100ms ease;
+    background-color var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease);
 }
 
 .postil-check:hover:not(:disabled) {
@@ -214,8 +214,8 @@ body.hub-mode > .divider {
   justify-content: space-between;
   font-size: var(--fs-xs);
   transition:
-    background-color 80ms linear,
-    border-color 80ms linear;
+    background-color var(--t-instant) linear,
+    border-color var(--t-instant) linear;
 }
 
 .hub-wb-stage-controls > .slot-agent:hover,
@@ -385,7 +385,7 @@ body.hub-mode > .divider {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--text-soft);
@@ -406,7 +406,7 @@ body.hub-mode > .divider {
 .hub-score-track {
   width: 44px;
   height: 4px;
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   background: var(--border);
   overflow: hidden;
   display: inline-flex;
@@ -414,7 +414,7 @@ body.hub-mode > .divider {
 
 .hub-score-fill {
   height: 100%;
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   background: var(--accent);
 }
 
@@ -1481,7 +1481,7 @@ body.hub-mode > .divider {
 
 .hub-ai-eval-meta {
   color: var(--text-muted);
-  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .hub-ai-eval-summary {
@@ -1604,7 +1604,7 @@ body.hub-mode > .divider {
 }
 
 .plan-verdict {
-  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--note);
@@ -1626,8 +1626,8 @@ body.hub-mode > .divider {
   border: 1px solid var(--border);
   cursor: pointer;
   transition:
-    background-color 120ms ease,
-    border-color 120ms ease;
+    background-color var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease);
 }
 
 .proposal-item:hover {
@@ -1820,6 +1820,6 @@ body.hub-mode > .divider {
   width: 100%;
   min-height: 72px;
   padding: 12px 16px;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   resize: vertical;
 }
