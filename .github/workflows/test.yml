@@ -25,14 +25,15 @@ jobs:
   # Whether a push to main is the merge of a pull request whose head has the very same files and
   # passed: `same` is then "true", and nothing is built and tested a second time, which would
   # keep the few macOS runners from the next pull request. It is not when main had moved on
-  # since the branch was cut, or when what the build cache is kept by changed, since only main
-  # writes that cache. A pull request skips this job, and so runs the others.
+  # since the branch was cut, or when what the build cache is kept by changed or the cache is
+  # gone or older than that, since only main writes it. A pull request skips this job, and so runs the others.
   tested:
     if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     name: tested already
     timeout-minutes: 5
     permissions:
+      actions: read # lists the caches
       contents: read
       statuses: read
     outputs:
@@ -65,6 +66,23 @@ jobs:
             echo "What the build cache is kept by may have changed."
             exit 0
           fi
+          # The last change of what the cache is kept by: a cache from before it, left by a run
+          # that failed since, is written again, as is one GitHub let go.
+          changed=
+          for path in Cargo.lock Cargo.toml rust-toolchain.toml .github/workflows/test.yml; do
+            at=$(gh api "repos/$REPO/commits?sha=$SHA&path=$path&per_page=1" \
+              --jq '.[0].commit.committer.date // empty')
+            if [[ "$at" > "$changed" ]]; then changed=$at; fi
+          done
+          for job in test page-e2e; do
+            query="ref=refs/heads/main&key=v0-rust-$job-&sort=created_at&direction=desc&per_page=1"
+            cached=$(gh api "repos/$REPO/actions/caches?$query" \
+              --jq '.actions_caches[0].created_at // empty')
+            if [[ ! "$cached" > "$changed" ]]; then
+              echo "The build cache of $job is missing or older than $changed."
+              exit 0
+            fi
+          done
           echo "Tested as $head."
           echo "same=true" >>"$GITHUB_OUTPUT"
   test:
