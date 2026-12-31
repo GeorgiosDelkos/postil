@@ -5220,6 +5220,26 @@ test("with two repositories, the one not open shows its whole plan in place, dis
   assert.match(await said.innerText(), /@bob .*Use one lock[^]*@eve .*not given to the agents/);
   assert.doesNotMatch(await said.innerText(), /Older/);
 
+  // Changed by hand there too, in its repository, with what was written and unticked kept.
+  const edits = [];
+  await page.route(/\/api\/lane\/plan\/edit/, (route) => {
+    const body = JSON.parse(route.request().postData());
+    edits.push(new URL(route.request().url()).searchParams.get("repo"));
+
+    return route.fulfill({ json: { ...pipeline(), plan: body.plan, planEdited: true } });
+  });
+  const words = sheet.getByLabel("Instructions for the planner or the implementer");
+  await words.fill("Keep it small.");
+  await sheet.getByRole("checkbox").check();
+  await sheet.getByRole("button", { name: "Edit the plan" }).click();
+  await sheet.getByLabel("Risks, one per line").fill("A slow reader");
+  await sheet.getByRole("button", { name: "Save", exact: true }).click();
+  await sheet.locator("li", { hasText: "A slow reader" }).waitFor();
+  await sheet.getByText("You edited the plan since it was judged.").waitFor();
+  assert.equal(await words.inputValue(), "Keep it small.");
+  assert.ok(await sheet.getByRole("checkbox").isChecked());
+  assert.deepEqual(edits, ["/api"]);
+
   // Discarded there, held or clicked twice, by the repository the body names.
   const discard = sheet.getByRole("button", { name: "Discard the plan" });
   await discard.click();
@@ -13352,6 +13372,97 @@ test("a Plan Gate approved with instructions sends them, and its box no longer h
   assert.equal(approved[0].extraInstructions, "Keep the old lock for reads.");
 
   // Sent: the gate is gone, and so is the draft.
+  await page.evaluate(() => window.postil.menu("quit"));
+  await page.waitForFunction(() => window.posted.includes("quit"));
+});
+
+// The judge failed: the plan is changed by hand, the judge skipped, and the gate that opens shows
+// the plan as it was saved.
+test("a plan whose judge failed is edited in place, and approved without the judge", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const plan = {
+    summary: "Split the lock in two.",
+    approach: "Two locks.",
+    steps: [{ path: "src/slot.rs", change: "Take the read lock first." }],
+    invariants: [],
+    risks: [],
+    tests: [],
+  };
+  let pipeline = {
+    ...GATE,
+    status: "failed",
+    plan,
+    stages: [
+      { kind: "plan", label: "Planner", status: "completed", runId: "R-gate" },
+      { kind: "planJudge", label: "Judge", status: "failed", runId: null, error: "Sign in" },
+      { kind: "implement", label: "Implementer", status: "pending", runId: null },
+    ],
+  };
+  const sent = [];
+  let refuse = true;
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [pipeline] }));
+  await page.route("**/api/lane/plan/edit", (route) => {
+    const body = JSON.parse(route.request().postData());
+    sent.push(body);
+    if (refuse) {
+      refuse = false;
+
+      return route.fulfill({ status: 409, body: "the plan changed" });
+    }
+    pipeline = { ...pipeline, plan: body.plan, planEdited: true };
+
+    return route.fulfill({ json: pipeline });
+  });
+  await page.route("**/api/lane/plan/skip-judge", (route) => {
+    const [first, judge, build] = pipeline.stages;
+    const stages = [first, { ...judge, status: "skipped", error: null }, build];
+    pipeline = { ...pipeline, status: "awaitingGate", stages };
+
+    return route.fulfill({ json: pipeline });
+  });
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor({ state: "attached" });
+  await page.evaluate(() => {
+    window.posted = [];
+    window.ipc.postMessage = (message) => window.posted.push(message);
+  });
+  await openWorkView(page);
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await openLane(page, { hasText: "Split the slot lock" });
+  await view.getByRole("button", { name: "Retry" }).waitFor();
+  await view.getByRole("button", { name: "Edit the plan" }).click();
+  const steps = view.getByLabel("Steps, one per line");
+  assert.equal(await steps.inputValue(), "src/slot.rs — Take the read lock first.");
+  await steps.fill("src/slot.rs — Take the write lock first.");
+
+  // Drawn again meanwhile, it keeps what was typed, and a quit is held for it.
+  pipeline = { ...pipeline, planReply: "Read again" };
+  await page.evaluate(() => window.postil.runChanged());
+  await page.evaluate(() => window.postil.menu("quit"));
+  await page.getByText("Save or clear your draft in Hub before quitting.").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.posted), []);
+
+  // Refused, it stays to be saved again.
+  const save = view.getByRole("button", { name: "Save", exact: true });
+  await save.click();
+  await page.getByText("the plan changed").waitFor();
+  assert.equal(await steps.inputValue(), "src/slot.rs — Take the write lock first.");
+  await save.click();
+  await steps.waitFor({ state: "detached" });
+  const change = { path: "src/slot.rs", change: "Take the write lock first." };
+  assert.deepEqual(sent[1], { pipeline: "R-gate", was: plan, plan: { ...plan, steps: [change] } });
+
+  await view.getByRole("button", { name: "Skip the judge" }).click();
+  await view.getByText("Take the write lock first.").waitFor();
+  await view.getByText("Edited by you").waitFor();
+  await view.getByRole("button", { name: "Approve" }).waitFor();
+
+  // Changed again at the gate and left: the plan stands as saved.
+  await view.getByRole("button", { name: "Edit the plan" }).click();
+  await steps.fill("Nothing");
+  await view.getByRole("button", { name: "Cancel" }).click();
+  await view.getByText("Take the write lock first.").waitFor();
+  assert.equal(sent.length, 2);
   await page.evaluate(() => window.postil.menu("quit"));
   await page.waitForFunction(() => window.posted.includes("quit"));
 });

@@ -19,7 +19,8 @@ use crate::hub::CheckedOut;
 use crate::lane::{self, Lane, WorkKind};
 use crate::repo::Repo;
 use crate::run::pipeline::{
-    ApproveGateRequest, IssueWords, PipelineRun, ReviseGateRequest, StartPipelineRequest,
+    ApproveGateRequest, EditPlanRequest, IssueWords, PipelineRun, ReviseGateRequest,
+    StartPipelineRequest,
 };
 use crate::settings::Settings;
 
@@ -51,7 +52,7 @@ fn for_page(pipeline: &PipelineRun) -> Cow<'_, PipelineRun> {
     Cow::Owned(shown)
 }
 
-/// The body of `POST /api/lane/retry`.
+/// The body of `POST /api/lane/retry` and `/api/lane/plan/skip-judge`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RetryPipelineBody {
@@ -794,6 +795,17 @@ impl Site {
                 "POST {\"pipeline\": \"R1\", \"repo\": \"...\"}",
                 || self.discard_lane_gate(body),
             ),
+            "/api/lane/plan/edit" => on(
+                method,
+                &Method::POST,
+                "POST {\"pipeline\": \"R1\", \"was\": {...}, \"plan\": {...}}",
+                || self.edit_lane_plan(query, body),
+            ),
+            "/api/lane/plan/skip-judge" => {
+                on(method, &Method::POST, "POST {\"pipeline\": \"R1\"}", || {
+                    self.skip_lane_judge(query, body)
+                })
+            }
             "/api/lane/retry" => on(method, &Method::POST, "POST {\"pipeline\": \"R1\"}", || {
                 self.retry_lane(query, body)
             }),
@@ -1004,6 +1016,42 @@ impl Site {
         Ok(to_json(&pipeline))
     }
 
+    /// The reply to `POST /api/lane/plan/edit`: the pipeline with the plan in the body in place
+    /// of its own.
+    fn edit_lane_plan(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
+        let request: EditPlanRequest = parse_body(body, Error::BadRequest)?;
+        let pipeline = self.runner_in(query, true)?.edit_pipeline_plan(request)?;
+
+        Ok(to_json(&pipeline))
+    }
+
+    /// The reply to `POST /api/lane/plan/skip-judge`: the pipeline in the body, which ended at
+    /// its plan's judge, now at its Plan Gate.
+    fn skip_lane_judge(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
+        let request: RetryPipelineBody = parse_body(body, Error::BadRequest)?;
+        let runner = self.runner_in(query, true)?;
+        self.refuse_beside_pr(&runner, &request.pipeline)?;
+        let pipeline = runner.skip_plan_judge(&request.pipeline)?;
+
+        Ok(to_json(&pipeline))
+    }
+
+    /// Refuses that pipeline `id` of `runner` goes on once its issue has a pull request.
+    fn refuse_beside_pr(&self, runner: &crate::run::Runner, id: &str) -> Result<()> {
+        let Some(existing) = runner
+            .pipeline(id)
+            .filter(|existing| existing.kind == WorkKind::Issue)
+        else {
+            return Ok(());
+        };
+
+        self.refuse_if_issue_has_pr(
+            &runner.repo().root().to_string_lossy(),
+            existing.number,
+            "retrying implementation",
+        )
+    }
+
     fn discard_lane_gate(&self, body: &[u8]) -> Result<Vec<u8>> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1064,16 +1112,7 @@ impl Site {
     fn retry_lane(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
         let request: RetryPipelineBody = parse_body(body, Error::BadRequest)?;
         let runner = self.runner_in(query, true)?;
-        if let Some(existing) = runner.pipeline(&request.pipeline)
-            && existing.kind == WorkKind::Issue
-        {
-            self.refuse_if_issue_has_pr(
-                &runner.repo().root().to_string_lossy(),
-                existing.number,
-                "retrying implementation",
-            )?;
-        }
-
+        self.refuse_beside_pr(&runner, &request.pipeline)?;
         let pipeline = runner.retry_pipeline(&request.pipeline, &self.current_settings())?;
 
         Ok(to_json(&pipeline))

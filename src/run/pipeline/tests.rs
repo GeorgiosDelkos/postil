@@ -55,6 +55,7 @@ fn sample(id: &str, kind: WorkKind, status: PipelineStatus, stages: &[StageKind]
             })
             .collect(),
         plan: None,
+        plan_edited: false,
         plan_reply: None,
         plan_judge: None,
         accepted_proposals: Vec::new(),
@@ -1676,6 +1677,68 @@ fn a_pipeline_whose_thread_ended_is_not_retried() {
     }
 }
 
+/// A build that failed or was stopped left work made from the plan, also once a retry set its run
+/// aside; one stopped before its implementer started left none.
+#[test]
+fn a_plan_is_edited_only_until_an_implementer_started_on_it() {
+    let doc: PlanDocument = serde_json::from_str(r#"{"summary":"Split it"}"#).unwrap();
+    let other: PlanDocument = serde_json::from_str(r#"{"summary":"Leave it"}"#).unwrap();
+    let dir = TempDir::new("pipeline-edit-plan");
+    let runner = runner(&dir);
+
+    let mut failed = gated("R1");
+    failed.status = PipelineStatus::Failed;
+    failed.current_stage = 2;
+    failed.plan = Some(doc.clone());
+    failed.stages[2].status = StageStatus::Failed;
+    let mut building = failed.clone();
+    building.id = "R2".to_owned();
+    building.stages[2].run_id = Some("R3".to_owned());
+    let mut tried = building.clone();
+    tried.id = "R4".to_owned();
+    tried.set_aside_run(2, true);
+    for pipeline in [failed, building, tried] {
+        insert(&runner, pipeline);
+    }
+
+    let edit = |id: &str| {
+        runner.edit_pipeline_plan(EditPlanRequest {
+            pipeline: id.to_owned(),
+            was: doc.clone(),
+            plan: other.clone(),
+        })
+    };
+    assert_eq!(edit("R1").unwrap().plan.as_ref(), Some(&other));
+    for id in ["R2", "R4"] {
+        let error = edit(id).unwrap_err();
+        assert!(error.to_string().contains("already began"), "{error}");
+        assert_eq!(runner.pipeline(id).unwrap().plan.as_ref(), Some(&doc));
+    }
+}
+
+/// It would stand beside the other at a gate: two pipelines at work on one issue.
+#[test]
+fn a_judge_is_not_skipped_while_another_pipeline_holds_the_issue() {
+    let dir = TempDir::new("pipeline-skip-held");
+    let runner = runner(&dir);
+    let mut old = gated("R1");
+    old.status = PipelineStatus::Failed;
+    old.stages[1].status = StageStatus::Failed;
+    old.plan = serde_json::from_str(r#"{"summary":"Split it"}"#).unwrap();
+    insert(&runner, old);
+    insert(&runner, gated("R5"));
+
+    let error = runner.skip_plan_judge("R1").unwrap_err();
+    assert!(
+        matches!(&error, Error::PipelineActive(why) if why.contains("R5")),
+        "{error}"
+    );
+    assert_eq!(
+        runner.pipeline("R1").unwrap().status,
+        PipelineStatus::Failed
+    );
+}
+
 #[test]
 fn a_run_set_aside_for_another_try_keeps_its_stage_and_failure() {
     let mut pipeline = sample("R1", WorkKind::Issue, PipelineStatus::Failed, &HARD);
@@ -2576,6 +2639,7 @@ fn a_save_moves_a_pr_diff_to_its_own_file_and_it_is_read_from_there() {
         current_stage: 0,
         stages: Vec::new(),
         plan: None,
+        plan_edited: false,
         plan_reply: None,
         plan_judge: None,
         accepted_proposals: Vec::new(),

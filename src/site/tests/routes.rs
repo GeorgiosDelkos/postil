@@ -180,6 +180,16 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
         "POST {\"pipeline\": \"R1\", \"repo\": \"...\"}",
     ),
     (
+        "/api/lane/plan/edit",
+        &[Method::POST],
+        "POST {\"pipeline\": \"R1\", \"was\": {...}, \"plan\": {...}}",
+    ),
+    (
+        "/api/lane/plan/skip-judge",
+        &[Method::POST],
+        "POST {\"pipeline\": \"R1\"}",
+    ),
+    (
         "/api/lane/retry",
         &[Method::POST],
         "POST {\"pipeline\": \"R1\"}",

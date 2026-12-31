@@ -21,6 +21,33 @@ export function isDecisionAnswered(pipeline, liveRun) {
   return pipeline?.status === "needsDecision" && isLive(liveRun);
 }
 
+// Whether the plan of `pipeline`, whose thread is in `threadState` (null when not known), is the
+// engineer's to change by hand: no stage is at work, and no implementer ever started on it. The
+// server refuses it otherwise (`edit_pipeline_plan`, src/run/pipeline.rs).
+export function canEditPlan(pipeline, threadState = null) {
+  if (!pipeline?.plan || pipeline.inOtherWindow || THREAD_ENDED.includes(threadState)) return false;
+  if (!["awaitingGate", "failed", "stopped"].includes(pipeline.status)) return false;
+
+  const stages = pipeline.stages ?? [];
+  const isBuild = (stage) => stage?.kind === "implement";
+  const began =
+    stages.some((stage) => isBuild(stage) && stage.runId) ||
+    (pipeline.earlierTries ?? []).some((done) => isBuild(stages[done.stage]));
+
+  return !began && !pipeline.implementRunId;
+}
+
+// Whether `pipeline` ended at the judge of its plan, which the engineer may then go on without.
+export function canSkipJudge(pipeline, threadState = null) {
+  if (pipeline?.status !== "failed" && pipeline?.status !== "stopped") return false;
+  if (!canEditPlan(pipeline, threadState)) return false;
+
+  const stages = pipeline.stages ?? [];
+  const ended = stages.find((stage) => stage.status === "failed") ?? stages[pipeline.currentStage];
+
+  return isPlanJudgeStageEntry(ended);
+}
+
 export function isPlanningPhase(pipeline) {
   if (!pipeline) return false;
 

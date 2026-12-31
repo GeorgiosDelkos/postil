@@ -15,7 +15,7 @@ import { permissionCard } from "./dialog-parts.js";
 import { el, errorText, isComposing } from "./dom.js";
 import { confirmOf } from "./confirm-keys.js";
 import { repoRoute } from "./hub.js";
-import { gateButtons, gateForm } from "./hub-answer-gate.js";
+import { gateButtons, gateEditor, gateForm } from "./hub-answer-gate.js";
 import { keptQuestion } from "./question-form.js";
 import { foldRun } from "./run-fold.js";
 import { isLive, openPermission, permissionKey, permissionKeys } from "./run.js";
@@ -258,7 +258,8 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
     focusOn(first, focus);
   }
 
-  function drawGate(pipe, focus) {
+  // Draws the gate of `pipe`; `kept` is the form drawn before an edit of its plan.
+  function drawGate(pipe, focus, kept = null) {
     permission = null;
     asking = null;
     if (pipe?.status !== "awaitingGate") {
@@ -274,11 +275,35 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
       return;
     }
 
-    const form = gateForm(pipe, `${dialogEl.id}-say`, target.repoPath);
+    const form = gateForm(pipe, `${dialogEl.id}-say`, target.repoPath, kept);
     panel.body.replaceChildren(...form.parts);
     const { discard, revise, approve } = gateButtons(pipe, form, target, send);
-    foot([discard, revise, approve]);
+    const edit = pill("Edit the plan", () => editGate(pipe, form), { icon: "note" });
+    foot([discard, ...(pipe.plan ? [edit] : []), revise, approve]);
     focusOn(approve, focus);
+  }
+
+  // The plan of `pipe` to change by hand, in place of its gate, which was drawn as `form`. Refused,
+  // what was written stays in the sheet.
+  function editGate(pipe, form) {
+    const shown = target;
+    const save = async (body) => {
+      try {
+        const response = await post("api/lane/plan/edit", body);
+        const edited = await response.json();
+        if (target === shown) drawGate(edited, true, form);
+
+        return true;
+      } catch (error) {
+        onError(errorText(error));
+
+        return false;
+      }
+    };
+    const editor = gateEditor(pipe, { save, cancel: () => drawGate(pipe, true, form) });
+    panel.body.replaceChildren(editor.form);
+    foot(editor.buttons);
+    focusOn(editor.form.querySelector(".field"), true);
   }
 
   // Reads what waits again and draws it. `focus`: put the focus on its first control, as when

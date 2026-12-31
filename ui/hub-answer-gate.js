@@ -7,6 +7,7 @@ import { confirmOf } from "./confirm-keys.js";
 import { el } from "./dom.js";
 import { gateComments } from "./gate-comments.js";
 import { fillInlineMarkdown, markdownView } from "./markdown-view.js";
+import { beginLaneEdit, laneEditBody, planForm } from "./plan-editor.js";
 import { showToast } from "./toast.js";
 
 // The body of a plan's approval at its gate, as the open project's gate sends it
@@ -67,10 +68,11 @@ function planParts({ plan, planReply }) {
   return parts;
 }
 
-function judgeParts(judge) {
+function judgeParts({ planJudge: judge, planEdited }) {
   if (!judge?.verdict && !judge?.critique) return [];
 
   const parts = [headingOf(judge.verdict ? `Judge: ${judge.verdict}` : "Judge")];
+  if (planEdited) parts.push(el("p", "sheet-note", "You edited the plan since it was judged."));
   if (judge.critique) parts.push(md(judge.critique, "hub-prose md-soft"));
 
   return parts;
@@ -101,9 +103,10 @@ function proposalGroup(proposals, checked) {
 }
 
 // The gate of pipeline `pipe` of the repository at `repoPath`: `parts` to draw, `checked`, the ids
-// of the proposals ticked, and `field`, the box to write in, whose id is `fieldId`.
-export function gateForm(pipe, fieldId, repoPath) {
-  const checked = new Set(pipe.acceptedProposals ?? []);
+// of the proposals ticked, and `field`, the box to write in, whose id is `fieldId`. `kept` is the
+// form drawn before of the same gate, whose ticks and words stay.
+export function gateForm(pipe, fieldId, repoPath, kept = null) {
+  const checked = kept?.checked ?? new Set(pipe.acceptedProposals ?? []);
   const proposals = pipe.planJudge?.proposals ?? [];
 
   const label = el("label", "hub-answer-head", "Instructions for the planner or the implementer");
@@ -112,19 +115,41 @@ export function gateForm(pipe, fieldId, repoPath) {
   field.id = fieldId;
   field.rows = 3;
   field.placeholder = "Say what to change";
-  field.value = pipe.extraInstructions ?? "";
+  field.value = kept?.field.value ?? pipe.extraInstructions ?? "";
 
   const said = gateComments(pipe, repoPath);
   const parts = [
     ...(said ? [said] : []),
     ...planParts(pipe),
-    ...judgeParts(pipe.planJudge),
+    ...judgeParts(pipe),
     ...(proposals.length ? [proposalGroup(proposals, checked)] : []),
     label,
     field,
   ];
 
   return { parts, checked, field };
+}
+
+// The plan of pipeline `pipe` to change by hand, in place of its gate: `form` and `buttons`.
+// `save(body)` sends the change, and resolves to whether it was taken; `cancel()` draws the gate
+// again.
+export function gateEditor(pipe, { save, cancel }) {
+  const edit = beginLaneEdit(pipe);
+  const form = planForm(edit.draft, pipe.id);
+  const send = async () => {
+    const body = laneEditBody(pipe.id, edit);
+    if (!body) {
+      showToast("Write the plan first.", "you");
+
+      return;
+    }
+
+    done.disabled = true;
+    if (!(await save(body))) done.disabled = false;
+  };
+  const done = pill("Save", () => void send(), { main: true, tone: "done", icon: "check" });
+
+  return { form, buttons: [pill("Cancel", cancel), done] };
 }
 
 // The buttons that decide on the plan drawn as `form` (`gateForm`): `{ discard, revise, approve }`.

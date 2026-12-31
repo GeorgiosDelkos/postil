@@ -7,6 +7,7 @@ import { agentLogoIcon, uiIcon } from "./ui-icons.js";
 import { formatAge } from "./hub.js";
 import { whoRuns } from "./effort.js";
 import { fillMarkdown, markdownView } from "./markdown-view.js";
+import { planForm } from "./plan-editor.js";
 import {
   PLAN_QUICK_ACTIONS,
   planDocumentToMarkdown,
@@ -231,39 +232,7 @@ export function planParts({
     return box;
   }
 
-  function buildEditor(plan) {
-    const draft = editDraftFor(plan);
-    const form = el("div", "plan-edit-card");
-    const field = (label, key, rows, hint) => {
-      const wrap = el("label", "plan-edit-field");
-      wrap.append(el("span", "hub-subhead", label));
-      const input = el(rows ? "textarea" : "input", "field");
-      if (rows) input.rows = rows;
-      else input.type = "text";
-      input.value = draft[key];
-      input.placeholder = hint;
-      input.dataset.focusKey = `plan-edit:${plan.id}:${key}`;
-      input.addEventListener("input", () => {
-        draft[key] = input.value;
-      });
-      wrap.append(input);
-
-      return wrap;
-    };
-    form.append(
-      field("Title", "title", 0, "Short and clear"),
-      field("Labels", "labels", 0, "enhancement, ui"),
-      field("Goal", "goal", 2, "The problem, or what to reach"),
-      field("Summary", "summary", 2, "The plan in a sentence or two"),
-      field("Approach", "approach", 4, "How, and the choices that matter"),
-      field("Steps, one per line", "steps", 5, "src/plans.rs — Add PlanManager persistence"),
-      field("Must stay true, one per line", "invariants", 3, "Stays read-only"),
-      field("Risks, one per line", "risks", 3, "What could go wrong"),
-      field("Tests, one per line", "tests", 3, "cargo test --locked"),
-    );
-
-    return form;
-  }
+  const buildEditor = (plan) => planForm(editDraftFor(plan), plan.id, { head: true });
 
   // What there is of a plan before its first draft: the three ways to one.
   function buildStart(plan) {

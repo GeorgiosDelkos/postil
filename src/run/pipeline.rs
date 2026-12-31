@@ -324,6 +324,10 @@ pub(crate) struct PipelineRun {
     pub(crate) current_stage: usize,
     pub(crate) stages: Vec<PipelineStageRecord>,
     pub(crate) plan: Option<PlanDocument>,
+    /// Whether the engineer changed `plan` ([`Runner::edit_pipeline_plan`]) since its judge last
+    /// read it, or a planner wrote it: `plan_judge` is then of the plan as it was before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) plan_edited: bool,
     pub(crate) plan_reply: Option<String>,
     pub(crate) plan_judge: Option<PlanJudgeResult>,
     pub(crate) accepted_proposals: Vec<String>,
@@ -618,6 +622,23 @@ impl PipelineRun {
         self.stages
             .get(index)
             .is_some_and(|stage| stage.kind == StageKind::Plan)
+    }
+
+    /// Whether an implementer ever started on the plan, which is then no longer the engineer's to
+    /// change: what the thread holds was made from it.
+    fn build_began(&self) -> bool {
+        let implements = |index: usize| {
+            let stage = self.stages.get(index);
+            stage.is_some_and(|stage| stage.kind == StageKind::Implement)
+        };
+        let runs_now = self
+            .stages
+            .iter()
+            .any(|stage| stage.kind == StageKind::Implement && stage.run_id.is_some());
+
+        runs_now
+            || self.implement_run_id.is_some()
+            || self.earlier_tries.iter().any(|done| implements(done.stage))
     }
 
     /// The pipeline's stages with those from `from` on that did not complete given to agents
@@ -1130,6 +1151,17 @@ pub(crate) struct ReviseGateRequest {
     pub(crate) feedback: String,
 }
 
+/// Request payload to change a pipeline's plan by hand (`POST /api/lane/plan/edit`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct EditPlanRequest {
+    pub(crate) pipeline: String,
+    /// The plan as the page showed it when the edit began: one that changed since is not written
+    /// over unseen.
+    pub(crate) was: PlanDocument,
+    pub(crate) plan: PlanDocument,
+}
+
 /// Request payload to submit a PR review to GitHub (`POST /api/pr/submit-review`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1343,6 +1375,7 @@ fn take_stage_output(
         StageKind::Plan => {
             pipeline.plan_reply = Some(reply_text.to_owned());
             pipeline.plan = Some(lane::parse_plan(reply_text).map_err(unreadable)?);
+            pipeline.plan_edited = false;
 
             Ok(StageOutcome::Continue)
         }
@@ -1356,6 +1389,7 @@ fn take_stage_output(
                 .map(|p| p.id.clone())
                 .collect();
             pipeline.plan_judge = Some(judged);
+            pipeline.plan_edited = false;
 
             Ok(if pipeline.human_gate {
                 StageOutcome::PauseAtGate
@@ -1552,6 +1586,16 @@ const AT_GATE: Wanted = Wanted {
 const FAILED_OR_STOPPED: Wanted = Wanted {
     statuses: &[PipelineStatus::Failed, PipelineStatus::Stopped],
     refusal: "is not failed or stopped",
+};
+
+/// An edit of the plan: whenever no stage is at work on it.
+const AT_REST: Wanted = Wanted {
+    statuses: &[
+        PipelineStatus::AwaitingGate,
+        PipelineStatus::Failed,
+        PipelineStatus::Stopped,
+    ],
+    refusal: "is not at rest before its build: its plan cannot be changed now",
 };
 
 /// Refuses that `pipeline` runs while another of `map` is active for its issue or pull request, or
@@ -2920,6 +2964,7 @@ impl Runner {
             current_stage: 0,
             stages: initial_stage_records(&resolved),
             plan: request.approved_plan,
+            plan_edited: false,
             plan_reply: None,
             plan_judge: None,
             accepted_proposals: Vec::new(),
@@ -3306,6 +3351,7 @@ impl Runner {
                 pipeline.revised_plan = Some(RevisedPlan { plan, judge });
             }
 
+            pipeline.plan_edited = false;
             pipeline.plan_reply = None;
             pipeline.accepted_proposals.clear();
             pipeline.revision_feedback = Some(request.feedback.clone());
@@ -3323,6 +3369,103 @@ impl Runner {
         };
 
         self.launch_or_put_back(prior, 0, Some(&request.feedback))
+    }
+
+    /// Puts the engineer's own words in place of the plan of a pipeline at its Plan Gate, or of
+    /// one that failed or was stopped before its build began. Nothing starts: the plan waits as
+    /// it did, for the gate's answer, a retry or [`Runner::skip_plan_judge`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] for a plan with a blank summary, [`Error::NoSuchPipeline`] when the
+    /// pipeline does not exist, and [`Error::PipelineConflict`] when it is at work or done, its
+    /// build began, its thread ended, or its plan is not the one the edit began from.
+    pub(crate) fn edit_pipeline_plan(&self, request: EditPlanRequest) -> Result<PipelineRun> {
+        if request.plan.summary.trim().is_empty() {
+            return Err(Error::BadRequest("the plan needs a summary".to_owned()));
+        }
+
+        let id = &request.pipeline;
+        if let Some(known) = self.known_pipeline(id) {
+            self.refuse_if_thread_ended(id, known.item())?;
+        }
+
+        let refreshed = self.load_pipeline_from_file(id);
+        let mut map = lock(&self.pipelines);
+        let pipeline = self.take_up(&mut map, id, AT_REST, refreshed)?;
+        if pipeline.build_began() {
+            return Err(Error::PipelineConflict(format!(
+                "pipeline {id} already began to build its plan: it cannot be changed now"
+            )));
+        }
+
+        if pipeline.plan.as_ref() != Some(&request.was) {
+            return Err(Error::PipelineConflict(format!(
+                "the plan of pipeline {id} changed since this edit of it began: copy what you \
+                 wrote, cancel, and edit the plan as it is now"
+            )));
+        }
+
+        // Its owner from here on, or a save would take the file's copy over this one.
+        pipeline.owner_pid = Some(self.claim_owner()?);
+        pipeline.plan_edited |= request.plan != request.was;
+        pipeline.plan = Some(request.plan);
+        let edited = pipeline.clone();
+
+        self.persist_pipelines(&mut map);
+        drop(map);
+        self.pipeline_changed();
+
+        Ok(edited)
+    }
+
+    /// Goes on without the judge of a plan, when the pipeline failed or was stopped at it: the
+    /// plan waits at the Plan Gate for the engineer, whose word it then has, also where the
+    /// pipeline was to pass no gate. The judge's run is kept as an earlier try.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoSuchPipeline`] when the pipeline does not exist, and
+    /// [`Error::PipelineConflict`] when it did not end at its plan's judge or its thread ended;
+    /// [`Error::PipelineActive`] when another pipeline is active for the same item.
+    pub(crate) fn skip_plan_judge(&self, id: &str) -> Result<PipelineRun> {
+        if let Some(known) = self.known_pipeline(id) {
+            self.refuse_if_thread_ended(id, known.item())?;
+            self.refuse_if_active_in_file(known.item(), Some(id))?;
+        }
+
+        let refreshed = self.load_pipeline_from_file(id);
+        // In `start_pipeline`'s order, as a retry.
+        let starting = lock(&self.starting_pipelines);
+        let mut map = lock(&self.pipelines);
+        self.take_up(&mut map, id, FAILED_OR_STOPPED, refreshed)?;
+        refuse_beside_another(&map, &starting, &map[id])?;
+        drop(starting);
+
+        let pipeline = map
+            .get_mut(id)
+            .expect("taken up above, under the same lock");
+        let judge = pipeline.retried_stage();
+        if pipeline.stages[judge].kind != StageKind::PlanJudge || pipeline.plan.is_none() {
+            return Err(Error::PipelineConflict(format!(
+                "pipeline {id} did not end at the judge of its plan: there is none to skip"
+            )));
+        }
+
+        pipeline.owner_pid = Some(self.claim_owner()?);
+        pipeline.set_aside_run(judge, pipeline.status == PipelineStatus::Failed);
+        pipeline.current_stage = judge;
+        pipeline.stages[judge].status = StageStatus::Skipped;
+        pipeline.stages[judge].error = None;
+        pipeline.human_gate = true;
+        pipeline.status = PipelineStatus::AwaitingGate;
+        let waiting = pipeline.clone();
+
+        self.persist_pipelines(&mut map);
+        drop(map);
+        self.pipeline_changed();
+
+        Ok(waiting)
     }
 
     /// Retries a `Failed` or `Stopped` pipeline from its failed/current stage without losing

@@ -857,6 +857,7 @@ async function prompt(id, params) {
     case "pipeline-claude-auto-exits":
     case "pipeline-claude-unasked":
     case "pipeline-planner-edits":
+    case "pipeline-judge-fails":
     case "pipeline-unreported": {
       const promptText = blocks[0] ?? "";
 
@@ -887,6 +888,16 @@ async function prompt(id, params) {
         await onCancel;
 
         return send({ id, result: { stopReason: "cancelled" } });
+      }
+
+      // A judge of the plan that never judges it in a form Postil reads.
+      if (
+        scenario === "pipeline-judge-fails" &&
+        promptText.includes("You are an independent Principal Engineer judging")
+      ) {
+        say("I cannot say.");
+
+        return send({ id, result: { stopReason: "end_turn" } });
       }
 
       if (finds && promptText.includes("You are the last reviewer")) {
