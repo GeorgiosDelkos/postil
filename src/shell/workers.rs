@@ -91,6 +91,8 @@ fn is_slow_route(request: &Request<Vec<u8>>) -> bool {
                 | "/api/lane/gate/approve"
                 | "/api/lane/gate/revise"
                 | "/api/lane/gate/discard"
+                | "/api/lane/plan/edit"
+                | "/api/lane/plan/skip-judge"
                 | "/api/lane/retry"
                 | "/api/work/delete"
                 | "/api/work/clear-done"
@@ -416,6 +418,8 @@ mod tests {
             ("POST", "postil://localhost/api/lane/gate/approve"),
             ("POST", "postil://localhost/api/lane/gate/revise"),
             ("POST", "postil://localhost/api/lane/gate/discard"),
+            ("POST", "postil://localhost/api/lane/plan/edit"),
+            ("POST", "postil://localhost/api/lane/plan/skip-judge"),
             ("POST", "postil://localhost/api/lane/retry"),
             ("POST", "postil://localhost/api/run"),
             ("POST", "postil://localhost/api/run/review"),

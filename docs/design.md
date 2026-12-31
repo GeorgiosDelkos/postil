@@ -773,7 +773,7 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `ui/hub-answer.js`, `ui/hub-answer-gate.js` | The sheet over the Hub that answers, in place, a permission request, a question or a plan at its gate of a repository that is not open (issue #302), and the plan as it draws it. |
 | `ui/confirm-keys.js` | What arms each button that acts on its second click, and how soon that click may come (tested with `node --test`). |
 | `ui/cockpit-parts.js`, `ui/item-frame.js` | What an item's page is made of: the state card, lamps, beads, icons that open what is behind them, pills and buttons that are held to confirm; and the page's frame with its dock and the box to write in. |
-| `ui/plan-helpers.js`, `ui/plan-view.js`, `ui/plan-actions.js`, `ui/plan-agents.js`, `ui/plan-dock.js`, `ui/plan-parts.js` | A plan on its item: pure Markdown and publishing helpers (tested with `node --test`), and the plan with its editor, judge, sub-issues and the talk with the planner. |
+| `ui/plan-helpers.js`, `ui/plan-view.js`, `ui/plan-actions.js`, `ui/plan-agents.js`, `ui/plan-dock.js`, `ui/plan-editor.js`, `ui/plan-parts.js` | A plan on its item: pure Markdown and publishing helpers (tested with `node --test`), and the plan with its editor, judge, sub-issues and the talk with the planner. |
 | `ui/work-tree.js`, `ui/work-tree-nav.js`, `ui/work-tree-node.js`, `ui/work-tree-pipeline.js`, `ui/work-tree-review.js`, `ui/work-tree-runs.js`, `ui/work-tree-thread.js`, `ui/runs-overview.js`, `ui/runs-view.js`, `ui/runs-view-findings.js`, `ui/runs-view-gate.js`, `ui/runs-view-parts.js`, `ui/runs-view-thread.js`, `ui/runs-view-turns.js`, `ui/work-summary.js`, `ui/pr-review-cards.js`, `ui/pr-review-diff.js`, `ui/pr-review-drafts.js`, `ui/pr-review-editor.js`, `ui/pr-review-panel.js`, `ui/pr-review-post.js`, `ui/notes-panel.js`, `ui/notes-panel-{edit,list,run}.js`, `ui/plan-gate.js` | The unified Work view: its pure hierarchical Work Tree model (tested with `node --test`), inline stage/turn/peer-review/PR-submit/notes inspectors, and the pipelines store. |
 | `ui/reviews-overview.js` | Pure PR diff comment, staleness pruning, and note-detail digest rules shared by the inline PR Review and Notes panels. |
 | `ui/run-store.js`, `ui/run-only-here.js`, `ui/run-tab.js`, `ui/run-dialog.js`, `ui/run-dialog-actions.js`, `ui/run-dialog-follow.js`, `ui/run-dialog-parts.js`, `ui/run-dialog-review.js`, `ui/run-dialog-steps.js` | Reading the runs and following the live ones; the tray's Run tab; a run's dialog. |
@@ -1665,7 +1665,7 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
 - **A route that names a repository** (`?repo=<path>` on `/api/run` (GET), `/api/runs`,
   `/api/run/permission`, `/api/run/question`, `/api/pipelines`, `/api/lane/start`,
   `/api/lane/resolve-conflicts`, `/api/lane/retry`, `/api/lane/gate/approve` and
-  `/gate/revise`, `/api/thread` (GET),
+  `/gate/revise`, `/api/lane/plan/edit` and `/plan/skip-judge`, `/api/thread` (GET),
   `/api/thread/pr/merge`, `/api/pr/merge`, `/api/pr/review`, `/api/pr/reply`,
   `/api/pr/resolve`, the routes whose body is a thread
   alone (`/api/thread/discard`,
@@ -2855,7 +2855,8 @@ engineer turns on one by one.
   the plan over the Hub (`ui/hub-answer-gate.js`): its summary, steps, what must stay true, risks
   and tests (`planLists`, as the open project's gate names them), the judge's verdict, a
   checkbox per proposal and the instructions' box, approved or sent back with
-  `/api/lane/gate/approve` or `/gate/revise` and `?repo=` (issue #302), or discarded, held or
+  `/api/lane/gate/approve` or `/gate/revise` and `?repo=` (issue #302), changed by hand with
+  `/api/lane/plan/edit` ("A plan changed by hand"), or discarded, held or
   clicked twice, with `/api/lane/gate/discard` and the repository in its body (issue #308):
   deciding in place is never deciding on less than at the open project's gate. One still drafting its
   plan has nothing to approve yet, and offers Switch to it alone.
@@ -3903,6 +3904,21 @@ engineer turns on one by one.
   judge's critique it takes off the gate (`revisedPlan`) until a plan is approved: the planner
   reads both, quoted as the plan is elsewhere, before the engineer's feedback, on the revise
   and on a retry of its stage. A pipeline stopped or discarded at its gate lets them go.
+- **A plan changed by hand** (owner decision, 2026-12-31). "Edit the plan" opens the form of
+  Planning Mode (`ui/plan-editor.js`) on a lane's plan while it waits at its gate, there or in
+  the sheet over the Hub, and once the lane failed or was stopped before its build began
+  (`Runner::edit_pipeline_plan`). Saving starts nothing. Once an implementer started on the plan
+  it is no longer changed: the work was made from it. The page sends the plan the edit began
+  from, and one that changed since is refused rather than written over. `planEdited` says that
+  the judge's verdict is of the plan as it was before, which a planner asked to plan again is
+  told too, and `planByEngineer` that the plan is the engineer's word where no gate asked for it.
+  A line nobody touched keeps the planner's words. What was typed and not saved outlives the
+  sheet's close, and holds a quit.
+- **A judge that failed can be skipped** (the same decision). A lane that ended at its Plan
+  Judge offers "Skip the judge" beside Retry (`Runner::skip_plan_judge`): the plan then waits at
+  the Plan Gate, also in a lane that was to pass none, so that no plan is built that neither a
+  judge nor the engineer read. The judge's run stays among the earlier tries, and the stages left
+  go to agents that are turned on, as a retry's do.
 - **An issue that changed under its work says so** (`issueNoticeOf`, ui/hub-stages.js). A row over
   each stage of its page but Triage says that its title or description was edited, or the issue
   closed, on GitHub after the work began, and leads to its words as they are now. The pipeline

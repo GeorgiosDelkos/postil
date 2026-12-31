@@ -1789,6 +1789,16 @@ function guardDraft(action, { views = true } = {}) {
     return true;
   }
 
+  if (views && hub.hasDraft()) {
+    closeDialogs();
+    welcome.hide({ keepQuestion: true });
+    showHub();
+    hub.revealDraft();
+    showToast(`Save or clear your draft in Hub before ${action}.`, "you");
+
+    return true;
+  }
+
   // A flow's question in the map's box: the box must be in view to be asked or cleared. It
   // takes the focus last: `welcome.hide` gives it to the code, which would blur the box.
   if (map.hasDraft()) {

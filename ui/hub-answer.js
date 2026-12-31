@@ -15,7 +15,8 @@ import { permissionCard } from "./dialog-parts.js";
 import { el, errorText, isComposing } from "./dom.js";
 import { confirmOf } from "./confirm-keys.js";
 import { repoRoute } from "./hub.js";
-import { gateButtons, gateForm } from "./hub-answer-gate.js";
+import { gateButtons, gateEditor, gateForm } from "./hub-answer-gate.js";
+import { beginLaneEdit, isLaneEditDirty, isLaneEditStale } from "./plan-editor.js";
 import { keptQuestion } from "./question-form.js";
 import { foldRun } from "./run-fold.js";
 import { isLive, openPermission, permissionKey, permissionKeys } from "./run.js";
@@ -77,6 +78,12 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
     JSON.stringify([kind, repoPath, pipelineId, runId]);
   const isSending = () => target !== null && sending.has(keyOf(target));
 
+  // The plans being changed by hand, by what the sheet shows (`keyOf`): each
+  // `{ edit, form, target }`, `form` the gate it was begun from. Closed, the sheet keeps one that
+  // something was typed in.
+  const edits = new Map();
+  const written = () => [...edits.values()].find(({ edit }) => isLaneEditDirty(edit)) ?? null;
+
   // What the Hub last said waits there (`waitMark`), to read it again once that changes.
   let seen = null;
 
@@ -94,6 +101,7 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
     onClose: () => {
       const back = opener;
       opener = null;
+      for (const [key, { edit }] of edits) if (!isLaneEditDirty(edit)) edits.delete(key);
       show(null);
       if (back?.isConnected) back.focus();
       else focusBack();
@@ -258,10 +266,13 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
     focusOn(first, focus);
   }
 
-  function drawGate(pipe, focus) {
+  // Draws the gate of `pipe`, or its plan while it is being changed by hand. `form` is the form
+  // drawn before an edit of its plan.
+  function drawGate(pipe, focus, form = null) {
     permission = null;
     asking = null;
     if (pipe?.status !== "awaitingGate") {
+      edits.delete(keyOf(target));
       sayOnly("The plan waits no more: it was approved, sent back or discarded.", { focus });
 
       return;
@@ -269,16 +280,63 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
 
     // Only the window that holds the plan can answer it.
     if (pipe.inOtherWindow) {
+      edits.delete(keyOf(target));
       sayOnly(ACT_THERE, { focus });
 
       return;
     }
 
-    const form = gateForm(pipe, `${dialogEl.id}-say`, target.repoPath);
-    panel.body.replaceChildren(...form.parts);
-    const { discard, revise, approve } = gateButtons(pipe, form, target, send);
-    foot([discard, revise, approve]);
+    const kept = edits.get(keyOf(target));
+    if (kept) {
+      drawEditor(pipe, kept);
+
+      return;
+    }
+
+    const drawn = gateForm(pipe, `${dialogEl.id}-say`, target.repoPath, form);
+    panel.body.replaceChildren(...drawn.parts);
+    const { discard, revise, approve } = gateButtons(pipe, drawn, target, send);
+    const begin = () => {
+      const kept = { edit: beginLaneEdit(pipe), form: drawn, target };
+      edits.set(keyOf(target), kept);
+      drawEditor(pipe, kept);
+    };
+    const edit = pill("Edit the plan", begin, { icon: "note" });
+    foot([discard, ...(pipe.plan ? [edit] : []), revise, approve]);
     focusOn(approve, focus);
+  }
+
+  // The plan of `pipe` to change by hand, in place of its gate, as `kept` has it. Refused, the gate
+  // is read again, which says so when the plan is another by now.
+  function drawEditor(pipe, kept) {
+    const key = keyOf(target);
+    const isShown = () => target !== null && keyOf(target) === key;
+    const save = async (body) => {
+      try {
+        const response = await post("api/lane/plan/edit", body);
+        const edited = await response.json();
+        edits.delete(key);
+        if (isShown()) drawGate(edited, true, kept.form);
+
+        return true;
+      } catch (error) {
+        onError(errorText(error));
+        if (isShown()) void reload({ focus: true });
+
+        return false;
+      }
+    };
+    const cancel = () => {
+      edits.delete(key);
+      // The ticks are of the judgment of the plan the edit began from.
+      const isSame = !isLaneEditStale(kept.edit, pipe);
+      drawGate(pipe, true, { ...kept.form, checked: isSame ? kept.form.checked : null });
+    };
+
+    const editor = gateEditor(pipe, kept.edit, { save, cancel });
+    panel.body.replaceChildren(...editor.parts);
+    foot(editor.buttons);
+    focusOn(panel.body.querySelector(".field"), true);
   }
 
   // Reads what waits again and draws it. `focus`: put the focus on its first control, as when
@@ -306,7 +364,15 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
         drawRun(read, focus);
       }
     } catch (error) {
-      if (target === shown) sayOnly(errorText(error), { tone: "fail", focus });
+      if (target !== shown) return;
+
+      // What cannot be read cannot be saved to either: an edit kept is not to hold a quit for good.
+      const drop = pill("Drop your edit of the plan", () => {
+        edits.delete(keyOf(shown));
+        panel.close();
+      });
+      const buttons = edits.has(keyOf(shown)) ? [drop] : [];
+      sayOnly(errorText(error), { tone: "fail", buttons, focus });
     }
   }
 
@@ -356,5 +422,8 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
     sync,
     close: () => panel.close(),
     isOpen: () => panel.isOpen(),
+    // Whether a plan is changed by hand and not saved; `revealDraft` opens the sheet on it.
+    hasDraft: () => written() !== null,
+    revealDraft: () => void open(written().target),
   };
 }

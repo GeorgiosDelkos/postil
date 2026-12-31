@@ -67,7 +67,8 @@ import {
   statusWord,
 } from "./run.js";
 import { canRetryPipeline, pipelineStatusLabel } from "./runs-overview.js";
-import { isDecisionAnswered } from "./pipeline-rules.js";
+import { canEditPlan, canSkipJudge, isDecisionAnswered } from "./pipeline-rules.js";
+import { isLaneEditDirty } from "./plan-editor.js";
 import {
   buildFindingsSectionView,
   formatFindingsFixPrompt,
@@ -220,6 +221,8 @@ export function runsView({
     held: { scroll: 0, off: 0 },
     forceAtByRun: new Map(),
     gateState: new Map(),
+    // The plans of lanes being changed by hand, by pipeline (runs-view-gate.js).
+    planEdits: new Map(),
     gateBusy: false,
     prExtras: new Map(),
     prViewTab: new Map(),
@@ -328,7 +331,7 @@ export function runsView({
     onRedraw: redrawDetail,
   });
 
-  const { gatePeek, renderPlanGate } = planGate({
+  const { gatePeek, renderPlanGate, renderPlanEditor, editButton, skipJudgeButton } = planGate({
     ui,
     runs,
     pipelineGate,
@@ -1209,6 +1212,10 @@ export function runsView({
     detailBody.replaceChildren(...sections);
   }
 
+  // Whether the plan of `pipeline` is being changed by hand, and still is the engineer's to change.
+  const isEditingPlan = (pipeline) =>
+    ui.planEdits.has(pipeline.id) && canEditPlan(pipeline, runs.thread(pipeline.id)?.state);
+
   function renderPipelineDetail(pipeline, knownViews = []) {
     if (isReadOnlyPr(pipeline)) {
       renderReadOnlyPrDetail(pipeline);
@@ -1295,6 +1302,12 @@ export function runsView({
     ]);
     if (stillDrawn(sig)) return;
 
+    if (isEditingPlan(pipeline)) {
+      renderPlanEditor(pipeline);
+
+      return;
+    }
+
     if (pipeline.status === "awaitingGate") {
       renderPlanGate(pipeline);
 
@@ -1321,7 +1334,11 @@ export function runsView({
       pipeline.status === "completed" && record?.state === "discarded" && !record.pullRequest;
     const gone = (ended && !canRetryPipeline(pipeline, record?.state ?? null)) || dropped;
     // Not beside a turn at work in its thread: the server refuses a retry until that ends.
-    if (ended && !gone && !liveRun && !pipeline.inOtherWindow) acts.push(retryButton(pipeline));
+    if (ended && !gone && !liveRun && !pipeline.inOtherWindow) {
+      if (canSkipJudge(pipeline, record?.state)) acts.push(skipJudgeButton(pipeline));
+      if (canEditPlan(pipeline, record?.state)) acts.push(editButton(pipeline));
+      acts.push(retryButton(pipeline));
+    }
     if (gone && pickStage) acts.push(newLaneButton(pipeline));
     if (writes && pipeline.implementRunId) {
       tools.push(changesTool(pipeline.implementRunId, changesTo, `diff:${pipeline.id}`));
@@ -1547,6 +1564,12 @@ export function runsView({
       ui.threadOverflowOpen.has(ui.selectedKey),
     ]);
     if (stillDrawn(sig)) return;
+
+    if (isEditingPlan(pipeline)) {
+      renderPlanEditor(pipeline);
+
+      return;
+    }
 
     if (pipeline.status === "awaitingGate") {
       renderPlanGate(pipeline);
@@ -2104,6 +2127,7 @@ export function runsView({
   function pruneWorkItemUi(id) {
     ui.followDrafts.delete(id);
     ui.gateState.delete(id);
+    ui.planEdits.delete(id);
     ui.prExtras.delete(id);
     ui.prViewTab.delete(id);
     ui.askedOpen.delete(id);
@@ -2124,6 +2148,11 @@ export function runsView({
         return { key: `pipeline:${id}:plan` };
       }
     }
+
+    const edited = pipelines.find(
+      (p) => isEditingPlan(p) && isLaneEditDirty(ui.planEdits.get(p.id)),
+    );
+    if (edited) return { key: `pipeline:${edited.id}` };
 
     const prDraft = prReview.draftHolder(collectPrPipelines(pipelines));
     if (prDraft) {
@@ -2163,6 +2192,7 @@ export function runsView({
       return goneItem(id) && !checks.loading && !comments.loading && !actionBusy;
     });
     forget(ui.gateState, gonePipeline);
+    forget(ui.planEdits, gonePipeline);
     forget(ui.prViewTab, gonePipeline);
     forget(ui.askedOpen, gonePipeline);
     forget(ui.followDrafts, goneItem);

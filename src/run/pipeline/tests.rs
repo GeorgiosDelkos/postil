@@ -55,6 +55,8 @@ fn sample(id: &str, kind: WorkKind, status: PipelineStatus, stages: &[StageKind]
             })
             .collect(),
         plan: None,
+        plan_edited: false,
+        plan_by_engineer: false,
         plan_reply: None,
         plan_judge: None,
         accepted_proposals: Vec::new(),
@@ -1676,6 +1678,161 @@ fn a_pipeline_whose_thread_ended_is_not_retried() {
     }
 }
 
+/// A build that failed or was stopped left work made from the plan, also once a retry set its run
+/// aside; one stopped before its implementer started left none.
+#[test]
+fn a_plan_is_edited_only_until_an_implementer_started_on_it() {
+    let doc: PlanDocument = serde_json::from_str(r#"{"summary":"Split it"}"#).unwrap();
+    let other: PlanDocument = serde_json::from_str(r#"{"summary":"Leave it"}"#).unwrap();
+    let dir = TempDir::new("pipeline-edit-plan");
+    let runner = runner(&dir);
+
+    let mut failed = gated("R1");
+    failed.status = PipelineStatus::Failed;
+    failed.current_stage = 2;
+    failed.plan = Some(doc.clone());
+    failed.stages[2].status = StageStatus::Failed;
+    let mut building = failed.clone();
+    building.id = "R2".to_owned();
+    building.stages[2].run_id = Some("R3".to_owned());
+    let mut tried = building.clone();
+    tried.id = "R4".to_owned();
+    tried.set_aside_run(2, true);
+    for pipeline in [failed, building, tried] {
+        insert(&runner, pipeline);
+    }
+
+    let edit = |id: &str| {
+        runner.edit_pipeline_plan(EditPlanRequest {
+            pipeline: id.to_owned(),
+            was: doc.clone(),
+            plan: other.clone(),
+        })
+    };
+    assert_eq!(edit("R1").unwrap().plan.as_ref(), Some(&other));
+    for id in ["R2", "R4"] {
+        let error = edit(id).unwrap_err();
+        assert!(error.to_string().contains("already began"), "{error}");
+        assert_eq!(runner.pipeline(id).unwrap().plan.as_ref(), Some(&doc));
+    }
+}
+
+/// It would stand beside the other at a gate: two pipelines at work on one issue.
+#[test]
+fn a_judge_is_not_skipped_while_another_pipeline_holds_the_issue() {
+    let dir = TempDir::new("pipeline-skip-held");
+    let runner = runner(&dir);
+    let mut old = gated("R1");
+    old.status = PipelineStatus::Failed;
+    old.stages[1].status = StageStatus::Failed;
+    old.plan = serde_json::from_str(r#"{"summary":"Split it"}"#).unwrap();
+    insert(&runner, old);
+    insert(&runner, gated("R5"));
+
+    let error = runner
+        .skip_plan_judge("R1", &enabled(&["Fake"]))
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::PipelineActive(why) if why.contains("R5")),
+        "{error}"
+    );
+    assert_eq!(
+        runner.pipeline("R1").unwrap().status,
+        PipelineStatus::Failed
+    );
+}
+
+/// A lane that failed at its build has a plan too, and its judge is done: only one that ended at
+/// the judge goes back to the gate. Its run is told as failed only when it did fail.
+#[test]
+fn only_a_lane_that_ended_at_its_judge_skips_it() {
+    let dir = TempDir::new("pipeline-skip-where");
+    let runner = runner(&dir);
+    let ended = |id: &str, number, status, at: usize| {
+        let mut pipeline = gated(id);
+        pipeline.number = number;
+        pipeline.status = status;
+        pipeline.current_stage = at;
+        pipeline.stages[at].status = StageStatus::Failed;
+        pipeline.stages[at].error = Some("sign in".to_owned());
+        pipeline.plan = serde_json::from_str(r#"{"summary":"Split it"}"#).unwrap();
+        insert(&runner, pipeline);
+    };
+    ended("R1", 1, PipelineStatus::Failed, 2);
+    ended("R2", 2, PipelineStatus::Failed, 1);
+    ended("R3", 3, PipelineStatus::Stopped, 1);
+
+    let settings = enabled(&["Fake"]);
+    let error = runner.skip_plan_judge("R1", &settings).unwrap_err();
+    assert!(
+        error.to_string().contains("did not end at the judge"),
+        "{error}"
+    );
+    assert_eq!(
+        runner.pipeline("R1").unwrap().status,
+        PipelineStatus::Failed
+    );
+
+    for (id, why) in [("R2", Some("sign in")), ("R3", None)] {
+        let waiting = runner.skip_plan_judge(id, &settings).unwrap();
+        assert_eq!(waiting.earlier_tries[0].error.as_deref(), why, "{id}");
+    }
+}
+
+/// The judge's agent is turned off as it cannot sign in, and the stages after it had it too.
+#[test]
+fn a_judge_skipped_leaves_the_stages_after_it_to_agents_that_are_turned_on() {
+    let dir = TempDir::new("pipeline-skip-staff");
+    let runner = runner(&dir);
+    let mut failed = gated("R1");
+    failed.status = PipelineStatus::Failed;
+    failed.stages[1].status = StageStatus::Failed;
+    failed.plan = serde_json::from_str(r#"{"summary":"Split it"}"#).unwrap();
+    insert(&runner, failed);
+
+    let waiting = runner.skip_plan_judge("R1", &enabled(&["Other"])).unwrap();
+    let agents: Vec<_> = waiting.stages.iter().map(|s| s.agent.as_str()).collect();
+    assert_eq!(agents, ["Fake", "Fake", "Other", "Other", "Other", "Other"]);
+}
+
+/// In a lane with no gate, a retry gives the implementer the plan as the engineer wrote it. Read
+/// by its judge again, it is still theirs; another planner's is not.
+#[test]
+fn a_plan_the_engineer_edited_is_told_as_theirs_until_another_is_made() {
+    let dir = TempDir::new("pipeline-edit-standing");
+    let runner = runner(&dir);
+    let doc: PlanDocument = serde_json::from_str(r#"{"summary":"Split it"}"#).unwrap();
+    let mut failed = gated("R1");
+    failed.human_gate = false;
+    failed.status = PipelineStatus::Failed;
+    failed.plan = Some(doc.clone());
+    insert(&runner, failed);
+
+    let mut plan = doc.clone();
+    plan.summary = "Split it in three".to_owned();
+    let mut edited = runner
+        .edit_pipeline_plan(EditPlanRequest {
+            pipeline: "R1".to_owned(),
+            was: doc,
+            plan,
+        })
+        .unwrap();
+    let settled = |pipeline: &PipelineRun| {
+        runner
+            .build_stage_prompt(pipeline, 2, None)
+            .contains("the engineer has settled what it covers")
+    };
+    assert!(settled(&edited));
+
+    let judged = reply(r#"{"verdict":"approve"}"#);
+    apply_stage_output(&mut edited, 1, "R2", &judged);
+    assert!(settled(&edited) && !edited.plan_edited);
+
+    let planned = reply(r#"{"summary":"Leave it","approach":"As it is"}"#);
+    apply_stage_output(&mut edited, 0, "R3", &planned);
+    assert!(!settled(&edited));
+}
+
 #[test]
 fn a_run_set_aside_for_another_try_keeps_its_stage_and_failure() {
     let mut pipeline = sample("R1", WorkKind::Issue, PipelineStatus::Failed, &HARD);
@@ -2319,6 +2476,7 @@ fn a_retried_plan_stage_plans_again_with_the_gate_s_feedback() {
             critique: "One lock is taken across git.".to_owned(),
             proposals: Vec::new(),
         }),
+        edited: false,
     });
     for feedback in [None, Some("Fewer files.")] {
         let prompt = runner.build_stage_prompt(&pipeline, 0, feedback);
@@ -2576,6 +2734,8 @@ fn a_save_moves_a_pr_diff_to_its_own_file_and_it_is_read_from_there() {
         current_stage: 0,
         stages: Vec::new(),
         plan: None,
+        plan_edited: false,
+        plan_by_engineer: false,
         plan_reply: None,
         plan_judge: None,
         accepted_proposals: Vec::new(),

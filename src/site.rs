@@ -187,6 +187,8 @@ const REPO_ROUTES: &[&str] = &[
     "/api/lane/resolve-conflicts",
     "/api/lane/gate/approve",
     "/api/lane/gate/revise",
+    "/api/lane/plan/edit",
+    "/api/lane/plan/skip-judge",
     "/api/lane/retry",
     "/api/run/permission",
     "/api/run/question",

@@ -1,4 +1,5 @@
-// The Plan Gate of the Work view (runs-view.js): the plan to approve, to send back or to discard.
+// The Plan Gate of the Work view (runs-view.js): the plan to approve, to change by hand, to send
+// back or to discard. A plan whose lane failed before its build is changed by hand here too.
 
 import { ACT_THERE, buildArchitectPlanCard, leads, titleLine } from "./runs-view-parts.js";
 import { hero, holdButton, peekRow, pill } from "./cockpit-parts.js";
@@ -9,8 +10,16 @@ import { confirmOf } from "./confirm-keys.js";
 import { fillInlineMarkdown, markdownView } from "./markdown-view.js";
 import { gateComments } from "./gate-comments.js";
 import { toggleSwitch } from "./settings-controls.js";
+import {
+  STALE_EDIT,
+  beginLaneEdit,
+  isLaneEditStale,
+  laneEditBody,
+  planForm,
+} from "./plan-editor.js";
 
-// `ui` is the view's own state; the gate keeps its drafts in `ui.gateState`.
+// `ui` is the view's own state; the gate keeps its drafts in `ui.gateState`, and the plans being
+// changed by hand in `ui.planEdits`.
 export function planGate({
   ui,
   runs,
@@ -25,7 +34,9 @@ export function planGate({
   // What of the Plan Gate's state changes what is drawn; what is typed does not.
   function gatePeek(pipeline) {
     const st = ui.gateState.get(pipeline.id);
-    return st ? [st.peek, [...st.checked]] : null;
+    const drawn = st ? [st.peek, [...st.checked]] : null;
+
+    return [ui.planEdits.has(pipeline.id), pipeline.planEdited ?? false, drawn];
   }
 
   function gateStateFor(pipeline) {
@@ -66,6 +77,76 @@ export function planGate({
       ui.gateBusy = false;
       redrawDetail();
     }
+  }
+
+  function editButton(pipeline) {
+    const begin = () => {
+      ui.planEdits.set(pipeline.id, beginLaneEdit(pipeline));
+      redrawDetail();
+      ui.dom?.detailBody.querySelector(".plan-edit-card .field")?.focus();
+    };
+
+    return pill("Edit the plan", begin, {
+      icon: "note",
+      disabled: ui.gateBusy,
+      key: `plan-edit:${pipeline.id}`,
+    });
+  }
+
+  // Goes on without the judge the lane ended at: the plan then waits at its gate.
+  function skipJudgeButton(pipeline) {
+    const skip = () => void postGate("api/lane/plan/skip-judge", { pipeline: pipeline.id });
+    const button = pill("Skip the judge", skip, {
+      icon: "arrowRight",
+      disabled: ui.gateBusy,
+      key: `skip-judge:${pipeline.id}`,
+    });
+    button.title = "Read the plan and approve it yourself";
+
+    return button;
+  }
+
+  // The form in place of all else, while the plan of `pipeline` is being changed by hand.
+  function renderPlanEditor(pipeline) {
+    const edit = ui.planEdits.get(pipeline.id);
+    // Not while this very edit is being saved.
+    const isStale = !ui.gateBusy && isLaneEditStale(edit, pipeline);
+    const close = () => {
+      ui.planEdits.delete(pipeline.id);
+      redrawDetail();
+    };
+    const save = async () => {
+      const body = laneEditBody(pipeline.id, edit);
+      if (!body) {
+        showToast("Write the plan first.", "you");
+
+        return;
+      }
+      if (await postGate("api/lane/plan/edit", body)) close();
+    };
+
+    const cancel = pill("Cancel", close, {
+      disabled: ui.gateBusy,
+      key: `plan-cancel:${pipeline.id}`,
+    });
+    const saved = pill(ui.gateBusy ? "Saving…" : "Save", () => void save(), {
+      main: true,
+      tone: "done",
+      icon: "check",
+      disabled: ui.gateBusy,
+      key: `plan-save:${pipeline.id}`,
+    });
+    drawFrame(
+      hero({
+        tone: "you",
+        icon: "plan",
+        title: "Edit the plan",
+        sub: [isStale ? STALE_EDIT : "The implementer follows what you save"],
+      }),
+      { acts: isStale ? [cancel] : [cancel, leads(saved)] },
+    );
+    ui.dom.drawFind();
+    ui.dom.detailBody.replaceChildren(planForm(edit.draft, pipeline.id, { disabled: ui.gateBusy }));
   }
 
   // The Plan Gate: the plan's steps, the judge's proposals to take or leave, and the rest of both
@@ -130,10 +211,13 @@ export function planGate({
           steps.length ? count(steps.length, "step") : null,
           proposals.length ? count(proposals.length, "proposal") : null,
           judge?.verdict ? `Judge: ${judge.verdict}` : null,
+          pipeline.planEdited ? "Edited by you" : null,
           isHeld ? ACT_THERE : null,
         ],
       }),
-      isHeld ? {} : { tools: [discard], acts: [leads(approve)] },
+      isHeld
+        ? {}
+        : { tools: [discard], acts: [...(plan ? [editButton(pipeline)] : []), leads(approve)] },
     );
     const say = {
       key: `gate:${pipeline.id}`,
@@ -239,5 +323,5 @@ export function planGate({
     ui.dom.detailBody.replaceChildren(...sections);
   }
 
-  return { gatePeek, renderPlanGate };
+  return { gatePeek, renderPlanGate, renderPlanEditor, editButton, skipJudgeButton };
 }

@@ -4519,6 +4519,31 @@ fn issue_with_open_pr_blocks_implement_plan_and_auto_evaluation() {
     assert!(body.contains("PR #91"), "{body}");
 }
 
+/// The pull request came while the lane stood failed at its judge: it does not go on beside it.
+#[test]
+fn an_open_pr_blocks_a_failed_lane_s_retry_and_its_judge_s_skip() {
+    let repo = TempRepo::new("hub-open-pr-lane");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = super::pipeline::site_with(&repo, "pipeline-judge-fails", &[]);
+    let repo_path = repo.root.to_string_lossy().into_owned();
+    let request = super::pipeline::issue("hard", 55, true);
+    let id = super::pipeline::start(&site, &request);
+    super::pipeline::wait_for_pipeline(&site, &nudges, &id, "failed");
+
+    let mut pr = sample_auto_issue(&repo_path, 91, "Add widget (#55)");
+    pr.kind = WorkKind::PullRequest;
+    pr.body = "Closes #55".to_owned();
+    site.hub.seed_snapshot(&repo_path, vec![pr]);
+
+    let named = serde_json::json!({ "pipeline": id }).to_string();
+    for route in ["retry", "plan/skip-judge"] {
+        let uri = format!("postil://localhost/api/lane/{route}");
+        let (status, body) = post(&site, &uri, &named);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{route}: {body}");
+        assert!(body.contains("PR #91"), "{route}: {body}");
+    }
+}
+
 #[test]
 fn open_pr_blocks_uncached_issue_and_existing_plan_turns_and_judging() {
     let repo = TempRepo::new("hub-open-pr-uncached-plan");

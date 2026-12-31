@@ -16,6 +16,8 @@ const LANE_START: &str = "postil://localhost/api/lane/start";
 const LANE_APPROVE: &str = "postil://localhost/api/lane/gate/approve";
 const LANE_REVISE: &str = "postil://localhost/api/lane/gate/revise";
 const LANE_DISCARD: &str = "postil://localhost/api/lane/gate/discard";
+const PLAN_EDIT: &str = "postil://localhost/api/lane/plan/edit";
+const SKIP_JUDGE: &str = "postil://localhost/api/lane/plan/skip-judge";
 const LANE_RETRY: &str = "postil://localhost/api/lane/retry";
 const THREAD: &str = "postil://localhost/api/thread";
 const SUBMIT_REVIEW: &str = "postil://localhost/api/pr/submit-review";
@@ -554,6 +556,99 @@ fn revising_a_plan_gate_plans_again_with_the_feedback_and_gates_again() {
     let stopped = pipeline(&site, &id);
     assert_eq!(stopped["status"], "stopped");
     assert!(stopped["revisedPlan"].is_null(), "{stopped}");
+}
+
+/// Its judge failed: the engineer changes the plan, goes on without the judge, though the lane was
+/// to pass no gate, and the implementer gets the plan as they wrote it, as one they approved.
+#[test]
+fn a_plan_edited_after_its_judge_failed_is_built_without_the_judge() {
+    let repo = TempRepo::new("lane-skip-judge");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-judge-fails");
+    let id = start(&site, &issue("hard", 31, false));
+    let failed = wait_for_pipeline(&site, &nudges, &id, "failed");
+    let judge_run = &failed["stages"][1]["runId"];
+
+    let mut plan = failed["plan"].clone();
+    plan["steps"][0]["change"] = "Split it in three".into();
+    let edit = |was: &serde_json::Value, plan: &serde_json::Value| {
+        let body = serde_json::json!({ "pipeline": id, "was": was, "plan": plan });
+
+        post(&site, PLAN_EDIT, &body.to_string())
+    };
+    let (status, body) = edit(&failed["plan"], &plan);
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // An edit begun from the plan as it was does not write over this one.
+    let (status, body) = edit(&failed["plan"], &failed["plan"]);
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    let mut blank = plan.clone();
+    blank["summary"] = " ".into();
+    let (status, body) = edit(&plan, &blank);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let edited = pipeline(&site, &id);
+    assert_eq!(edited["status"], "failed", "an edit starts nothing");
+    assert_eq!(edited["plan"], plan);
+    assert_eq!(edited["planEdited"], true);
+
+    let named = serde_json::json!({ "pipeline": id }).to_string();
+    let (status, body) = post(&site, SKIP_JUDGE, &named);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let waiting = pipeline(&site, &id);
+    assert_eq!(waiting["status"], "awaitingGate");
+    assert_eq!(waiting["stages"][1]["status"], "skipped");
+    assert_eq!(&waiting["earlierTries"][0]["runId"], judge_run, "kept");
+
+    let (status, body) = post(&site, LANE_APPROVE, &named);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+    let built = done["implementRunId"].as_str().unwrap();
+    let run = get_json(&site, &format!("postil://localhost/api/run?id={built}"));
+    let prompt = run["prompt"].as_str().unwrap();
+    assert!(prompt.contains("Split it in three"), "{prompt}");
+    assert!(
+        prompt.contains("the engineer has settled what it covers"),
+        "{prompt}"
+    );
+
+    // Built: neither is offered any more.
+    let (status, body) = edit(&plan, &failed["plan"]);
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let (status, body) = post(&site, SKIP_JUDGE, &named);
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+}
+
+#[test]
+fn a_judge_retried_reads_the_plan_as_the_engineer_edited_it() {
+    let repo = TempRepo::new("lane-edit-retry");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-judge-fails");
+    let id = start(&site, &issue("hard", 31, true));
+    let failed = wait_for_pipeline(&site, &nudges, &id, "failed");
+
+    let mut plan = failed["plan"].clone();
+    plan["steps"][0]["change"] = "Split it in three".into();
+    let edit = serde_json::json!({ "pipeline": id, "was": failed["plan"], "plan": plan });
+    let (status, body) = post(&site, PLAN_EDIT, &edit.to_string());
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    set_agents(&site, &[("Fake", &fake_agent("pipeline"))], "Fake");
+    let named = serde_json::json!({ "pipeline": id }).to_string();
+    let (status, body) = post(&site, LANE_RETRY, &named);
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let gated = wait_for_pipeline(&site, &nudges, &id, "awaitingGate");
+    let judge = gated["stages"][1]["runId"].as_str().unwrap();
+    let run = get_json(&site, &format!("postil://localhost/api/run?id={judge}"));
+    assert!(
+        run["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("Split it in three")
+    );
+    assert!(gated["planEdited"].is_null(), "judged as it is: {gated}");
 }
 
 #[test]
