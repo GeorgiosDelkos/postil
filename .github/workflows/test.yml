@@ -18,9 +18,58 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.draft }}
   cancel-in-progress: true
 name: test
+env:
+  # Line numbers in a backtrace and no more: the build is about a seventh quicker.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 jobs:
+  # Whether a push to main is the merge of a pull request whose head has the very same files and
+  # passed: `same` is then "true", and nothing is built and tested a second time, which would
+  # keep the few macOS runners from the next pull request. It is not when main had moved on
+  # since the branch was cut, or when what the build cache is kept by changed, since only main
+  # writes that cache. A pull request skips this job, and so runs the others.
+  tested:
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    name: tested already
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      statuses: read
+    outputs:
+      same: ${{ steps.compare.outputs.same }}
+    steps:
+      - name: compare the merge with the pull request's head
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          commit=$(gh api "repos/$REPO/git/commits/$SHA")
+          base=$(jq -r '.parents[0].sha // empty' <<<"$commit")
+          head=$(jq -r '.parents[1].sha // empty' <<<"$commit")
+          [ -n "$head" ] || { echo "Not a merge."; exit 0; }
+          tree=$(jq -r '.tree.sha' <<<"$commit")
+          if [ "$(gh api "repos/$REPO/git/commits/$head" --jq .tree.sha)" != "$tree" ]; then
+            echo "The merge differs from the pull request's head."
+            exit 0
+          fi
+          passed=$(gh api "repos/$REPO/commits/$head/status" \
+            --jq '[.statuses[] | select(.context == "ci-passed/test")][0].state')
+          [ "$passed" = success ] || { echo "The head did not pass."; exit 0; }
+          # The API lists 300 files at most: a longer list may leave one of these out.
+          files=$(gh api "repos/$REPO/compare/$base...$SHA" --jq '.files[].filename')
+          if [ "$(wc -l <<<"$files")" -ge 300 ] ||
+            grep -qE '(^|/)Cargo\.(toml|lock)$|^rust-toolchain|^\.cargo/|^\.github/' <<<"$files"; then
+            echo "What the build cache is kept by may have changed."
+            exit 0
+          fi
+          echo "Tested as $head."
+          echo "same=true" >>"$GITHUB_OUTPUT"
   test:
-    if: ${{ !github.event.pull_request.draft }}
+    needs: tested
+    if: ${{ !cancelled() && !github.event.pull_request.draft && needs.tested.outputs.same != 'true' }}
     runs-on: macos-latest
     name: macos / test
     # A hang ends here, not at GitHub's 6 h: a few minutes, most of it the build.
@@ -40,19 +89,37 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # tag=v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Most of a test's time is spent waiting on git and on fake programs, so twice as many run
+      # at once as the runner has cores.
       - name: cargo test --locked
-        run: cargo test --locked --all-features
+        run: cargo test --locked --all-features -- --test-threads=6
+      # The app's own window (tests/window.rs): `postil --bench` opens the window, the webview
+      # and the menu bar on the runner's desktop session, which unit tests cannot reach. Here, where
+      # it is built already.
+      - name: cargo test --test window
+        shell: bash
+        run: |
+          cargo test --locked --all-features --test window -- --ignored --exact \
+            the_window_opens_on_a_repository_shows_a_file_and_closes_by_itself | tee window.log
+          grep -q "test result: ok. 1 passed" window.log
       - name: cargo test --locked --no-default-features
         run: cargo test --locked --no-default-features --test cli_errors
   # The page's end-to-end tests (tests/e2e/, src/site/tests/page_e2e.rs): the page in
-  # Playwright's WebKit against real sites and the fake agent; then the app's real window
-  # (tests/window.rs). A job of its own, because it downloads a browser that the other tests do
-  # not need. Playwright's version comes from tests/e2e/package-lock.json, and `install`
+  # Playwright's WebKit against real sites and the fake agent. A job of its own, because it
+  # downloads a browser that the other tests do not need, in three parts side by side: one
+  # after another the tests take 19 minutes. Three, as an account has five macOS runners at
+  # once, and the tests above and clippy take the other two. Playwright's version comes from tests/e2e/package-lock.json, and `install`
   # fetches the WebKit build that version pins.
   page-e2e:
-    if: ${{ !github.event.pull_request.draft }}
+    needs: tested
+    if: ${{ !cancelled() && !github.event.pull_request.draft && needs.tested.outputs.same != 'true' }}
     runs-on: macos-latest
-    name: macos / page e2e
+    name: macos / page e2e ${{ matrix.part }}
+    strategy:
+      # A failure in one part does not hide those of the others.
+      fail-fast: false
+      matrix:
+        part: ["1/3", "2/3", "3/3"]
     # A run takes a few minutes, most of it the build; a hang ends here, not at GitHub's 6 h.
     timeout-minutes: 30
     steps:
@@ -69,7 +136,8 @@ jobs:
       # main and the other pull requests read back.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # tag=v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # The parts build the same: one of them writes the cache.
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == '1/3' }}
       - name: npm ci
         run: npm ci --ignore-scripts
         working-directory: tests/e2e
@@ -80,22 +148,16 @@ jobs:
       # would otherwise match nothing, and `cargo test` passes when no test runs.
       - name: cargo test page_end_to_end
         shell: bash
+        env:
+          POSTIL_E2E_SHARD: ${{ matrix.part }}
         run: |
           cargo test --locked --lib site::tests::page_e2e::page_end_to_end -- --ignored --exact \
             | tee e2e.log
           grep -q "test result: ok. 1 passed" e2e.log
-      # The app's own window (tests/window.rs): `postil --bench` opens the window, the webview
-      # and the menu bar on the runner's desktop session, which unit tests cannot reach.
-      - name: cargo test --test window
-        shell: bash
-        run: |
-          cargo test --locked --test window -- --ignored --exact \
-            the_window_opens_on_a_repository_shows_a_file_and_closes_by_itself | tee window.log
-          grep -q "test result: ok. 1 passed" window.log
   # Posts the `ci-passed/test` status the ruleset requires; see check.yml's job of the same
   # name.
   required:
-    needs: [test, page-e2e]
+    needs: [tested, test, page-e2e]
     if: >-
       ${{ always() && !github.event.pull_request.draft
       && (github.event_name != 'pull_request'
@@ -115,8 +177,11 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
-          failed=$(jq -r 'to_entries[]
-            | select(.value.result != "success")
+          # `tested` itself runs on a push alone, and decides nothing but what it says of `same`:
+          # the jobs it lets a push skip passed on the pull request, with the same files.
+          failed=$(jq -r '(.tested.outputs.same == "true") as $same
+            | del(.tested) | to_entries[]
+            | select(.value.result != "success" and ($same and .value.result == "skipped" | not))
             | "\(.key): \(.value.result)"' <<<"$NEEDS")
           if [ -z "$failed" ]; then
             state=success

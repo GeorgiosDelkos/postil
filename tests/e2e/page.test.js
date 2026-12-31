@@ -11,7 +11,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
-import { after, before, test } from "node:test";
+import { after, before, test as register } from "node:test";
 import { crc32, deflateSync } from "node:zlib";
 
 import { webkit } from "playwright-core";
@@ -25,6 +25,19 @@ if (!bridge)
 // How long one wait may take before the test fails. Arbitrary: far above what a step takes on
 // a loaded laptop (well under a second), so it bounds a lost click and times nothing.
 const WAIT = 10_000;
+
+// `POSTIL_E2E_SHARD=2/3` runs the second of three parts, every third test from the second on, so
+// that CI runs the parts side by side (.github/workflows/test.yml); unset, all of them run.
+const [part, parts] = (process.env.POSTIL_E2E_SHARD || "1/1").split("/").map(Number);
+if (!(Number.isInteger(part) && Number.isInteger(parts) && part >= 1 && part <= parts))
+  throw new Error(`POSTIL_E2E_SHARD is "${process.env.POSTIL_E2E_SHARD}", not a part like 2/3`);
+
+let declared = 0;
+
+function test(...args) {
+  if (declared % parts === part - 1) register(...args);
+  declared += 1;
+}
 
 // Stands in for the app's window (src/shell.rs): its IPC, which these tests do not use, and its
 // calls of `runChanged` whenever the run changed and of `hubChanged` whenever the Hub did, here
