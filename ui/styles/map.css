@@ -285,7 +285,7 @@
 
 .map-flow-problem {
   margin: 0;
-  color: var(--removed);
+  color: var(--attention);
   font-size: var(--fs-sm);
 }
 

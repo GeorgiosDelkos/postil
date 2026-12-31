@@ -18,6 +18,7 @@ import {
   autopilotRule,
   autopilotTurnOnSays,
   autopilotWaiting,
+  autopilotWaitingTone,
 } from "./autopilot-says.js";
 
 test("the Autopilot sheet says why nothing was done", () => {
@@ -333,6 +334,17 @@ test("the Autopilot sheet leaves out what an item has gone on from", () => {
     "same id, other project",
   ]);
   assert.deepEqual(ids(null), []);
+});
+
+test("the queue's count is orange once one of its launches waits for the engineer", () => {
+  const launch = (number) => ({ repoPath: "/r", kind: "issue", number, rule: "planIssue" });
+  const slot = entryOf("slot", 45, "planIssue", "deferredConcurrency");
+  const gate = entryOf("gate", 46, "planIssue", "deferredPlanGate");
+  const on = { enabled: true, pending: [launch(45)], entries: [slot, gate] };
+
+  assert.equal(autopilotWaitingTone(on), "info");
+  assert.equal(autopilotWaitingTone({ ...on, pending: [launch(45), launch(46)] }), "you");
+  assert.equal(autopilotWaitingTone({ ...on, paused: true }), "you");
 });
 
 test("a queued launch says what it waits for, once", () => {

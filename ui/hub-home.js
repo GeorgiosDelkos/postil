@@ -4,7 +4,7 @@
 
 import { iconButton } from "./cockpit-parts.js";
 import { el, keepFocus, plainButton } from "./dom.js";
-import { autopilotDockLabel, autopilotWaiting } from "./autopilot-says.js";
+import { autopilotDockLabel, autopilotWaiting, autopilotWaitingTone } from "./autopilot-says.js";
 import { byRepository } from "./line-groups.js";
 import {
   laneOf,
@@ -281,7 +281,8 @@ export function hubHome({
     const apState = !ap?.enabled ? "off" : ap.paused ? "paused" : "active";
     const label = autopilotDockLabel(ap);
     const waiting = autopilotWaiting(ap);
-    const digest = JSON.stringify([ui.onlyMine, apState, label, waiting, nextKey()]);
+    const tone = autopilotWaitingTone(ap);
+    const digest = JSON.stringify([ui.onlyMine, apState, label, waiting, tone, nextKey()]);
     if (digest === dom.homeDock.dataset.digest) return;
 
     dom.homeDock.dataset.digest = digest;
@@ -302,7 +303,7 @@ export function hubHome({
     auto.dataset.focusKey = "dock-auto";
     auto.dataset.state = apState;
     // What waits in the queue is counted on the button, as it starts on no click of it.
-    if (waiting > 0) auto.append(el("span", "dock-count num", String(waiting)));
+    if (waiting > 0) auto.append(el("span", `dock-count num tone-${tone}`, String(waiting)));
     auto.title = label;
     auto.setAttribute("aria-label", label);
     tools.append(add, mine, auto);

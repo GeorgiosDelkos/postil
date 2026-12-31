@@ -219,6 +219,14 @@ export function autopilotWaiting(ap) {
   return Math.max(ap?.pendingCount ?? 0, queuedOf(ap).length);
 }
 
+// The colour of that count: orange once a launch waits for the engineer, else steel.
+export function autopilotWaitingTone(ap) {
+  const state = autopilotState(ap);
+  const isYours = (launch) => autopilotQueuedSays(state, launch).tone === "you";
+
+  return state !== "on" || autopilotRows(ap).queued.some(isYours) ? "you" : "info";
+}
+
 // What the dock's Autopilot button says: its state and, running, the pipelines in hand, or
 // what waits in its queue while it is paused or off.
 export function autopilotDockLabel(ap) {

@@ -539,8 +539,8 @@ body.focus-mode .code {
   font: var(--fs-xs) var(--font-mono);
 }
 
-.usage-note.is-error {
-  color: var(--removed);
+.usage-note[class*="tone-"] {
+  color: var(--c);
 }
 
 .quota-track {
