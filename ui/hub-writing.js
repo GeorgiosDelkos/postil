@@ -6,6 +6,7 @@
 // on, and what was said is kept: a failure opens the sheet again with it.
 
 import { errorText } from "./dom.js";
+import { fetchFromCommit } from "./first-commit.js";
 import { fetchJson, postJson } from "./hub-load.js";
 import { plainTitle } from "./line-model.js";
 import { openNewSheet } from "./new-sheet.js";
@@ -53,7 +54,11 @@ export function issueWriting({
   // Starts one, and resolves once its run is started: the rest goes on behind.
   async function writeIssue({ repo, context, labels = [] }) {
     const said = context.trim();
-    const { id } = await postJson("api/hub/issues", { repo, context: said, labels });
+    const asked = { method: "POST", body: JSON.stringify({ repo, context: said, labels }) };
+    const response = await fetchFromCommit("api/hub/issues", asked, repo);
+    if (!response.ok) throw new Error(await response.text());
+
+    const { id } = await response.json();
     follow({ id, repo, context: said, labels, since: Date.now() / 1000 });
     render();
   }

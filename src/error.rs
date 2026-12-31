@@ -913,7 +913,7 @@ impl fmt::Display for Error {
             Self::NoCommit => write!(
                 f,
                 "the repository has no commit yet, and an agent works on a branch that starts \
-                 from one (commit once, then send)"
+                 from one (make a first commit, then try again)"
             ),
             Self::WriteWorktree { path, .. } => write!(
                 f,

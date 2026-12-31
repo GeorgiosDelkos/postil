@@ -176,6 +176,13 @@ fn no_pull_request(id: &str) -> Error {
     Error::BadRequest(format!("{id} has no pull request"))
 }
 
+/// The refusal of a pull request into `base`, the branch of `local`, which `remote` lacks.
+fn base_not_on(base: &str, remote: &str, local: Option<&str>) -> Error {
+    let local = local.unwrap_or(base);
+
+    Error::PullRequestRefused(format!("{base} is not on {remote}: push {local} first"))
+}
+
 /// The pull request of `thread`, which is open.
 ///
 /// # Errors
@@ -281,6 +288,9 @@ struct Opening {
     remote: String,
     /// The base branch's name on the remote.
     base: String,
+    /// Whether the remote lacks the base, and the thread starts from an empty first commit,
+    /// which is pushed as the base if the remote has no branch at all.
+    lacks_base: bool,
     /// Its commit, which the push sends, is the recorded tip, or one of the engineer's past it.
     text: PullText,
     changed_files: u64,
@@ -434,12 +444,24 @@ impl Runner {
                 thread,
                 remote,
                 base,
+                lacks_base,
                 text: PullText { title, body, tip },
                 changed_files,
                 lock: held,
             } = opening;
 
             let program = gh(search_path)?;
+
+            if lacks_base {
+                // Before the thread's branch: GitHub makes the first one pushed the default.
+                if !runner.repo.remote_is_empty(&remote, search_path)? {
+                    return Err(base_not_on(&base, &remote, thread.base.as_deref()));
+                }
+
+                runner
+                    .repo
+                    .push_first(&remote, &thread.fork, &base, search_path)?;
+            }
 
             runner.repo.push_commit_to(
                 &remote,
@@ -606,15 +628,16 @@ impl Runner {
             Error::PullRequestRefused(format!("{local} tracks no remote, and there is no origin"))
         })?;
         let (remote, base) = (upstream.remote, upstream.branch);
-        let on_remote = self
-            .repo
-            .remote_branch_commit(&remote, &base)?
-            .ok_or_else(|| {
-                Error::PullRequestRefused(format!("{base} is not on {remote}: push {local} first"))
-            })?;
-        let unpushed = self
-            .repo
-            .commits_between(&on_remote, &thread.fork, LISTED_COMMITS + 1)?;
+        let on_remote = self.repo.remote_branch_commit(&remote, &base)?;
+        let lacks_base = on_remote.is_none();
+        let unpushed = match on_remote {
+            Some(on_remote) => {
+                self.repo
+                    .commits_between(&on_remote, &thread.fork, LISTED_COMMITS + 1)?
+            }
+            None if self.repo.is_empty_first_commit(&thread.fork)? => Vec::new(),
+            None => return Err(base_not_on(&base, &remote, Some(&local))),
+        };
         if !unpushed.is_empty() {
             let more = if unpushed.len() > LISTED_COMMITS {
                 ", and more"
@@ -641,6 +664,7 @@ impl Runner {
             thread,
             remote,
             base,
+            lacks_base,
             text: PullText { title, body, tip },
             changed_files,
             lock,

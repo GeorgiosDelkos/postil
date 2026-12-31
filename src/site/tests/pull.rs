@@ -166,6 +166,36 @@ pub(super) fn settled(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) -> ser
     }
 }
 
+/// On a GitHub repository with nothing in it, the empty first commit goes up as the base before
+/// the thread's branch; a repository with another branch is left as it is.
+#[test]
+fn a_pull_request_puts_an_empty_first_commit_on_an_empty_remote_only() {
+    let (repo, site, nudges, gh, bare) = published("pull-first-commit");
+    repo.git(&["push", "--quiet", "origin", "trunk:other", ":trunk"]);
+    // As a new project's: no commit, and nothing known of the remote.
+    repo.git(&["update-ref", "-d", "HEAD"]);
+    git_out(&repo.root, &["fetch", "--quiet", "--prune", "origin"]);
+    repo.git(&["update-ref", "-d", "refs/remotes/origin/other"]);
+    let (status, body) = post(&site, "postil://localhost/api/first-commit", "");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let first = git_out(&repo.root, &["rev-parse", "HEAD"]);
+    sent(&site, &nudges, "one");
+
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    let record = settled(&site, &nudges, "R1");
+    let error = record["pullRequestWork"]["error"].as_str().unwrap();
+    assert!(error.contains("trunk is not on origin"), "{record}");
+    let heads = ["for-each-ref", "--format=%(refname:short)", "refs/heads"];
+    assert_eq!(git_out(&bare, &heads), "other");
+
+    git_out(&bare, &["update-ref", "-d", "refs/heads/other"]);
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    let record = settled(&site, &nudges, "R1");
+    assert_eq!(record["pullRequest"]["state"], "open", "{record}");
+    assert_eq!(git_out(&bare, &["rev-parse", "trunk"]), first);
+    assert!(gh.join("body").exists());
+}
+
 /// A note thread's pull request is the engineer's: their title and notes keep a closing
 /// keyword as they wrote it, as a pull request they wrote on GitHub would.
 #[test]

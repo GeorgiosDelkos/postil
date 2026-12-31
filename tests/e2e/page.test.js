@@ -14018,6 +14018,39 @@ test("an agent half written keeps Settings open until it is added or cancelled",
   await settings.waitFor({ state: "hidden" });
 });
 
+// The planner used to start, and stop at once on a refusal the engineer had to fix in a terminal.
+test("a plan in a project with no commit offers to make the first one, then drafts", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const { root } = await api("api/repo");
+  execFileSync("git", ["-C", root, "update-ref", "-d", "HEAD"]);
+  await page.locator("#toggle-hub").click();
+  await page.locator("#hub .hub-new-btn").click();
+  await page.getByRole("menuitem", { name: "New plan" }).click();
+  const sheet = page.locator("#form-sheet");
+  await sheet.locator("input").first().fill("Create the orchestrator");
+  await sheet.getByRole("button", { name: "Create", exact: true }).click();
+
+  // Closed without a commit, nothing started and the plan shows no failure.
+  const offer = page.locator("#first-commit-sheet");
+  await offer.getByRole("heading", { name: "Make a first commit?" }).waitFor();
+  await page.keyboard.press("Escape");
+  await offer.waitFor({ state: "hidden" });
+  const planNow = async () => (await api("api/plans")).plans[0];
+  assert.deepEqual((await planNow()).turns, []);
+  assert.equal((await planNow()).lastError ?? null, null);
+
+  await openLane(page, "plan:");
+  await page.locator("#hub .hub-item textarea").first().fill("Draft it");
+  await page.keyboard.press("Meta+Enter");
+  const asked = page.waitForResponse(
+    (response) => response.url().endsWith("api/plans/turn") && response.ok(),
+  );
+  await offer.getByRole("button", { name: "Make it and go on" }).click();
+  await asked;
+  await offer.waitFor({ state: "hidden" });
+  assert.equal((await planNow()).turns[0].prompt, "Draft it");
+});
+
 test("a sheet's warning shows with every field open, and the second Escape closes it", async (t) => {
   const { page } = await openProject(t, "plain");
   await page.locator("#toggle-hub").click();

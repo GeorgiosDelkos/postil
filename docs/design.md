@@ -2263,7 +2263,10 @@ Three things end a thread, each one of the engineer's clicks:
   request wrong, and refuses (409) saying why: a branch outside `postil/` (the record is a
   file a hand edit can change); no base branch (the thread started from a detached `HEAD`);
   a base branch with no remote (the remote and branch it tracks, else its name on
-  `origin`); a base branch not on that remote, as this repository last fetched it; commits
+  `origin`); a base branch not on that remote, as this repository last fetched it, unless the
+  thread starts from an empty first commit, as Postil offers to make in a project with none
+  (`Repo::make_first_commit`), which it pushes as the base first when the remote has no branch
+  at all; commits
   the thread starts from that the remote's base branch lacks, the first 10 listed, since the
   pull request would show them; work Postil did not commit (the safety check). Then, on a
   thread of its own, it pushes the branch to the branch of the same name on the remote, and
@@ -3617,6 +3620,9 @@ engineer turns on one by one.
   before giving up, so that the queue's next retry may find room. It asks before each step,
   in this repository and the others, whether Autopilot was paused or turned off meanwhile
   (or the window closes), and then stops: off means no further automated step (issue #372).
+  An issue's launch in a repository with no commit waits as `deferredFirstCommit`: an agent's
+  branch starts from one, and Autopilot, with nobody to ask, never makes it. It starts once
+  there is one. A catch-up lists what it holds for it (`needsCommit`), and does not give it up.
   A launch that waits for a
   slot says which limit holds it: "a pipeline already runs in this repository" or "N/M
   pipelines run, the most Autopilot runs at once over every repository"; it said "max 1 per

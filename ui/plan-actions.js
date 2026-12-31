@@ -2,6 +2,7 @@
 // turn of the planner or the judge, an edit, its issues, and a run that starts from it.
 
 import { errorText } from "./dom.js";
+import { fetchFromCommit } from "./first-commit.js";
 import { parseIssueLabels } from "./hub.js";
 import {
   draftDocument,
@@ -12,8 +13,9 @@ import {
   subIssueDocument,
 } from "./plan-helpers.js";
 
-async function fetchJson(url, options) {
-  const response = await fetch(url, options);
+const fetchJson = async (url, options) => readJson(await fetch(url, options));
+
+async function readJson(response) {
   const text = await response.text();
   if (!response.ok) {
     let message = text;
@@ -29,13 +31,18 @@ async function fetchJson(url, options) {
   return text ? JSON.parse(text) : null;
 }
 
+const jsonInit = (body, method) => ({
+  method,
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
 // Sends `body` to `url` as JSON, and resolves to the JSON it answers with.
-export const sendJson = (url, body, method = "POST") =>
-  fetchJson(url, {
-    method,
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+export const sendJson = (url, body, method = "POST") => fetchJson(url, jsonInit(body, method));
+
+// The same for a turn of an agent on `plan`, which needs a commit to start from.
+const sendTurnJson = async (url, body, plan) =>
+  readJson(await fetchFromCommit(url, jsonInit(body, "POST"), plan.repoPath));
 
 export function planActions({
   ui,
@@ -180,7 +187,7 @@ export function planActions({
     await startTurn(
       plan,
       split ? "split" : "turn",
-      () => sendJson("api/plans/turn", turn),
+      () => sendTurnJson("api/plans/turn", turn, plan),
       () => {
         // A button beside the box sends its own words: what is written there stays.
         if ((ui.promptDrafts.get(plan.id) ?? "").trim() === text) ui.promptDrafts.set(plan.id, "");
@@ -201,7 +208,7 @@ export function planActions({
     await startTurn(
       plan,
       "judge",
-      () => sendJson("api/plans/judge", { id: plan.id }),
+      () => sendTurnJson("api/plans/judge", { id: plan.id }, plan),
       () => ui.selectedProposals.delete(plan.id),
     );
   }

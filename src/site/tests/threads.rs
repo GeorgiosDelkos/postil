@@ -142,6 +142,7 @@ fn a_refused_apply_names_why_in_a_header() {
         behind: false,
     };
     assert_eq!(named(no_fit).as_deref(), Some("no-fit"));
+    assert_eq!(named(Error::NoCommit).as_deref(), Some("no-commit"));
     assert_eq!(named(Error::Update("offline".to_owned())), None);
 }
 
@@ -282,7 +283,7 @@ fn a_worktree_gets_the_ignored_build_folders_cloned_but_not_a_virtual_environmen
 
 #[test]
 fn a_send_needs_a_commit_to_start_its_thread_from() {
-    let repo = TempRepo::new("thread-no-commit");
+    let repo = TempRepo::new("send-no-commit");
     repo.write("a.txt", "a\n");
     let (site, _nudges) = run_site(&repo, "plain");
 
@@ -295,6 +296,52 @@ fn a_send_needs_a_commit_to_start_its_thread_from() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert!(body.contains("no commit yet"), "{body}");
     assert_eq!(get_json(&site, RUNS)["runs"], serde_json::json!([]));
+}
+
+/// The first commit the page offers to make takes in nothing of the engineer's, staged or not,
+/// and the send refused without it then starts.
+#[test]
+fn a_first_commit_is_empty_and_lets_a_send_start() {
+    let repo = TempRepo::new("first-commit");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "plain");
+    // Its one commit undone: the repository has none, and `a.txt` is staged.
+    repo.git(&["update-ref", "-d", "HEAD"]);
+    repo.write("new.txt", "new\n");
+    post_note(&site, "a.txt", 1, 1, "one");
+    let (status, body) = send(&site, &["N1"]);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
+    let (status, body) = post(&site, "postil://localhost/api/first-commit", "");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(git_out(&repo.root, &["ls-tree", "-r", "HEAD"]), "");
+    assert_eq!(
+        git_out(&repo.root, &["status", "--porcelain"]),
+        "A  a.txt\n?? new.txt"
+    );
+
+    let (status, body) = send(&site, &["N1"]);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    site.shutdown();
+}
+
+/// On a new branch beside others with commits, an empty one would share no history with them.
+#[test]
+fn no_first_commit_is_made_beside_a_branch_that_has_one() {
+    let repo = TempRepo::new("first-commit-orphan");
+    repo.write("a.txt", "a\n");
+    repo.commit();
+    let (site, _nudges) = run_site(&repo, "plain");
+    repo.git(&["checkout", "--quiet", "--orphan", "fresh"]);
+
+    let (status, body) = post(&site, "postil://localhost/api/first-commit", "");
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("another branch has"), "{body}");
+    assert_eq!(
+        git_out(&repo.root, &["for-each-ref", "refs/heads/fresh"]),
+        ""
+    );
 }
 
 #[test]

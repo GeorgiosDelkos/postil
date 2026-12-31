@@ -178,6 +178,7 @@ fn startup_repo(
 /// runner, open or in the background ([`Site::watched_repo`]). Every other route that changes
 /// something acts only on the open project, and [`Site::refuse_elsewhere`] refuses it another.
 const REPO_ROUTES: &[&str] = &[
+    "/api/first-commit",
     "/api/pr/merge",
     "/api/pr/review",
     "/api/pr/reply",
@@ -940,6 +941,9 @@ impl Site {
             }),
             "/api/init" => on(method, &Method::POST, "POST {\"path\": ...}", || {
                 self.open_folder(body, Repo::init)
+            }),
+            "/api/first-commit" => on(method, &Method::POST, "POST, or POST ?repo=<path>", || {
+                self.make_first_commit(query)
             }),
             "/api/file" => on(method, &Method::GET, "GET", || self.file_view(query)),
             "/api/image" => self.respond_image(method, query),

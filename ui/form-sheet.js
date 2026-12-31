@@ -7,7 +7,7 @@ import { closeButton, el, errorText, isComposing } from "./dom.js";
 // `dialog` takes the form, also while it shows another one. `middle` stands in the header and
 // `tools` at the foot's left. `submit()` returns why it cannot go, or sends it and resolves once
 // done; a throw is shown and leaves the form. `isDraft()` says whether closing would lose
-// something. `focus` is the field to start in.
+// something. `focus` is the field to start in, the button without one.
 export function openFormSheet({
   dialog,
   title,
@@ -18,7 +18,7 @@ export function openFormSheet({
   actionBusy,
   submit,
   isDraft = () => false,
-  focus,
+  focus = null,
 }) {
   let busy = false;
   let warned = false;
@@ -127,7 +127,7 @@ export function openFormSheet({
   dialog.setAttribute("aria-labelledby", heading.id);
   dialog.replaceChildren(head, form);
   if (!dialog.open) dialog.showModal();
-  focus.focus();
+  (focus ?? go).focus();
 }
 
 // A field of a form: `label` is its name, and `placeholder` asks for what goes in it.

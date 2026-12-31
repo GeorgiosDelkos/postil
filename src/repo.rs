@@ -676,6 +676,55 @@ impl Repo {
         }
     }
 
+    /// Makes the first commit of a repository that has none, for agents to branch from. The
+    /// commit is empty, and neither the index nor a file is touched: which files belong in git,
+    /// and which hold a secret, is the engineer's to say. Does nothing when `HEAD` already names
+    /// a commit.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] when another branch has commits, whose history this one would not
+    /// share, and the git errors, such as a missing `user.name`.
+    pub(crate) fn make_first_commit(&self) -> Result<()> {
+        if self.head()?.is_some() {
+            return Ok(());
+        }
+
+        let others = git(
+            self.place(),
+            &["for-each-ref", "--count=1", "refs/heads", "refs/remotes"],
+        )?;
+        if !others.trim().is_empty() {
+            return Err(Error::BadRequest(
+                "the branch checked out has no commit, but another branch has: check that one \
+                 out, or commit here yourself"
+                    .to_owned(),
+            ));
+        }
+
+        // Not `git commit --allow-empty`, which would commit what is staged.
+        let tree = self.empty_tree()?;
+        let commit = git(
+            self.place(),
+            &[
+                "-c",
+                "commit.gpgSign=false",
+                "commit-tree",
+                &tree,
+                "-m",
+                "Initial commit",
+            ],
+        )?;
+
+        // The empty old value: refused when a commit was made meanwhile.
+        git(
+            self.place(),
+            &without_hooks(&["update-ref", "HEAD", commit.trim(), ""]),
+        )?;
+
+        Ok(())
+    }
+
     /// The top-level directory of the working tree.
     pub(crate) fn root(&self) -> &Path {
         &self.root
@@ -1823,6 +1872,36 @@ impl Repo {
         command.args(&args).env("PATH", search_path);
 
         output_of(command, &args, None).map(drop)
+    }
+
+    /// Whether `commit` is a first commit that holds no file, as [`Repo::make_first_commit`]
+    /// makes: pushed, it shows nothing of the engineer's.
+    ///
+    /// # Errors
+    ///
+    /// The git error, such as an id that names no commit.
+    pub(crate) fn is_empty_first_commit(&self, commit: &str) -> Result<bool> {
+        // The parents, none for a first commit, then the tree.
+        let made_of = git(
+            self.place(),
+            &["log", "--no-show-signature", "-1", "--format=%P %T", commit],
+        )?;
+
+        Ok(made_of.trim() == self.empty_tree()?)
+    }
+
+    /// Whether `remote` has no branch at all, asked over the network, for [`UPSTREAM_TIMEOUT`]
+    /// at most.
+    ///
+    /// # Errors
+    ///
+    /// The git error, such as a remote that does not answer.
+    pub(crate) fn remote_is_empty(&self, remote: &str, search_path: &OsStr) -> Result<bool> {
+        let args = ["ls-remote", "--heads", "--", remote].map(OsStr::new);
+        let mut command = git_command(self.place(), Search::Here);
+        command.args(args).env("PATH", search_path);
+
+        output_within(command, &args, None, UPSTREAM_TIMEOUT).map(|heads| heads.is_empty())
     }
 
     /// Pushes `commit` as `branch` to `remote`, which is empty: as [`Repo::push_commit_to`],

@@ -4,6 +4,7 @@
 import { confirmOf } from "./confirm-keys.js";
 import { runProblem } from "./diagram.js";
 import { el, errorText, plainButton } from "./dom.js";
+import { fetchFromCommit } from "./first-commit.js";
 import { isLive } from "./run.js";
 import { actOnSecondClick } from "./second-click.js";
 
@@ -57,7 +58,10 @@ export function diagramRun({ view, strip, runs, diagrams, load, render, onError 
   }
 
   async function sendStart(route, request) {
-    const response = await fetch(route, { method: "POST", body: JSON.stringify(request) });
+    const response = await fetchFromCommit(route, {
+      method: "POST",
+      body: JSON.stringify(request),
+    });
     if (!response.ok) {
       onError(await response.text());
 

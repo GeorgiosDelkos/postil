@@ -78,6 +78,8 @@ enum Hold {
     Disk,
     /// Another plan of the repository waits at its gate.
     Plan,
+    /// The repository has no commit to start from.
+    FirstCommit,
 }
 
 /// An issue whose evaluation is awaited.
@@ -162,9 +164,9 @@ pub(super) enum Taken {
     /// Waits for something to come of it (its checks, a fix, its evaluation, the gh user):
     /// considered again at the next tick.
     Waits,
-    /// Waits for the engineer to answer another plan of the repository, however long: as
-    /// [`Self::Waits`], but never given up.
-    ForThePlanBefore,
+    /// Waits for the engineer, to answer another plan of the repository or to make its first
+    /// commit, however long: as [`Self::Waits`], but never given up.
+    ForTheEngineer,
     /// No room for a launch, in the repository or at all, or the quota is spent: the rest of
     /// the repository is considered again at the next tick.
     NoRoom,
@@ -362,13 +364,10 @@ impl Site {
         });
     }
 
-    /// Notes that the catch-up holds the launch of `rule` on `item`, behind the plan of
-    /// `behind_plan_of` or for the disk: news when it holds another than before there. Of several
-    /// that one pass holds for the same, the first is kept.
-    fn note_held(&self, item: &HubItem, rule: AutopilotRule, behind_plan_of: Option<u64>) {
-        let held = CatchUpHeld::of(item, rule, behind_plan_of);
-        let hold = behind_plan_of.map_or(Hold::Disk, |_| Hold::Plan);
-        let key = (real_root(&item.repo_path), hold);
+    /// Notes that the catch-up holds the launch `held` for `hold`: news when it holds another
+    /// than before there. Of several that one pass holds for the same, the first is kept.
+    fn note_held(&self, hold: Hold, held: &CatchUpHeld) {
+        let key = (real_root(&held.repo_path), hold);
         self.change_held(|catch_up| {
             let pass = catch_up.pass;
             if catch_up
@@ -381,7 +380,7 @@ impl Site {
 
             let was = catch_up.held.insert(key, (held.clone(), pass));
 
-            was.is_none_or(|(was, _)| was != held)
+            was.is_none_or(|(was, _)| was != *held)
         });
     }
 
@@ -582,18 +581,29 @@ impl Site {
             None => {}
         }
 
+        // Not `NoRoom`: a pull request's launch starts from its own commit.
+        if self.lacks_first_commit(item) {
+            let held = CatchUpHeld {
+                needs_commit: true,
+                ..CatchUpHeld::of(item, plan.rule, None)
+            };
+            self.note_held(Hold::FirstCommit, &held);
+
+            return Taken::ForTheEngineer;
+        }
+
         // After its evaluation, which is asked for while it waits here: the plan before may be
         // answered long after the wait for an evaluation is over.
         if let Some(planned) = self.waits_for_a_gate(item, &plan) {
-            self.note_held(item, plan.rule, Some(planned));
+            self.note_held(Hold::Plan, &CatchUpHeld::of(item, plan.rule, Some(planned)));
 
-            return Taken::ForThePlanBefore;
+            return Taken::ForTheEngineer;
         }
 
         // Low on disk, nothing launches: what is left waits for room, and the sheet lists
         // what would launch first.
         if self.autopilot_disk_block(item).is_some() {
-            self.note_held(item, plan.rule, None);
+            self.note_held(Hold::Disk, &CatchUpHeld::of(item, plan.rule, None));
 
             return Taken::NoRoom;
         }

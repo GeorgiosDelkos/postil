@@ -92,6 +92,9 @@ pub(crate) enum AutopilotOutcome {
     /// A launch waiting while Autopilot started as many in the last [`LAUNCH_DAY`] as the
     /// engineer lets it.
     DeferredDailyLimit,
+    /// An issue's launch waiting while its repository has no commit for the agent's branch to
+    /// start from: the engineer is told, and makes it.
+    DeferredFirstCommit,
     SkippedDuplicate,
     /// Left to the engineer: Autopilot tried as often as it may ([`MAX_CI_FIXES`]).
     SkippedOutOfTries,
@@ -139,6 +142,7 @@ impl AutopilotOutcome {
                 | Self::DeferredChecks
                 | Self::DeferredDisk
                 | Self::DeferredDailyLimit
+                | Self::DeferredFirstCommit
         )
     }
 
@@ -279,8 +283,8 @@ fn daily_hold(launches: impl Iterator<Item = u64>, limit: u8, now: u64) -> Optio
     })
 }
 
-/// A launch Autopilot's catch-up holds for the disk, or for a plan the engineer has yet to
-/// answer: the item, and the rule that would launch.
+/// A launch Autopilot's catch-up holds for the disk, for a plan the engineer has yet to
+/// answer, or for the repository's first commit: the item, and the rule that would launch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CatchUpHeld {
@@ -291,9 +295,13 @@ pub(crate) struct CatchUpHeld {
     pub(crate) title: String,
     pub(crate) url: String,
     pub(crate) rule: AutopilotRule,
-    /// The issue whose plan waits at its gate before this one; `None` when the disk holds it.
+    /// The issue whose plan waits at its gate before this one; `None` when something else
+    /// holds it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) behind_plan_of: Option<u64>,
+    /// Whether it waits for the first commit of its repository.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) needs_commit: bool,
 }
 
 impl CatchUpHeld {
@@ -308,6 +316,7 @@ impl CatchUpHeld {
             url: item.url.clone(),
             rule,
             behind_plan_of,
+            needs_commit: false,
         }
     }
 }

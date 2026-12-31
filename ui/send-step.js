@@ -5,6 +5,7 @@
 // (run-panel.js), which takes the front whenever the agent needs the engineer.
 
 import { $, el, errorText, keepFocus } from "./dom.js";
+import { fetchFromCommit } from "./first-commit.js";
 import { flyTo, placesOf, roll } from "./motion.js";
 import { isAsk, isResolved, sendable, waitsToSend } from "./run.js";
 import { promptParts, uncommittedWarning } from "./send-prompt.js";
@@ -369,7 +370,7 @@ export function sendStep({
   async function startRun(ids, agent) {
     try {
       const body = JSON.stringify({ notes: ids, agent });
-      const response = await fetch("api/run", { method: "POST", body });
+      const response = await fetchFromCommit("api/run", { method: "POST", body });
       if (response.ok) {
         await runs.sync();
 

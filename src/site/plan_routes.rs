@@ -520,6 +520,7 @@ impl Site {
         };
 
         let runner = self.runner_for_repo(Path::new(&plan.repo_path))?;
+        refuse_without_commit(&runner)?;
 
         let memories = self.plan_memories(&settings, &plan, prompt_text);
         let (fork, repo_files) = plan_base(&runner);
@@ -585,6 +586,7 @@ impl Site {
         let choice = settings.for_job(choice, EffortJob::Judge);
 
         let runner = self.runner_for_repo(Path::new(&plan.repo_path))?;
+        refuse_without_commit(&runner)?;
         let memories = self.plan_memories(&settings, &plan, &plan.goal);
         let (fork, repo_files) = plan_base(&runner);
         let source = plan.source_issue.as_ref().map(|src| src.number);
@@ -1013,6 +1015,12 @@ fn talk_beside(id: &str, runner: &crate::run::Runner, number: u64) -> Option<Iss
         number,
         without: Some(format!("{POSTED_PLAN}{id} -->")),
     })
+}
+
+/// Refuses a turn in a repository with no commit before the plan records it: the page offers to
+/// make the first one and asks again, and the plan shows no planner that stopped.
+fn refuse_without_commit(runner: &crate::run::Runner) -> Result<()> {
+    runner.repo().head()?.map(drop).ok_or(Error::NoCommit)
 }
 
 /// The commit a plan's run starts from and the files its prompt lists

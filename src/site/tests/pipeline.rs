@@ -970,6 +970,8 @@ fn a_plan_turn_on_a_branch_with_no_commit_is_refused_and_leaves_no_run() {
 
     let plans = get_json(&site, "postil://localhost/api/plans");
     assert!(plans["plans"][0]["activeRunId"].is_null(), "{plans}");
+    assert!(plans["plans"][0]["lastError"].is_null(), "{plans}");
+    assert_eq!(plans["plans"][0]["turns"], serde_json::json!([]));
     site.shutdown();
 }
 
