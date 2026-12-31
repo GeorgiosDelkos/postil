@@ -22,6 +22,7 @@ import {
 } from "./line-model.js";
 import {
   blockedNode,
+  doneMark,
   laneAct,
   laneClocks,
   laneKind,
@@ -35,18 +36,25 @@ const STEP = 48;
 // A lane's height, and how wide the line that drops from one lane into the next turns, in px.
 const LANE = 48;
 const FORK = 16;
+// How soon after a lane began its first work counts as beginning with it, as a part of the axis:
+// about as long as the turn is wide.
+const JOINS = 0.02;
 const SVG = "http://www.w3.org/2000/svg";
 
 const onAxis = (place) => `calc((100% - var(--line-future)) * ${place.toFixed(4)})`;
 
-export function headIconName(lane) {
+// The icon of a lane's head: its stage's, in the ink of what the stage makes, or what the lane
+// was for one that led to another. One that only says how the lane stands has no ink.
+function headIcon(lane) {
+  if (lane.source) return uiIcon(lane.kind, "", lane.kind);
+
   if (lane.group === "done" && lane.tone !== "fail")
-    return lane.tone === "rest" ? "close" : "check";
+    return uiIcon(lane.tone === "rest" ? "close" : "check");
 
-  if (lane.tone === "fail") return "alertCircle";
-  if (lane.ask === "Answer") return "note";
+  if (lane.tone === "fail") return uiIcon("alertCircle");
+  if (lane.ask === "Answer") return uiIcon("note", "", "");
 
-  return STAGE_ICON[lane.stage] ?? "issue";
+  return uiIcon(STAGE_ICON[lane.stage] ?? "issue", "", STAGE_KIND[lane.stage]);
 }
 
 // The axis of `range` as it is at `nowSecs`: where a time (Unix seconds) stands on it, from 0 to 1,
@@ -62,18 +70,27 @@ function axisAt(nowSecs, range) {
   };
 }
 
+// Colours `node` as the work of `span`: in the ink of what its stage makes, or red once it failed.
+function inkAs(node, span) {
+  if (span.failed) node.classList.add("tone-fail");
+  else node.dataset.kind = STAGE_KIND[span.stage] ?? "run";
+}
+
 // When `span` ended: now for one still running, its start for one whose end is not known.
 const endOf = (span, axis) => (span.live ? axis.nowSecs : (span.to ?? span.from));
 
-function spanNode(span, axis) {
+// `join` is where the line that drops into this lane runs into its own, as a CSS length, or null
+// for a lane without one: a stretch of work begins there at the earliest, so the two are one line.
+function spanNode(span, axis, join) {
   const end = endOf(span, axis);
   const left = axis.place(span.from);
   const right = axis.place(end);
-  const tone = span.live ? "work" : span.failed ? "fail" : "done";
-  const node = el("span", `line-span tone-${tone}${span.live ? " is-live" : ""}`);
-  node.style.left = onAxis(left);
+  const node = el("span", `line-span${span.live ? " is-live" : ""}`);
+  inkAs(node, span);
+  const start = join === null ? onAxis(left) : `max(${onAxis(left)}, ${join})`;
+  node.style.left = start;
   // A hair short of the next one, so two stages in a row read as two.
-  node.style.width = onAxis(Math.max(right - left - 0.003, 0));
+  node.style.width = `calc(${onAxis(Math.max(right - 0.003, left))} - ${start})`;
   const took = span.live || span.to !== null ? shortAge((end - span.from) / 60) : "";
   const stage =
     { review_ci: "Review", plan: "Plan", fix: "Fix", run: "Run" }[span.stage] ?? "Build";
@@ -87,8 +104,9 @@ let forks = 0;
 
 // The line from the lane `rise` lanes above down into this one: down from the other's seam,
 // and round into this one's, which begins there. It fades on the way, from the lane's colour at
-// the knot to its seam's where the two meet (cockpit.css paints the two ends).
-function forkNode(lane, rise) {
+// the knot to that of what it meets: `span`, the work that began with the lane, or its seam
+// where there is none (cockpit.css paints the two ends).
+function forkNode(lane, rise, span) {
   const height = rise * LANE;
   const svg = document.createElementNS(SVG, "svg");
   svg.setAttribute("class", `line-fork tone-${lane.tone}`);
@@ -105,12 +123,17 @@ function forkNode(lane, rise) {
     fade.setAttribute(name, String(value));
 
   for (const [offset, end] of [
-    ["0", "from"],
-    ["1", "into"],
+    ["0", "line-fork-from"],
+    ["1", "line-fork-into"],
   ]) {
     const stop = document.createElementNS(SVG, "stop");
     stop.setAttribute("offset", offset);
-    stop.setAttribute("class", `line-fork-${end}`);
+    stop.setAttribute("class", end);
+    if (span && offset === "1") {
+      stop.classList.add("is-span");
+      inkAs(stop, span);
+    }
+
     fade.append(stop);
   }
 
@@ -137,16 +160,24 @@ function trackNode(lane, axis, rise = 0) {
   // The line drops in where this lane began, when that is known and on the axis: one from
   // before it was there all along, and the names alone say what it came from.
   const began = rise > 0 ? lane.born : null;
+  let join = null;
   if (began !== null && began >= axis.oldest) {
     const at = onAxis(axis.place(began));
-    seam.style.left = `calc(${at} + ${FORK}px)`;
-    const fork = forkNode(lane, rise);
+    join = `calc(${at} + ${FORK}px)`;
+    seam.style.left = join;
+    const first = lane.past.find((span) => endOf(span, axis) >= began);
+    const joins = first && axis.place(first.from) - axis.place(began) <= JOINS;
+    const fork = forkNode(lane, rise, joins ? first : null);
     fork.style.left = at;
     track.append(fork);
   }
 
   for (const span of lane.past) {
-    if (endOf(span, axis) >= axis.oldest) track.append(spanNode(span, axis));
+    const end = endOf(span, axis);
+    if (end < axis.oldest) continue;
+
+    // Work over before the lane began (a review of the notes behind it) stands when it was.
+    track.append(spanNode(span, axis, end < began ? null : join));
   }
 
   if (lane.group === "you" && lane.since !== null) {
@@ -166,7 +197,8 @@ function trackNode(lane, axis, rise = 0) {
   const head = el("span", `line-head tone-${lane.tone}`);
   head.style.left = onAxis(lane.ended === null ? 1 : axis.place(lane.ended));
   head.title = lane.why;
-  head.append(uiIcon(headIconName(lane)));
+  head.append(headIcon(lane));
+  if (lane.source) head.append(doneMark());
   track.append(head);
   // What blocks an issue stands where its next stages would (#296): it does not go on before.
   if (lane.blocked) {
@@ -289,6 +321,7 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
     const mark = laneMark(lane);
     if (mark) tag.prepend(mark, " ");
 
+    if (rise > 0) who.append(el("span", `line-elbow tone-${lane.tone}`));
     who.append(laneKind(lane), title, tag);
     node.append(who, trackNode(lane, axis, rise), laneAct(lane, axis.nowSecs, acts));
 

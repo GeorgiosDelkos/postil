@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { GAP } from "./panes.js";
+import { STAGE_ICON, STAGE_KIND } from "./line-model.js";
 import { ICON_KIND } from "./ui-icons.js";
 
 // All stylesheets as ui/index.html loads them in cascade order, with comments stripped so prose
@@ -112,7 +113,9 @@ test("every kind an icon can have has a colour", () => {
   const html = readFileSync(new URL("index.html", import.meta.url), "utf8");
   const inPage = [...html.matchAll(/data-kind="([\w-]+)"/g)].map((match) => match[1]);
   assert.ok(inPage.length > 0, "the page's own icons have kinds");
-  for (const kind of new Set([...Object.values(ICON_KIND), ...inPage])) {
+  assert.deepEqual(Object.keys(STAGE_KIND), Object.keys(STAGE_ICON), "every stage has a kind");
+  const kinds = [...Object.values(ICON_KIND), ...Object.values(STAGE_KIND), ...inPage];
+  for (const kind of new Set(kinds)) {
     assert.ok(css.includes(`\n[data-kind="${kind}"]`), `cockpit.css has no colour for ${kind}`);
   }
 });

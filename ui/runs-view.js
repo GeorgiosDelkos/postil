@@ -87,7 +87,7 @@ import { reportOf } from "./run-reply.js";
 import { reviewKey, reviewOf, reviewOutcome, stageReason } from "./run-review.js";
 import {
   isStep,
-  liveRunActivity,
+  liveRunDoing,
   noteStatus,
   notStartedWarning,
   prLiveRunKey,
@@ -128,6 +128,10 @@ const takesFollowUp = (pipeline, record) =>
   isOpenWork(record) &&
   (pipeline.status === "completed" ||
     (pipeline.status === "needsDecision" && !pipeline.inOtherWindow));
+
+// How far what scrolls fades under the card on top, in px: `scroll-padding-top` of
+// `.runs-detail-body` (ui/styles/work.css).
+const TOP_FADE = 16;
 
 export function runsView({
   state,
@@ -561,9 +565,10 @@ export function runsView({
   // its name there: a turn, the findings, a review's comments, the steps under an answer.
   const readParts = () => [...ui.dom.detailBody.querySelectorAll("[data-read]")];
 
-  // How far `part` stands under the top of what shows of the detail.
+  // How far `part` stands under the top of what shows of the detail, where the fade over it ends
+  // and what is brought into view stops.
   const underTop = (part) =>
-    part.getBoundingClientRect().top - ui.dom.detailBody.getBoundingClientRect().top;
+    part.getBoundingClientRect().top - ui.dom.detailBody.getBoundingClientRect().top - TOP_FADE;
 
   // The part at the top of the detail once scrolled to, `{ name, at }`, or null: a newer turn, or
   // more of a reply, is drawn over it, and would push it down as it is read.
@@ -1017,7 +1022,7 @@ export function runsView({
       tone: ended?.tone ?? toneOf(tone),
       icon: "activity",
       agent: view.agent,
-      title: ended?.title ?? (live ? liveRunActivity(view) : word),
+      title: ended?.title ?? (live ? liveRunDoing(view) : word),
       sub: [who, effort && `${effort} effort`, ...(live ? [] : facts), ...said],
       end: liveClock(view),
       busy: tone === "busy",
@@ -1643,6 +1648,8 @@ export function runsView({
     else ui.dom.drawFind();
 
     const sections = canFollowUp ? notStartedBanner(latest) : [];
+    const steps = answering ? runSteps(answering) : null;
+    if (steps) sections.push(steps);
     if (answer) sections.push(answer.section);
 
     if (implStages.length > 0) {

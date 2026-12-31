@@ -484,6 +484,35 @@ function reviewFact(review) {
   };
 }
 
+// The step `run` is at, or undefined between two.
+function stepUnderWay(run) {
+  return foldRun(run?.entries ?? []).items.findLast(
+    (item) =>
+      item.type === "tool" &&
+      (item.status === "in_progress" || item.status === "pending") &&
+      item.title?.trim(),
+  );
+}
+
+const DOING = {
+  read: "Reading files…",
+  edit: "Editing files…",
+  delete: "Deleting files…",
+  move: "Moving files…",
+  search: "Searching…",
+  execute: "Running a command…",
+  think: "Thinking…",
+  fetch: "Fetching…",
+};
+
+// What a live run does now, in a word or two, for a card with its steps under it: those say which
+// command or file it is at (`liveRunActivity` names it, where nothing else does).
+export function liveRunDoing(run) {
+  const step = run?.status === "running" ? stepUnderWay(run) : null;
+
+  return step ? (DOING[step.tool] ?? "Working…") : liveRunActivity(run);
+}
+
 // Concise, human-readable activity description for a live agent run (e.g. active tool call or
 // running step count) so the engineer sees what is happening right now instead of "Working".
 export function liveRunActivity(run) {
@@ -494,9 +523,7 @@ export function liveRunActivity(run) {
 
   const { items } = foldRun(run.entries);
   const tools = items.filter((item) => item.type === "tool");
-  const active = [...tools]
-    .reverse()
-    .find((t) => (t.status === "in_progress" || t.status === "pending") && t.title?.trim());
+  const active = stepUnderWay(run);
   if (active) {
     const title = active.title.trim().replace(/\s+/g, " ");
 

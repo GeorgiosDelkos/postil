@@ -35,6 +35,14 @@ export function laneTitle(lane, { named, cameFrom = "" }) {
   return title;
 }
 
+// The small check on the ring of a head that is done, whose icon says what it was.
+export function doneMark() {
+  const mark = el("span", "done-mark");
+  mark.append(uiIcon("check"));
+
+  return mark;
+}
+
 // The icon of what `lane` is.
 export function laneKind(lane) {
   const kind = kindOf(lane);

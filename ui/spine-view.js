@@ -6,6 +6,7 @@ import { el, plainButton } from "./dom.js";
 import { once } from "./motion.js";
 import { uiIcon } from "./ui-icons.js";
 import { STAGE_ICON, STAGE_KIND } from "./line-model.js";
+import { doneMark } from "./line-parts.js";
 
 const SHORT = {
   triage: "Triage",
@@ -72,14 +73,17 @@ export function spineView({ host, onSelect }) {
       const button = plainButton("spine-stage");
       button.dataset.focusKey = `stage:${stage.id}`;
       button.dataset.stageId = stage.id;
+      // Its icon, and the way to it once travelled, are in the ink of what it makes.
+      button.dataset.kind = STAGE_KIND[stage.id] ?? "issue";
       button.addEventListener("click", () => onSelect(stage.id));
       const rail = el("span", "spine-rail");
       rail.setAttribute("aria-hidden", "true");
       const head = el("span", "spine-head");
       const name = el("span", "spine-name", stageName(stage));
+      head.append(uiIcon(STAGE_ICON[stage.id] ?? "issue", "", button.dataset.kind));
       button.append(rail, head, name);
 
-      return { id: stage.id, button, head, icon: null };
+      return { id: stage.id, button, head, mark: null };
     });
     row.replaceChildren(...nodes.map((node) => node.button));
     return nodes;
@@ -108,12 +112,13 @@ export function spineView({ host, onSelect }) {
 
       const title = stage.headline || stageName(stage);
       if (button.title !== title) button.title = title;
-      const icon = stage.state === "done" ? "check" : (STAGE_ICON[stage.id] ?? "issue");
-      if (node.icon !== icon) {
-        node.icon = icon;
-        // A stage that is done shows its state alone, the check; any other its own kind.
-        const kind = icon === "check" ? undefined : STAGE_KIND[stage.id];
-        node.head.replaceChildren(uiIcon(icon, "", kind));
+      // A stage that is done keeps its icon, and gains a check on its ring.
+      if (stage.state === "done" && !node.mark) {
+        node.mark = doneMark();
+        node.head.append(node.mark);
+      } else if (stage.state !== "done" && node.mark) {
+        node.mark.remove();
+        node.mark = null;
       }
     });
     tell(current);
