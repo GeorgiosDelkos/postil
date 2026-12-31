@@ -10,7 +10,13 @@ import { confirmOf } from "./confirm-keys.js";
 import { fillInlineMarkdown, markdownView } from "./markdown-view.js";
 import { gateComments } from "./gate-comments.js";
 import { toggleSwitch } from "./settings-controls.js";
-import { beginLaneEdit, laneEditBody, planForm } from "./plan-editor.js";
+import {
+  STALE_EDIT,
+  beginLaneEdit,
+  isLaneEditStale,
+  laneEditBody,
+  planForm,
+} from "./plan-editor.js";
 
 // `ui` is the view's own state; the gate keeps its drafts in `ui.gateState`, and the plans being
 // changed by hand in `ui.planEdits`.
@@ -103,6 +109,8 @@ export function planGate({
   // The form in place of all else, while the plan of `pipeline` is being changed by hand.
   function renderPlanEditor(pipeline) {
     const edit = ui.planEdits.get(pipeline.id);
+    // Not while this very edit is being saved.
+    const isStale = !ui.gateBusy && isLaneEditStale(edit, pipeline);
     const close = () => {
       ui.planEdits.delete(pipeline.id);
       redrawDetail();
@@ -117,27 +125,25 @@ export function planGate({
       if (await postGate("api/lane/plan/edit", body)) close();
     };
 
+    const cancel = pill("Cancel", close, {
+      disabled: ui.gateBusy,
+      key: `plan-cancel:${pipeline.id}`,
+    });
+    const saved = pill(ui.gateBusy ? "Saving…" : "Save", () => void save(), {
+      main: true,
+      tone: "done",
+      icon: "check",
+      disabled: ui.gateBusy,
+      key: `plan-save:${pipeline.id}`,
+    });
     drawFrame(
       hero({
         tone: "you",
         icon: "plan",
         title: "Edit the plan",
-        sub: ["The implementer follows what you save"],
+        sub: [isStale ? STALE_EDIT : "The implementer follows what you save"],
       }),
-      {
-        acts: [
-          pill("Cancel", close, { disabled: ui.gateBusy, key: `plan-cancel:${pipeline.id}` }),
-          leads(
-            pill(ui.gateBusy ? "Saving…" : "Save", () => void save(), {
-              main: true,
-              tone: "done",
-              icon: "check",
-              disabled: ui.gateBusy,
-              key: `plan-save:${pipeline.id}`,
-            }),
-          ),
-        ],
-      },
+      { acts: isStale ? [cancel] : [cancel, leads(saved)] },
     );
     ui.dom.drawFind();
     ui.dom.detailBody.replaceChildren(planForm(edit.draft, pipeline.id, { disabled: ui.gateBusy }));

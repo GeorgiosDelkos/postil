@@ -652,6 +652,7 @@ mod tests {
             }],
             plan: None,
             plan_edited: false,
+            plan_by_engineer: false,
             plan_reply: None,
             plan_judge: None,
             accepted_proposals: Vec::new(),

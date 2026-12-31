@@ -7,7 +7,7 @@ import { confirmOf } from "./confirm-keys.js";
 import { el } from "./dom.js";
 import { gateComments } from "./gate-comments.js";
 import { fillInlineMarkdown, markdownView } from "./markdown-view.js";
-import { beginLaneEdit, laneEditBody, planForm } from "./plan-editor.js";
+import { STALE_EDIT, isLaneEditStale, laneEditBody, planForm } from "./plan-editor.js";
 import { showToast } from "./toast.js";
 
 // The body of a plan's approval at its gate, as the open project's gate sends it
@@ -104,7 +104,8 @@ function proposalGroup(proposals, checked) {
 
 // The gate of pipeline `pipe` of the repository at `repoPath`: `parts` to draw, `checked`, the ids
 // of the proposals ticked, and `field`, the box to write in, whose id is `fieldId`. `kept` is the
-// form drawn before of the same gate, whose ticks and words stay.
+// form drawn before of the same gate, whose ticks and words stay; `checked` null for ticks that
+// were of another judgment.
 export function gateForm(pipe, fieldId, repoPath, kept = null) {
   const checked = kept?.checked ?? new Set(pipe.acceptedProposals ?? []);
   const proposals = pipe.planJudge?.proposals ?? [];
@@ -130,12 +131,16 @@ export function gateForm(pipe, fieldId, repoPath, kept = null) {
   return { parts, checked, field };
 }
 
-// The plan of pipeline `pipe` to change by hand, in place of its gate: `form` and `buttons`.
-// `save(body)` sends the change, and resolves to whether it was taken; `cancel()` draws the gate
-// again.
-export function gateEditor(pipe, { save, cancel }) {
-  const edit = beginLaneEdit(pipe);
+// The plan of pipeline `pipe` as `edit` (`beginLaneEdit`) changes it by hand, in place of its gate:
+// `parts` and `buttons`. `save(body)` sends the change, and resolves to whether it was taken;
+// `cancel()` draws the gate again.
+export function gateEditor(pipe, edit, { save, cancel }) {
   const form = planForm(edit.draft, pipe.id);
+  const back = pill("Cancel", cancel);
+  if (isLaneEditStale(edit, pipe)) {
+    return { parts: [el("p", "sheet-note tone-you", STALE_EDIT), form], buttons: [back] };
+  }
+
   const send = async () => {
     const body = laneEditBody(pipe.id, edit);
     if (!body) {
@@ -144,12 +149,16 @@ export function gateEditor(pipe, { save, cancel }) {
       return;
     }
 
-    done.disabled = true;
-    if (!(await save(body))) done.disabled = false;
+    // Written meanwhile, it would be in neither the plan saved nor the form.
+    const held = [back, done, ...form.querySelectorAll(".field")];
+    for (const control of held) control.disabled = true;
+    if (await save(body)) return;
+
+    for (const control of held) control.disabled = false;
   };
   const done = pill("Save", () => void send(), { main: true, tone: "done", icon: "check" });
 
-  return { form, buttons: [pill("Cancel", cancel), done] };
+  return { parts: [form], buttons: [back, done] };
 }
 
 // The buttons that decide on the plan drawn as `form` (`gateForm`): `{ discard, revise, approve }`.

@@ -1612,6 +1612,28 @@ fn an_implementer_stops_by_its_plan_or_for_a_decision_of_the_engineer_s() {
     assert!(!follow_up.contains("underspecified"), "{follow_up}");
 }
 
+/// The judge asked for what the engineer then wrote: read as of the plan shown, its critique would
+/// have the planner undo that.
+#[test]
+fn a_revising_planner_is_told_that_the_critique_is_older_than_the_engineer_s_edit() {
+    let told = |edited| {
+        let revised = RevisedPlan {
+            plan: serde_json::from_str(r#"{"summary":"Split it"}"#).unwrap(),
+            judge: serde_json::from_str(r#"{"verdict":"revise"}"#).unwrap(),
+            edited,
+        };
+        let mut text = String::new();
+        write_revised_plan(&mut text, &revised);
+
+        let verdict = text.find("The Plan Judge's verdict").unwrap();
+
+        text[..verdict].contains("as it was before their change")
+    };
+
+    assert!(told(true));
+    assert!(!told(false));
+}
+
 /// A Revise at the Plan Gate starts a fresh planner (2026-12-18: it was told "your previous
 /// plan" and given none). It reads the plan it revises and the judge's critique of it, each
 /// in a fence the agents' text cannot close, before the engineer's feedback.
@@ -1653,6 +1675,7 @@ fn a_revising_planner_reads_the_plan_and_critique_it_revises() {
                 priority: "must".to_owned(),
             }],
         }),
+        edited: false,
     };
     let prompt = plan_prompt(
         &task,

@@ -328,6 +328,10 @@ pub(crate) struct PipelineRun {
     /// read it, or a planner wrote it: `plan_judge` is then of the plan as it was before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) plan_edited: bool,
+    /// Whether the engineer changed `plan` by hand at all, judged again since or not: it is then
+    /// their word, also where no gate asked for it ([`PipelineRun::plan_standing`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) plan_by_engineer: bool,
     pub(crate) plan_reply: Option<String>,
     pub(crate) plan_judge: Option<PlanJudgeResult>,
     pub(crate) accepted_proposals: Vec<String>,
@@ -971,14 +975,17 @@ impl PipelineRun {
 
     /// Whose word the pipeline's plan is. An engineer approved it at the Plan Gate, which follows
     /// the plan's judge, or in Planning Mode, whose plan leaves the pipeline no stage that
-    /// plans. With the gate off, the plan goes to the implementer unseen.
+    /// plans. With the gate off, the plan goes to the implementer unseen, unless the engineer
+    /// changed it by hand once its lane had failed.
     fn plan_standing(&self) -> PlanStanding {
         if self.plan.is_none() {
             return PlanStanding::NoPlan;
         }
 
         let has = |kind| self.stages.iter().any(|stage| stage.kind == kind);
-        if !has(StageKind::Plan) || (self.human_gate && has(StageKind::PlanJudge)) {
+        let gated = self.human_gate && has(StageKind::PlanJudge);
+
+        if !has(StageKind::Plan) || gated || self.plan_by_engineer {
             PlanStanding::Approved
         } else {
             PlanStanding::Unapproved
@@ -1376,6 +1383,7 @@ fn take_stage_output(
             pipeline.plan_reply = Some(reply_text.to_owned());
             pipeline.plan = Some(lane::parse_plan(reply_text).map_err(unreadable)?);
             pipeline.plan_edited = false;
+            pipeline.plan_by_engineer = false;
 
             Ok(StageOutcome::Continue)
         }
@@ -2902,10 +2910,6 @@ impl Runner {
             )));
         }
 
-        let human_gate = request
-            .human_gate
-            .unwrap_or(settings.lanes().hard_human_gate);
-
         // Fetch PR diff and resolve the PR's head commit when reviewing a PR so the read-only
         // worktree checks out the PR's actual code rather than the engineer's local HEAD.
         let (pr_diff, head_oid, fork, conflict_base_oid) = if request.kind == WorkKind::PullRequest
@@ -2958,13 +2962,16 @@ impl Runner {
             head_oid,
             diff_left_out: pr_diff.as_deref().and_then(lane::LeftOut::of),
             pr_diff,
-            human_gate,
+            human_gate: request
+                .human_gate
+                .unwrap_or(settings.lanes().hard_human_gate),
             use_memory,
             status: PipelineStatus::Running,
             current_stage: 0,
             stages: initial_stage_records(&resolved),
             plan: request.approved_plan,
             plan_edited: false,
+            plan_by_engineer: false,
             plan_reply: None,
             plan_judge: None,
             accepted_proposals: Vec::new(),
@@ -3348,10 +3355,15 @@ impl Runner {
             // before stays.
             let judge = pipeline.plan_judge.take();
             if let Some(plan) = pipeline.plan.take() {
-                pipeline.revised_plan = Some(RevisedPlan { plan, judge });
+                pipeline.revised_plan = Some(RevisedPlan {
+                    plan,
+                    judge,
+                    edited: pipeline.plan_edited,
+                });
             }
 
             pipeline.plan_edited = false;
+            pipeline.plan_by_engineer = false;
             pipeline.plan_reply = None;
             pipeline.accepted_proposals.clear();
             pipeline.revision_feedback = Some(request.feedback.clone());
@@ -3408,7 +3420,10 @@ impl Runner {
 
         // Its owner from here on, or a save would take the file's copy over this one.
         pipeline.owner_pid = Some(self.claim_owner()?);
-        pipeline.plan_edited |= request.plan != request.was;
+        if request.plan != request.was {
+            pipeline.plan_edited = true;
+            pipeline.plan_by_engineer = true;
+        }
         pipeline.plan = Some(request.plan);
         let edited = pipeline.clone();
 
@@ -3421,19 +3436,24 @@ impl Runner {
 
     /// Goes on without the judge of a plan, when the pipeline failed or was stopped at it: the
     /// plan waits at the Plan Gate for the engineer, whose word it then has, also where the
-    /// pipeline was to pass no gate. The judge's run is kept as an earlier try.
+    /// pipeline was to pass no gate. The judge's run is kept as an earlier try. The stages after
+    /// it go to agents `settings` has turned on, as a retry's do ([`PipelineRun::restaff`]): the
+    /// judge's own agent may be off by now, and theirs too.
     ///
     /// # Errors
     ///
     /// [`Error::NoSuchPipeline`] when the pipeline does not exist, and
     /// [`Error::PipelineConflict`] when it did not end at its plan's judge or its thread ended;
-    /// [`Error::PipelineActive`] when another pipeline is active for the same item.
-    pub(crate) fn skip_plan_judge(&self, id: &str) -> Result<PipelineRun> {
+    /// [`Error::PipelineActive`] when another pipeline is active for the same item; and those of
+    /// [`PipelineRun::restaff`].
+    pub(crate) fn skip_plan_judge(&self, id: &str, settings: &Settings) -> Result<PipelineRun> {
         if let Some(known) = self.known_pipeline(id) {
             self.refuse_if_thread_ended(id, known.item())?;
             self.refuse_if_active_in_file(known.item(), Some(id))?;
         }
 
+        let search_path = self.agents.wait();
+        let installed = |choice: &AgentChoice| agents::is_installed(choice, &search_path);
         let refreshed = self.load_pipeline_from_file(id);
         // In `start_pipeline`'s order, as a retry.
         let starting = lock(&self.starting_pipelines);
@@ -3452,7 +3472,9 @@ impl Runner {
             )));
         }
 
+        let staffed = pipeline.restaff(judge + 1, settings, &[], &installed)?;
         pipeline.owner_pid = Some(self.claim_owner()?);
+        pipeline.stages = staffed;
         pipeline.set_aside_run(judge, pipeline.status == PipelineStatus::Failed);
         pipeline.current_stage = judge;
         pipeline.stages[judge].status = StageStatus::Skipped;

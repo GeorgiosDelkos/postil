@@ -588,6 +588,9 @@ export function hubView({
       hubEl.hidden = true;
     },
     isShown: () => ui.shown,
+    // A plan of another repository changed by hand in the sheet over the Hub, and not saved.
+    hasDraft: () => answers?.hasDraft() ?? false,
+    revealDraft: () => answers?.revealDraft(),
     leavesSpace,
     // Goes to the timeline's lanes by `key`, an arrow; not while an item is open.
     enterLine: (key) => !ui.selectedId && Boolean(ui.dom?.enterLine(key)),

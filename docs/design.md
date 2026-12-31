@@ -3905,11 +3905,15 @@ engineer turns on one by one.
   (`Runner::edit_pipeline_plan`). Saving starts nothing. Once an implementer started on the plan
   it is no longer changed: the work was made from it. The page sends the plan the edit began
   from, and one that changed since is refused rather than written over. `planEdited` says that
-  the judge's verdict is of the plan as it was before.
+  the judge's verdict is of the plan as it was before, which a planner asked to plan again is
+  told too, and `planByEngineer` that the plan is the engineer's word where no gate asked for it.
+  A line nobody touched keeps the planner's words. What was typed and not saved outlives the
+  sheet's close, and holds a quit.
 - **A judge that failed can be skipped** (the same decision). A lane that ended at its Plan
   Judge offers "Skip the judge" beside Retry (`Runner::skip_plan_judge`): the plan then waits at
   the Plan Gate, also in a lane that was to pass none, so that no plan is built that neither a
-  judge nor the engineer read. The judge's run stays among the earlier tries.
+  judge nor the engineer read. The judge's run stays among the earlier tries, and the stages left
+  go to agents that are turned on, as a retry's do.
 - **An issue that changed under its work says so** (`issueNoticeOf`, ui/hub-stages.js). A row over
   each stage of its page but Triage says that its title or description was edited, or the issue
   closed, on GitHub after the work began, and leads to its words as they are now. The pipeline

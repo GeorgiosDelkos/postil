@@ -7,8 +7,11 @@ import { beginLaneEdit, isLaneEditDirty, laneEditBody } from "./plan-editor.js";
 const PLAN = {
   summary: "Split the lock",
   approach: "Two locks",
-  // Read back from the editor's lines, this one step would be two, the first with a path.
-  steps: [{ path: null, change: "src/run.rs: split it\nthen name both" }],
+  steps: [
+    // Read back from the editor's lines, this one step would be two, the first with a path.
+    { path: null, change: "src/run.rs: split it\nthen name both" },
+    { path: "src/slot.rs", change: "Take teh lock" },
+  ],
   invariants: ["No lock across git"],
   risks: [],
   tests: [],
@@ -38,6 +41,14 @@ test("an edit of a lane's plan changes what was typed and leaves the rest word f
     was: PLAN,
     plan: { ...PLAN, risks: ["Two locks, one order"] },
   });
+
+  // One step corrected, one put before it: the step beside them is as the planner wrote it.
+  edit.draft.steps = `Read first\n${edit.draft.steps.replace("teh", "the")}`;
+  assert.deepEqual(laneEditBody("R1", edit).plan.steps, [
+    { path: null, change: "Read first" },
+    PLAN.steps[0],
+    { path: "src/slot.rs", change: "Take the lock" },
+  ]);
 
   for (const key of Object.keys(PLAN)) edit.draft[key] = " ";
   assert.equal(laneEditBody("R1", edit), null, "nothing is no plan");

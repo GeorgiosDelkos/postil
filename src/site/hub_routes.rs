@@ -1031,7 +1031,7 @@ impl Site {
         let request: RetryPipelineBody = parse_body(body, Error::BadRequest)?;
         let runner = self.runner_in(query, true)?;
         self.refuse_beside_pr(&runner, &request.pipeline)?;
-        let pipeline = runner.skip_plan_judge(&request.pipeline)?;
+        let pipeline = runner.skip_plan_judge(&request.pipeline, &self.current_settings())?;
 
         Ok(to_json(&pipeline))
     }
