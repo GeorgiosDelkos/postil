@@ -2929,7 +2929,7 @@ test("a pull request stands under the issue it is for, a line dropping into it w
   // The line leaves the issue's seam and arrives at the pull request's, which begins there:
   // two hours ago, well inside the axis.
   assert.ok(Math.abs(shape.fork.top - shape.parentSeam.top) <= 1, "from the issue's seam");
-  assert.ok(Math.abs(shape.fork.bottom - (shape.seam.top + 0.5)) <= 1, "into its own");
+  assert.ok(Math.abs(shape.fork.bottom - (shape.seam.top + 1)) <= 1, "into its own");
   assert.ok(Math.abs(shape.fork.right - shape.seam.left) <= 1, "which begins there");
   assert.ok(shape.fork.left > shape.track.left + 40 && shape.fork.right < shape.track.right);
   assert.ok(Math.abs(shape.parentSeam.left - shape.track.left) <= 1, "the issue's runs whole");
@@ -2960,6 +2960,7 @@ test("a pull request stands under the issue it is for, a line dropping into it w
       seam: seam.backgroundColor,
       width: getComputedStyle(path).strokeWidth,
       seamHeight: seam.height,
+      elbow: getComputedStyle(lane.querySelector(".line-elbow")).borderLeftWidth,
     };
   });
   assert.ok(fade.id);
@@ -2972,6 +2973,7 @@ test("a pull request stands under the issue it is for, a line dropping into it w
   assert.equal(fade.into, fade.seam, "the seam's where it arrives");
   assert.notEqual(fade.from, fade.into);
   assert.equal(fade.width, fade.seamHeight, "and as thick");
+  assert.equal(fade.elbow, fade.width, "as is the one between the names");
 });
 
 // The timeline of the Hub read as `repos` with an open issue per [repository name, number], and
@@ -12947,7 +12949,9 @@ test("live Fix PR in Hub hides duplicate horizontal stepper and preserves timeli
   for (let i = 0; i < 3; i += 1) {
     tick += 1;
     await page.evaluate(() => window.postil.runChanged());
-    await view.locator(".hero", { hasText: `Check step ${tick}` }).waitFor();
+    await view.locator(".steps-target", { hasText: `Check step ${tick}` }).waitFor();
+    // The card says what kind of step it is, and leaves the command to the steps under it.
+    assert.equal(await view.locator(".hero .hub-pane-title").textContent(), "Running a command…");
   }
 
   assert.deepEqual(
@@ -18366,6 +18370,22 @@ test("a pull request's page tells its reviewer whether it needs a review, where 
   ]);
   await page.evaluate(() => window.postil.hubChanged());
   await hub.locator(".spine-stage.tone-done", { hasText: "Review" }).waitFor();
+
+  // Done, it is still known by its own icon in its own colour, and a check says that it is done.
+  const reviewed = hub.locator(".spine-stage.tone-done", { hasText: "Review" });
+  const ink = await reviewed.evaluate((stage) => {
+    const probe = document.createElement("i");
+    probe.style.color = "var(--review)";
+    stage.append(probe);
+    const [icon, review] = [stage.querySelector(".spine-head > .ui-icon"), probe].map(
+      (node) => getComputedStyle(node).color,
+    );
+    probe.remove();
+
+    return { icon, review };
+  });
+  assert.equal(ink.icon, ink.review);
+  assert.equal(await reviewed.locator(".done-mark").count(), 1);
 
   // Another window's comment on the same pull request is kept beside this one's.
   await ci.locator(".changes-line.del button.changes-number").click();

@@ -107,8 +107,10 @@ Rules for this app:
      (`ICON_KIND` in `ui/ui-icons.js`, `STAGE_KIND` in `ui/line-model.js`, `--kind` in
      `ui/styles/cockpit.css`); a ring, a lamp, a glow and a fill take the hue of its state (the
      `tone-` classes that set `--c`). The two never trade places: a stage's icon is in the ink
-     of what the stage makes and its ring in the colour of its state, and a stage that is done
-     shows the check alone.
+     of what the stage makes and its ring in the colour of its state. A stage that is done
+     keeps its icon and gains a small check on its ring, so that the stages are known by their
+     colours at every moment (asked for by the owner on 2026-12-31), and the work on a lane of
+     the timeline, and the way between an item's stages, is a line in the stage's ink.
   2. *One hue, one meaning.* The lights: orange (`--attention`) waits for the engineer, sage
      is work under way, green is done, red has failed, and steel (`--info`) only informs or
      waits by itself. The inks: gold (`--note`) for a note, cyan (`--run`) for a run and the

@@ -87,7 +87,7 @@ import { reportOf } from "./run-reply.js";
 import { reviewKey, reviewOf, reviewOutcome, stageReason } from "./run-review.js";
 import {
   isStep,
-  liveRunActivity,
+  liveRunDoing,
   noteStatus,
   notStartedWarning,
   prLiveRunKey,
@@ -1017,7 +1017,7 @@ export function runsView({
       tone: ended?.tone ?? toneOf(tone),
       icon: "activity",
       agent: view.agent,
-      title: ended?.title ?? (live ? liveRunActivity(view) : word),
+      title: ended?.title ?? (live ? liveRunDoing(view) : word),
       sub: [who, effort && `${effort} effort`, ...(live ? [] : facts), ...said],
       end: liveClock(view),
       busy: tone === "busy",

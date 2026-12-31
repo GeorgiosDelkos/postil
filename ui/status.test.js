@@ -18,6 +18,7 @@ import {
   freshAgent,
   groupNotes,
   liveRunActivity,
+  liveRunDoing,
   noteDialogKey,
   noteHistory,
   noteStatus,
@@ -1052,6 +1053,19 @@ test("liveRunActivity extracts active tool title, step counts, reasoning, and st
     }),
     "Reasoning…",
   );
+});
+
+test("liveRunDoing says what kind of step a run is at, never the command", () => {
+  const at = (kind, status = "in_progress") =>
+    liveRunDoing(run("R1", "running", [tool("t1", kind, "git log | head", [], status)]));
+
+  assert.equal(at("execute"), "Running a command…");
+  assert.equal(at("edit"), "Editing files…");
+  assert.equal(at("other"), "Working…", "a kind it has no word for");
+  assert.equal(at("execute", "completed"), "1 step · 1 command", "between two steps");
+
+  const waiting = run("R1", "waiting", [tool("t1", "execute", "rm a", [], "pending")]);
+  assert.equal(liveRunDoing(waiting), "Waiting for your answer…");
 });
 
 test("prLiveRunKey ignores streaming chunks on Review tab and reacts to stop/attention/audit", () => {

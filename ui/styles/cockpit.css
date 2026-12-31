@@ -1056,41 +1056,45 @@ body.map-alone::before {
 /* A lane that came from another (the pull request of an issue, of notes; the issue of a plan)
    stands under it, a step in, and takes up where the other left off: a line turns down out of
    the other's name into this one's, and another out of the other's seam into this one's at the
-   moment it began. `--depth` is how far down the line it is, `--rise` how many lanes up the
+   moment it began. Both lines, and the work the second runs into, are of one weight.
+   `--depth` is how far down the line it is, `--rise` how many lanes up the
    other stands (line-view.js). */
 .line-lane.is-continued .line-who {
   padding-left: calc(var(--depth, 1) * var(--line-step));
 }
 
-.line-lane.is-continued::before {
-  content: "";
+.line-elbow {
   position: absolute;
   bottom: 23px;
   left: calc(28px - var(--line-step) + var(--depth, 1) * var(--line-step));
-  width: calc(var(--line-step) - 10px);
+  width: calc(var(--line-step) - 12px);
   height: calc(var(--rise, 1) * 48px - 16px);
-  border: solid color-mix(in srgb, var(--text-muted) 55%, transparent);
-  border-width: 0 0 1.5px 1.5px;
-  border-bottom-left-radius: 10px;
+  border: solid color-mix(in srgb, var(--c) 42%, var(--canvas));
+  border-width: 0 0 2px 2px;
+  border-bottom-left-radius: 12px;
   pointer-events: none;
+}
+
+.line-lane.is-continued .line-seam {
+  height: 2px;
+  margin-top: -1px;
 }
 
 .line-fork {
   position: absolute;
-  /* Its end on the middle of the seam, a pixel high under the lane's middle. */
-  bottom: calc(50% - 0.5px);
+  /* Its end on the middle of the seam, which is the lane's. */
+  bottom: 50%;
   width: 16px;
   overflow: visible;
   fill: none;
   stroke: color-mix(in srgb, var(--c) 60%, transparent);
   /* As thick as the seam it runs into. */
-  stroke-width: 1;
-  stroke-linecap: round;
+  stroke-width: 2;
   pointer-events: none;
 }
 
 /* The two ends of its fade (line-view.js): the lane's colour where it leaves the other's seam,
-   and the seam's own where it joins this one's, so that the two meet without a step. */
+   and that of the seam or the work it runs into, so that the two meet without a step. */
 .line-fork-from {
   stop-color: var(--c);
 }
@@ -1099,11 +1103,23 @@ body.map-alone::before {
   stop-color: var(--border);
 }
 
+.line-fork-into.is-span {
+  stop-color: color-mix(in srgb, var(--c) 60%, var(--canvas));
+}
+
+/* Work is in the ink of what its stage makes, so that a lane reads as its stages; what failed
+   is red (line-view.js). */
+:is(.line-span, .line-fork-into)[data-kind] {
+  --c: var(--kind);
+}
+
 .line-fork circle {
   fill: var(--c);
   stroke: none;
 }
 
+/* A stretch of work: a line as thick as the one that drops into it, in a box high enough to
+   point at for its title. */
 .line-span {
   position: absolute;
   z-index: 1;
@@ -1111,20 +1127,20 @@ body.map-alone::before {
   min-width: 6px;
   height: 8px;
   margin-top: -4px;
-  overflow: hidden;
-  border-radius: var(--radius-control);
-  background: color-mix(in srgb, var(--c) 42%, var(--canvas));
+  padding: 3px 0;
+  background: color-mix(in srgb, var(--c) 60%, var(--canvas)) content-box;
 }
 
 .line-span.is-live {
-  background: linear-gradient(90deg, color-mix(in srgb, var(--c) 18%, var(--canvas)), var(--c));
-  box-shadow: 0 0 18px color-mix(in srgb, var(--c) 36%, transparent);
+  overflow: hidden;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--c) 60%, var(--canvas)), var(--c))
+    content-box;
 }
 
 .line-span.is-live::after {
   content: "";
   position: absolute;
-  inset: 0 auto 0 0;
+  inset: 3px auto 3px 0;
   width: 72px;
   background: linear-gradient(
     90deg,
@@ -1137,9 +1153,7 @@ body.map-alone::before {
 
 /* Waiting: the time that passed since anything happened, thin, towards the head. */
 .line-span.is-waiting {
-  height: 2px;
-  margin-top: -1px;
-  background: linear-gradient(90deg, transparent, var(--c));
+  background: linear-gradient(90deg, transparent, var(--c)) content-box;
 }
 
 .line-born {
@@ -1177,13 +1191,35 @@ body.map-alone::before {
 }
 
 /* A stage's icon is in the ink of what the stage makes, its ring in the light of how it stands.
-   The stages still to come on a lane are many, so theirs is the ink at half strength. */
-.spine-head > .ui-icon[data-kind] {
+   A stage still to come has the ink at half strength. */
+:is(.spine-head, .line-head) > .ui-icon[data-kind] {
   color: var(--kind);
 }
 
-.line-next > .ui-icon[data-kind] {
+:is(.line-next, .spine-stage:is([data-state="upcoming"], [data-state="skipped"]) .spine-head)
+  > .ui-icon[data-kind] {
   color: color-mix(in srgb, var(--kind) 55%, var(--text-muted));
+}
+
+/* A check on the ring of what is done, whose icon goes on saying what it was. */
+.done-mark {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-control);
+  background: var(--added);
+  box-shadow: 0 0 0 2px var(--canvas);
+  color: var(--canvas);
+}
+
+.done-mark > .ui-icon {
+  width: 10px;
+  height: 10px;
+  stroke-width: 2.5;
 }
 
 .line-head.tone-you,
@@ -1525,14 +1561,15 @@ a.line-blocked:hover {
   display: none;
 }
 
+/* The way to a stage, once travelled, is in the stage's ink, as its work is on the timeline. */
 .spine-stage.tone-done .spine-rail {
-  background: color-mix(in srgb, var(--c) 55%, var(--canvas));
+  background: color-mix(in srgb, var(--kind) 60%, var(--canvas));
 }
 
 .spine-stage.tone-you .spine-rail,
 .spine-stage.tone-work .spine-rail,
 .spine-stage.tone-fail .spine-rail {
-  background: linear-gradient(90deg, color-mix(in srgb, var(--added) 55%, var(--canvas)), var(--c));
+  background: linear-gradient(90deg, color-mix(in srgb, var(--kind) 60%, var(--canvas)), var(--c));
   box-shadow: 0 0 12px color-mix(in srgb, var(--c) 34%, transparent);
 }
 
@@ -1540,7 +1577,7 @@ a.line-blocked:hover {
    not left grey between two stages that are done. */
 .spine-stage[data-state="skipped"]:has(~ :is(.tone-done, .tone-you, .tone-work, .tone-fail))
   .spine-rail {
-  background: color-mix(in srgb, var(--added) 55%, var(--canvas));
+  background: color-mix(in srgb, var(--kind) 60%, var(--canvas));
 }
 
 .spine-stage[data-state="skipped"] .spine-head {
@@ -2000,13 +2037,17 @@ button.sheet-row:hover {
   border: 0;
 }
 
-/* The page ends behind the dock that floats over its foot: nothing of it shows again in the
-   strip under the dock, nor beside the dock's round corners. */
+/* What scrolls up fades out a gap short of the card on top, which stays: nothing of it is cut
+   at the card's edge, or shows beside its round corners. The page ends behind the dock that
+   floats over its foot: nothing of it shows again in the strip under the dock, nor beside the
+   dock's round corners. */
 .runs-detail-body {
   gap: 16px;
   padding: 16px 28px 104px;
   mask-image: linear-gradient(
     to bottom,
+    transparent 4px,
+    var(--text) 16px,
     var(--text) calc(100% - 72px),
     transparent calc(100% - 16px)
   );
@@ -2116,8 +2157,15 @@ button.sheet-row:hover {
   text-align: center;
 }
 
+/* A branch's chip sits on the line of the words beside it, and makes it no taller. */
+.hero-part:has(> code) {
+  align-items: center;
+}
+
 .hero-part > code {
   flex: 0 1 auto;
+  padding-block: 0;
+  line-height: 18px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
