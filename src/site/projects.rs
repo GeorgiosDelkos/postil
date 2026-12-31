@@ -711,6 +711,18 @@ impl Site {
         Ok(reply)
     }
 
+    /// The reply to `POST /api/first-commit`: makes the first commit ([`Repo::make_first_commit`])
+    /// of the open project, or of the watched repository `?repo=` names, and answers `{}`.
+    pub(super) fn make_first_commit(&self, query: &str) -> Result<Vec<u8>> {
+        let search_path = self.agents.wait();
+        match query_param(query, "repo")? {
+            Some(named) => self.watched_repo(&named)?.make_first_commit(&search_path)?,
+            None => self.repo()?.make_first_commit(&search_path)?,
+        }
+
+        Ok(b"{}".to_vec())
+    }
+
     /// The reply to `POST /api/open` and `POST /api/init`: makes the folder in the body the
     /// open project, through `open_repo` (`Repo::open`, or `Repo::init` to make it a
     /// repository first), and answers `{}`. The page then reloads.

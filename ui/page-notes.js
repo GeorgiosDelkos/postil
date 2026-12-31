@@ -1,6 +1,7 @@
 // The page's copy of the notes (`state.notes`): read again whenever they may have changed, and
 // changed through the Rust process, which owns them (`api/notes`) and answers with all of them.
 
+import { fetchFromCommit } from "./first-commit.js";
 import { noteMarks } from "./note-place.js";
 import { isAsk, sentIn, workDeletedWith } from "./run.js";
 import { showError } from "./toast.js";
@@ -60,8 +61,8 @@ export function pageNotes({ state, lineCount, runs, redraw, drawFailure }) {
 
   // Sends a change of the notes to `route` and draws them. Resolves to null once it is made, or to
   // the reason it was refused.
-  async function sendChange(route, init) {
-    const outcome = await noteChange(() => fetch(route, init));
+  async function sendChange(route, init, send = fetch) {
+    const outcome = await noteChange(() => send(route, init));
     if (!outcome.ok) return outcome.text;
     if (outcome.taken) redraw();
 
@@ -91,10 +92,8 @@ export function pageNotes({ state, lineCount, runs, redraw, drawFailure }) {
   // default agent (src/run.rs, `Runner::ask`), and draws the notes the reply holds, the ask
   // among them. Resolves to null when asked, or the reason it was refused: nothing is saved then.
   async function askAboutPath(path, target, body) {
-    const refusal = await sendChange("api/run/ask", {
-      method: "POST",
-      body: JSON.stringify({ note: { path, target, body } }),
-    });
+    const asked = { method: "POST", body: JSON.stringify({ note: { path, target, body } }) };
+    const refusal = await sendChange("api/run/ask", asked, fetchFromCommit);
     if (refusal === null) await runs().sync();
 
     return refusal;

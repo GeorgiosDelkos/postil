@@ -78,6 +78,7 @@ const OUTCOMES = {
   deferredChecks: ["Waiting for its checks", "you"],
   deferredDisk: ["Waiting for disk space", "you"],
   deferredDailyLimit: ["Waiting for the daily limit", "you"],
+  deferredFirstCommit: ["Waiting for a first commit", "you"],
   // Also an issue that repeats another open one, which that one covers.
   skippedDuplicate: ["Skipped: already covered", "rest"],
   skippedOutOfTries: ["Left for you to fix", "you"],
@@ -301,9 +302,10 @@ export function autopilotDailyHoldSays(ap, nowSecs = Date.now() / 1000) {
 }
 
 // What the catch-up of the rules turned on would launch first in each repository, held for the
-// disk or behind a plan to answer, while Autopilot runs: a catch-up queues and records nothing,
-// so this is where it is said, for as long as the hold lasts, and that it is tried again (#381).
-// The scheduler tries it at each retry of the queue, every 30 seconds (`PENDING_RETRY`).
+// disk, for a first commit or behind a plan to answer, while Autopilot runs: a catch-up queues and
+// records nothing, so this is where it is said, for as long as the hold lasts, and that it is tried
+// again (#381). The scheduler tries it at each retry of the queue, every 30 seconds
+// (`PENDING_RETRY`).
 export function autopilotCatchUpHeldSays(ap) {
   if (autopilotState(ap) !== "on") return [];
   const held = Array.isArray(ap.catchUpHeld) ? ap.catchUpHeld : [];
@@ -315,6 +317,10 @@ export function autopilotCatchUpHeldSays(ap) {
       const plan = autopilotItemTitle({ repoName: launch.repoName, number: launch.behindPlanOf });
 
       return `${what}${by} waits until you answer the plan of ${plan}: one plan at a time in each project.`;
+    }
+
+    if (launch.needsCommit) {
+      return `${what}${by} waits for the project's first commit, which an agent's branch starts from. Commit once there, or start work on it yourself and Postil offers to.`;
     }
 
     return `Catching up on what was open when Autopilot was turned on waits for disk space, from ${what}${by}. Nothing is queued for it: it is tried again every 30 seconds while Autopilot runs.`;

@@ -8,6 +8,7 @@
 // finished run does not change.
 
 import { errorText } from "./dom.js";
+import { fetchFromCommit } from "./first-commit.js";
 import { appendEntries } from "./run-fold.js";
 import { THREAD_ENDED } from "./pipeline-rules.js";
 import { isLive } from "./run.js";
@@ -695,7 +696,8 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
   }
 
   async function post(route, body) {
-    const response = await fetch(route, { method: "POST", body: JSON.stringify(body ?? {}) });
+    const asked = { method: "POST", body: JSON.stringify(body ?? {}) };
+    const response = await fetchFromCommit(route, asked);
     // Refused too: the files may be written, and only the thread's record not.
     if (route === "api/thread/apply") {
       onApplied?.(response.ok ? await response.json() : {});

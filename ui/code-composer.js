@@ -3,6 +3,7 @@
 import { askWarning } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
 import { $, isComposing } from "./dom.js";
+import { fetchFromCommit } from "./first-commit.js";
 
 // `state.composer` is the one open, which code-view.js opens and closes: `{ start, end, intent,
 // text, saving, node }`, its lines 0-based. `closeComposer({ save })` closes it, `noteChange` sends
@@ -56,7 +57,7 @@ export function codeComposer({
     };
     const outcome = await noteChange(() =>
       composer.intent === "ask"
-        ? fetch("api/run/ask", { method: "POST", body: JSON.stringify({ note }) })
+        ? fetchFromCommit("api/run/ask", { method: "POST", body: JSON.stringify({ note }) })
         : fetch("api/notes", { method: "POST", body: JSON.stringify(note) }),
     );
     if (!outcome.ok) return outcome.text;

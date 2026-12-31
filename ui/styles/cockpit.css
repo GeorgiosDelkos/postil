@@ -4917,7 +4917,9 @@ body:has(dialog:modal) .toast {
     filter var(--t-base) var(--ease);
 }
 
-:is(.sheet, .note-dialog)[open]:has(~ :is(.settings, .wizard, #form-sheet, #update-sheet)[open]) {
+:is(.sheet, .note-dialog)[open]:has(
+    ~ :is(.settings, .wizard, #form-sheet, #update-sheet, #first-commit-sheet)[open]
+  ) {
   scale: 0.97;
   filter: brightness(0.72);
 }

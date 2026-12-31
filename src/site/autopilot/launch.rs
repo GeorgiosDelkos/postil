@@ -162,6 +162,16 @@ impl Site {
             .map(|(_, number)| number)
     }
 
+    /// Whether a launch on `item` has no commit to start from: an issue's, in a repository with
+    /// none. Postil makes no commit on its own, so it waits until the engineer has one made. A
+    /// `HEAD` that cannot be read holds nothing: the start says why.
+    pub(super) fn lacks_first_commit(&self, item: &HubItem) -> bool {
+        item.kind == WorkKind::Issue
+            && self
+                .runner_for_repo(Path::new(&item.repo_path))
+                .is_ok_and(|runner| matches!(runner.repo().head(), Ok(None)))
+    }
+
     /// The skip to record when `plan` should not launch because `item` already exhausted its
     /// retries, is an issue that already has an open pull request, or is a pull
     /// request reviewed at its commit already ([`Self::reviewed_at_head`]).
@@ -401,9 +411,9 @@ impl Site {
     }
 
     /// What holds a launch of `plan` on `item` back now, and what is said of it: no room for it,
-    /// a plan of its repository that waits for the engineer, the daily limit, the disk or a
-    /// quota, each of which it waits for; or, [`AutopilotOutcome::Failed`], its stages have no
-    /// agent.
+    /// no commit in its repository to start from, a plan of its repository that waits for the
+    /// engineer, the daily limit, the disk or a quota, each of which it waits for; or,
+    /// [`AutopilotOutcome::Failed`], its stages have no agent.
     fn held_back(
         &self,
         item: &HubItem,
@@ -414,6 +424,15 @@ impl Site {
         let repo_root = real_root(&item.repo_path);
         if let Some(why) = room.no_room_for(&repo_root) {
             return Some((AutopilotOutcome::DeferredConcurrency, why));
+        }
+
+        if self.lacks_first_commit(item) {
+            let why = "Deferred: this repository has no commit yet for an agent's branch to \
+                       start from. Commit once there, or start work on it yourself and Postil \
+                       offers to"
+                .to_owned();
+
+            return Some((AutopilotOutcome::DeferredFirstCommit, why));
         }
 
         if let Some(planned) = self.waits_for_a_gate(item, plan) {

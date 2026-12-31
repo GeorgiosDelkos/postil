@@ -242,7 +242,7 @@ impl Site {
             match self.catch_up_with(item, matched, &settings, &mut room, since) {
                 catch_up::Taken::Recorded(recorded) => changed |= recorded,
                 catch_up::Taken::Waits if catch_up::gives_up(since) => {}
-                catch_up::Taken::Waits | catch_up::Taken::ForThePlanBefore => {
+                catch_up::Taken::Waits | catch_up::Taken::ForTheEngineer => {
                     considered = Considered::Left;
                 }
                 catch_up::Taken::NoRoom => {

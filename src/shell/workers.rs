@@ -76,6 +76,7 @@ fn is_slow_route(request: &Request<Vec<u8>>) -> bool {
                 | "/api/plans/publish"
                 | "/api/open"
                 | "/api/init"
+                | "/api/first-commit"
                 | "/api/open-editor"
                 | "/api/update/check"
                 | "/api/update/install"
@@ -407,6 +408,7 @@ mod tests {
             ("POST", "postil://localhost/api/thread/discard"),
             ("POST", "postil://localhost/api/open"),
             ("POST", "postil://localhost/api/init"),
+            ("POST", "postil://localhost/api/first-commit"),
             ("POST", "postil://localhost/api/lane/start"),
             ("POST", "postil://localhost/api/lane/resolve-conflicts"),
             ("POST", "postil://localhost/api/thread/resolve-conflicts"),

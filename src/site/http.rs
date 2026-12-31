@@ -239,6 +239,7 @@ pub(super) const PAGE: &[(&str, &str, &[u8])] = &[
     page_file!("/mark-ready.js", "text/javascript"),
     page_file!("/plan-helpers.js", "text/javascript"),
     page_file!("/new-sheet.js", "text/javascript"),
+    page_file!("/first-commit.js", "text/javascript"),
     page_file!("/form-sheet.js", "text/javascript"),
     page_file!("/hints.js", "text/javascript"),
     page_file!("/plan-actions.js", "text/javascript"),
@@ -458,6 +459,8 @@ pub(super) fn json_or_error(body: Result<Vec<u8>>) -> Reply {
                 } => Some("only-here"),
                 // Asked again as a three-way merge, the changes may still be applied.
                 Error::ApplyConflict { .. } => Some("no-fit"),
+                // Asked again once the first commit is made (`ui/first-commit.js`).
+                Error::NoCommit => Some("no-commit"),
                 _ => None,
             };
             if let Some(named) = named {

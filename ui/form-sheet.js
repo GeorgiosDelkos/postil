@@ -7,7 +7,9 @@ import { closeButton, el, errorText, isComposing } from "./dom.js";
 // `dialog` takes the form, also while it shows another one. `middle` stands in the header and
 // `tools` at the foot's left. `submit()` returns why it cannot go, or sends it and resolves once
 // done; a throw is shown and leaves the form. `isDraft()` says whether closing would lose
-// something. `focus` is the field to start in.
+// something. `focus` is the field to start in, the button without one.
+// `confirmAfter` ms after it opens it cannot be sent yet, nor by Enter held down: for a question
+// that opens by itself, which the keys of what came before must not answer.
 export function openFormSheet({
   dialog,
   title,
@@ -18,8 +20,10 @@ export function openFormSheet({
   actionBusy,
   submit,
   isDraft = () => false,
-  focus,
+  focus = null,
+  confirmAfter = 0,
 }) {
+  const openedAt = Date.now();
   let busy = false;
   let warned = false;
   const heading = el("h2", "sheet-title", title);
@@ -75,7 +79,7 @@ export function openFormSheet({
   };
 
   const send = async () => {
-    if (busy) return;
+    if (busy || Date.now() - openedAt < confirmAfter) return;
     say("");
     try {
       const sent = submit();
@@ -108,6 +112,8 @@ export function openFormSheet({
   dialog.onkeydown = (event) => {
     if (isComposing(event)) {
       if (event.key === "Escape") event.preventDefault();
+    } else if (event.key === "Enter" && event.repeat && confirmAfter > 0) {
+      event.preventDefault();
     } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
       void send();
@@ -127,7 +133,7 @@ export function openFormSheet({
   dialog.setAttribute("aria-labelledby", heading.id);
   dialog.replaceChildren(head, form);
   if (!dialog.open) dialog.showModal();
-  focus.focus();
+  (focus ?? go).focus();
 }
 
 // A field of a form: `label` is its name, and `placeholder` asks for what goes in it.

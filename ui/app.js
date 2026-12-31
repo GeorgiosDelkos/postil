@@ -26,6 +26,7 @@ import { armIn } from "./confirm-keys.js";
 import { fileHistory } from "./file-history.js";
 import { fileList } from "./file-list.js";
 import { findingNotes } from "./finding-notes.js";
+import { fetchFromCommit } from "./first-commit.js";
 import { holdToTalk } from "./hold-to-talk.js";
 import {
   backgroundStartSays,
@@ -871,7 +872,7 @@ async function followPipelines(hub, root) {
 
 async function startLaneInCurrentRepo(payload) {
   const { path, body } = laneRoute(payload);
-  const response = await fetch(path, { method: "POST", body: JSON.stringify(body) });
+  const response = await fetchFromCommit(path, { method: "POST", body: JSON.stringify(body) });
   if (!response.ok) throw new Error(await response.text());
 
   const answer = await response.json();
@@ -943,10 +944,8 @@ async function launchLaneForRepo(payload) {
 // it started there, with Open to switch to it (`openPipelineInRepo`). Throws what the server
 // refused, for the caller to say.
 async function startInBackground(repoPath, route, body) {
-  const response = await fetch(repoRoute(route, repoPath), {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
+  const asked = { method: "POST", body: JSON.stringify(body) };
+  const response = await fetchFromCommit(repoRoute(route, repoPath), asked, repoPath);
   if (!response.ok) throw new Error(await response.text());
 
   const answer = await response.json();

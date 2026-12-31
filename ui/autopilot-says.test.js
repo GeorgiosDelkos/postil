@@ -40,6 +40,7 @@ test("what Autopilot did is said in plain words, never by the server's names", (
     deferredCiFix: "Waiting for the fix of its checks",
     deferredChecks: "Waiting for its checks",
     deferredDisk: "Waiting for disk space",
+    deferredFirstCommit: "Waiting for a first commit",
     skippedDuplicate: "Skipped: already covered",
     skippedOutOfTries: "Left for you to fix",
     skippedActivePipeline: "Skipped: already under way",
@@ -246,6 +247,10 @@ test("the Autopilot sheet lists what its catch-up holds for the disk, while it r
   const behind = { ...ap.catchUpHeld[0], rule: "planIssue", behindPlanOf: 12 };
   assert.deepEqual(autopilotCatchUpHeldSays({ ...ap, catchUpHeld: [behind] }), [
     "api #21 · Fix the typo (Plan urgent issues) waits until you answer the plan of api #12: one plan at a time in each project.",
+  ]);
+  const uncommitted = { ...ap.catchUpHeld[0], needsCommit: true };
+  assert.deepEqual(autopilotCatchUpHeldSays({ ...ap, catchUpHeld: [uncommitted] }), [
+    "api #21 · Fix the typo (Build labelled issues) waits for the project's first commit, which an agent's branch starts from. Commit once there, or start work on it yourself and Postil offers to.",
   ]);
   assert.deepEqual(autopilotCatchUpHeldSays({ ...ap, paused: true }), []);
   assert.deepEqual(autopilotCatchUpHeldSays({ ...ap, enabled: false }), []);

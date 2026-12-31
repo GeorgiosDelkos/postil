@@ -2169,6 +2169,65 @@ fn the_daily_limit_holds_autopilot_launches_and_keeps_them_queued() {
     assert_eq!(launches_of(&site, 23), 1, "{}", get_json(&site, AUTOPILOT));
 }
 
+/// In a repository with no commit an issue's launch waits, and says for what, rather than fail;
+/// a catch-up's too, however long. Both start once there is a commit, which Autopilot never
+/// makes itself.
+#[test]
+fn autopilot_waits_for_a_repository_s_first_commit() {
+    let events = TempRepo::new("autopilot-no-commit-event");
+    let backlog = TempRepo::new("autopilot-no-commit-backlog");
+    for repo in [&events, &backlog] {
+        repo.write("a.txt", "a\n");
+    }
+    backlog.commit();
+    let (site, _nudges) = run_site(&events, "cancel");
+    for repo in [&events, &backlog] {
+        repo.git(&["update-ref", "-d", "HEAD"]);
+    }
+    enable_autopilot(&site, &[]);
+    autopilot_limits(&site, 4, false);
+
+    let issue = |repo: &TempRepo, number: u64| {
+        let path = repo.root.to_string_lossy().into_owned();
+        let item = sample_auto_issue(&path, number, "Fix typo in tooltip");
+        site.hub.seed_snapshot(&path, vec![item.clone()]);
+
+        item
+    };
+    let opened = issue(&events, 21);
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-21", &opened)],
+        std::slice::from_ref(&opened),
+    );
+    let said = said_of(&site, 21);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].0, "deferredFirstCommit", "{said:?}");
+    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 1);
+
+    issue(&backlog, 22);
+    turn_autopilot(&site, false);
+    turn_autopilot(&site, true);
+    assert!(site.catch_up_autopilot(), "#22 is left for the next tick");
+    site.backdate_autopilot_catch_up(crate::autopilot::CHECKS_HOLD_SECS);
+    assert!(site.catch_up_autopilot(), "#22 is not given up");
+    let view = get_json(&site, AUTOPILOT);
+    let held = view["catchUpHeld"].as_array().unwrap();
+    assert!(
+        held.iter()
+            .any(|held| held["number"] == 22 && held["needsCommit"] == true),
+        "{view}"
+    );
+
+    for repo in [&events, &backlog] {
+        assert_eq!(git_out(&repo.root, &["for-each-ref", "refs/heads"]), "");
+        repo.commit();
+    }
+    site.drain_pending_autopilot();
+    site.catch_up_autopilot();
+    assert_eq!(launches_of(&site, 21), 1);
+    assert_eq!(launches_of(&site, 22), 1, "{}", get_json(&site, AUTOPILOT));
+}
+
 /// A catch-up when Autopilot is turned on launches nothing while the disk is short, and
 /// records nothing, as for the quota; the sheet says why, and lists what the catch-up holds
 /// for as long as it holds it (issue #381), and the catch-up takes the issue up once there is
