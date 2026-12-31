@@ -2,6 +2,7 @@
    transitions declared in app.css and every ui/styles/*.css partial. */
 @media (prefers-reduced-motion: reduce) {
   .composer,
+  .context-menu,
   .note-dialog[open],
   .settings[open],
   .wizard[open],

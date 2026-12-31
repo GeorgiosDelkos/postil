@@ -550,25 +550,39 @@ Rules for this app:
   milestone 5. An open map waits for its end: `Cmd-Shift-M` leaves focus mode onto the map.
 - **Font is bundled** (Geist; SIL Open Font License), used uniformly across chrome and code so
   the app skips the system font scan at startup and looks consistent on every machine.
+  Monospace (`--font-mono`) is for what is typed or read as code: code, diffs, paths, branches,
+  commands and ids. What counts, or tells a time or a state beside the app's words (a file's
+  lines, the notes' count, when a run started, a menu item's detail), is in Geist with
+  figures of one width (`--font-ui`; set on 2026-12-31, when these were monospace too).
 
-Motion: every animation is short and ends still.
+Motion: every animation is short and ends still. The top of `ui/app.css` declares the times
+and curves every transition draws from (set on 2026-12-31, over a time and a curve written out
+in each rule, some forty pairs of them): `--t-instant` 80 ms, `--t-fast` 120 ms, `--t-base`
+200 ms, `--t-slow` 280 ms and `--t-spring` 360 ms; `--ease` for what arrives or answers, which
+slows into place, `--ease-in` for what leaves, and `--spring` for what snaps into a new shape.
+A loop, and a show that plays once (work that ended, sent notes flying), keeps a time of its
+own.
 
 | What | Duration | Curve |
 |---|---|---|
-| Hover and focus color | 80 ms | linear |
-| Note composer opening under a line | 120 ms | ease-out |
-| Side pane open and close (focus mode) | 160 ms | ease-out |
-| Dialog, toast, the changes view and the prompt preview coming in | 120 ms | ease-out |
+| Hover and focus color | instant | linear |
+| Note composer opening under a line | fast | ease |
+| Side pane open and close (focus mode) | base | ease |
+| Dialog, toast, the changes view and the prompt preview coming in | 120 to 260 ms | ease |
+| A right-click menu growing from the pointer; it closes at once | fast | ease |
 | Keyboard scroll (`j`, `k`, page keys, jump to note) | 120 ms | critically damped spring |
 | Trackpad scroll | none added: follow the OS deltas exactly | |
-| A control dimming when pressed, and coming back | 60 ms down, 240 ms back | ease |
-| The lit wash sliding to the view, tab or segment chosen | 280 ms | spring |
-| A folder's rows arriving, one after another | 200 ms, 16 ms apart | ease-out |
+| A control dimming when pressed, and coming back | instant down, slow back | ease |
+| The lit wash sliding to the view, tab or segment chosen | slow | spring |
+| A folder's rows arriving, one after another | 200 ms, 16 ms apart | ease |
 | A count rolling to its new value | 320 ms | ease-out |
-| A sheet leaving, and the panes stepping back behind one | 150 ms, 220 ms | ease-in, ease-out |
+| A sheet leaving, and the panes stepping back behind one | 150 ms, base | ease-in, ease |
 | Sent notes flying to the Run tab, which takes the hit | 420 ms | ease-in-out |
 | Work that ended: a light down its lane, a bloom on its stage, a shake if it broke | 900 ms at most | ease-out |
 | A piece of a reply under way coming up | 260 ms | ease-out |
+
+A pressed control dims and keeps its size: one that shrank would let go of a click released at
+its edge (shrinking was looked at again on 2026-12-31 and left out for that reason).
 
 The one-shot motions are in `ui/motion.js`. A card of the tray and its lines of the code are
 tied by light alone, with nothing drawn between them: the note's or memory's card the pointer

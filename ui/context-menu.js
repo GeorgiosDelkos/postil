@@ -30,6 +30,9 @@ export function contextMenu({ menuEl, codeEl }) {
     // Where some items have an icon, the rest keep an empty slot of its width, so every
     // label starts at the same place.
     const iconed = actions.some((action) => action.icon);
+    // And where some have a shortcut, the rest keep its room, so what each says of itself at
+    // the right ends in one column.
+    const keyed = actions.some((action) => action.key);
     const items = actions.flatMap((action) => {
       const item = plainButton("menu-item");
       item.setAttribute("role", "menuitem");
@@ -40,6 +43,7 @@ export function contextMenu({ menuEl, codeEl }) {
       if (action.badge) item.append(action.badge);
       if (action.detail) item.append(el("span", "menu-detail", action.detail));
       if (action.key) item.append(el("kbd", "", action.key));
+      else if (keyed) item.append(el("span", "menu-key-slot"));
       item.addEventListener("click", () => runAction(action));
       // The highlight is the focus, and the pointer moves it, so the pointer and the arrow keys
       // never highlight two items at once.
@@ -56,10 +60,14 @@ export function contextMenu({ menuEl, codeEl }) {
     menuEl.replaceChildren(...items);
     menuEl.hidden = false;
 
-    // Opens at the pointer, moved back inside the window when it would cross an edge.
-    const { width, height } = menuEl.getBoundingClientRect();
-    menuEl.style.left = `${Math.max(4, Math.min(x, innerWidth - width - 4))}px`;
-    menuEl.style.top = `${Math.max(4, Math.min(y, innerHeight - height - 4))}px`;
+    // Opens at the pointer, moved back inside the window when it would cross an edge. Its size
+    // is the one it is laid out at, not the one it is drawn at while it grows.
+    const left = Math.max(4, Math.min(x, innerWidth - menuEl.offsetWidth - 4));
+    const top = Math.max(4, Math.min(y, innerHeight - menuEl.offsetHeight - 4));
+    menuEl.style.left = `${left}px`;
+    menuEl.style.top = `${top}px`;
+    // It grows from the pointer, wherever in the menu that is once it was moved.
+    menuEl.style.transformOrigin = `${x - left}px ${y - top}px`;
     // Opened by the pointer, so no item is highlighted yet, as in a macOS menu. The menu itself
     // takes the focus so the arrow keys and Escape still reach it.
     menuEl.focus();

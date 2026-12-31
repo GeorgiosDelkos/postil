@@ -101,9 +101,9 @@
     transparent 420px
   );
   transition:
-    opacity 160ms ease,
-    box-shadow 160ms ease,
-    background-color 160ms ease;
+    opacity var(--t-base) var(--ease),
+    box-shadow var(--t-base) var(--ease),
+    background-color var(--t-base) var(--ease);
 }
 
 .board-column-head {
@@ -219,8 +219,8 @@
     inset 0 0 0 1px var(--border);
   cursor: pointer;
   transition:
-    background-color 120ms ease,
-    opacity 160ms ease;
+    background-color var(--t-fast) var(--ease),
+    opacity var(--t-base) var(--ease);
 }
 
 .board-card:hover,
@@ -475,7 +475,7 @@
   right: 12px;
   bottom: -12px;
   padding: 0 10px;
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   background: var(--accent);
   color: var(--accent-text);
   font-size: var(--fs-sm);

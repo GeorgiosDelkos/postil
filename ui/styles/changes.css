@@ -88,7 +88,7 @@ body.keyboard-input .code:focus-visible:has(> .code-markdown:not([hidden])) {
 
 .changes-stats {
   color: var(--text-muted);
-  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .changes-hunk {
@@ -284,7 +284,7 @@ button.changes-fold:focus-visible {
 
 .changes-risk {
   color: var(--text-muted);
-  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .changes-risk.eyes {
@@ -417,7 +417,7 @@ body.panes-moving > .left-rail,
 body.panes-moving > .tray,
 body.panes-moving .sidebar {
   overflow: hidden;
-  transition: opacity 160ms ease-out;
+  transition: opacity var(--t-base) var(--ease);
 }
 
 /* Visibility is eased only on the way out, so the panes stay seen while they fade. On the way
@@ -427,7 +427,7 @@ body.panes-moving.focus-mode > .left-rail,
 body.panes-moving.focus-mode > .tray,
 body.panes-moving.files-collapsed .sidebar {
   transition:
-    opacity 160ms ease-out,
+    opacity var(--t-base) var(--ease),
     visibility 160ms;
 }
 
@@ -451,7 +451,7 @@ body.focus-mode .code {
   gap: 8px;
   padding: 0 12px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   background: var(--surface);
   color: var(--text);
   font: inherit;
@@ -505,14 +505,14 @@ body.focus-mode .code {
   width: 20px;
   height: 3.5px;
   background: var(--canvas);
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   overflow: hidden;
 }
 
 .quota-mini-fill {
   display: block;
   height: 100%;
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   background: var(--accent);
 }
 
@@ -547,13 +547,13 @@ body.focus-mode .code {
   height: 6px;
   background: var(--canvas);
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   overflow: hidden;
 }
 
 .quota-fill {
   height: 100%;
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   background: var(--accent);
 }
 
@@ -605,7 +605,7 @@ body.focus-mode .code {
 
 .memory-tag {
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-control);
   background: var(--card);
   box-shadow: inset 0 0 0 1px var(--border);
   font: var(--fs-xs)/16px var(--font-mono);
@@ -654,7 +654,7 @@ body.focus-mode .code {
 }
 
 .remember-count {
-  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   letter-spacing: normal;
   text-transform: none;
 }
