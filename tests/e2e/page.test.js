@@ -1666,8 +1666,12 @@ test("a follow-up sent from the Hub with the caret in its box leaves the box emp
 async function inView(page, id) {
   const seen = page.waitForFunction((run) => {
     const turn = document.querySelector(`#hub .runs-turn-section[data-run="${run}"]`);
-    const top = turn?.getBoundingClientRect().top ?? -1;
-    return top > 0 && top < innerHeight / 2;
+    if (!turn) return false;
+
+    // At the top of what scrolls, a gap short of the card over it, or clear of the fade there.
+    const box = turn.closest(".runs-detail-body").getBoundingClientRect();
+    const under = turn.getBoundingClientRect().top - box.top;
+    return under >= 15 && under < 32;
   }, id);
   await seen.catch(async (error) => {
     const drawn = await page.evaluate(() => ({
@@ -2887,6 +2891,29 @@ test("a pull request stands under the issue it is for, a line dropping into it w
     additions: 1,
     deletions: 0,
     changedFiles: 1,
+    // Reviewed before it was opened, as the notes behind it are.
+    pipeline: {
+      id: "R9",
+      lane: "easy",
+      kind: "pullRequest",
+      number: 7,
+      writablePr: false,
+      status: "completed",
+      threadState: "open",
+      currentStage: 0,
+      stages: [
+        {
+          kind: "review",
+          label: "Reviewer",
+          agent: "Fake",
+          status: "completed",
+          runId: "R9",
+          startedAt: Date.now() / 1000 - 4 * 3600,
+          endedAt: Date.now() / 1000 - 3 * 3600,
+        },
+      ],
+      createdAt: Date.now() / 1000 - 4 * 3600,
+    },
   };
   const alone = { ...issue, number: 4, title: "Something else", linkedPr: null };
   await page.route(/\/api\/hub(\?|$)/, async (route) => {
@@ -2919,6 +2946,7 @@ test("a pull request stands under the issue it is for, a line dropping into it w
       kind: box(lane.querySelector(".line-kind")),
       parentKind: box(above.querySelector(".line-kind")),
       fork: box(lane.querySelector(".line-fork")),
+      review: box(lane.querySelector('.line-span[data-kind="review"]')),
       seam: box(lane.querySelector(".line-seam")),
       track: box(lane.querySelector(".line-track")),
       parentSeam: box(above.querySelector(".line-seam")),
@@ -2932,6 +2960,8 @@ test("a pull request stands under the issue it is for, a line dropping into it w
   assert.ok(Math.abs(shape.fork.bottom - (shape.seam.top + 1)) <= 1, "into its own");
   assert.ok(Math.abs(shape.fork.right - shape.seam.left) <= 1, "which begins there");
   assert.ok(shape.fork.left > shape.track.left + 40 && shape.fork.right < shape.track.right);
+  assert.ok(shape.review.right < shape.fork.left, "work from before it began stands when it was");
+  assert.ok(shape.review.width > 10, "as long as it took");
   assert.ok(Math.abs(shape.parentSeam.left - shape.track.left) <= 1, "the issue's runs whole");
 
   // The line fades on its way down: from the pull request's colour at the knot to the colour

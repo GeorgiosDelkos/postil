@@ -309,6 +309,8 @@
   overflow-y: auto;
   /* What is read is held in place by runs-view.js (`holdPart`): not every WebKit does it. */
   overflow-anchor: none;
+  /* What is brought into view stops short of the fade at its top (cockpit.css). */
+  scroll-padding-top: 16px;
   padding: 24px 28px 56px;
   display: flex;
   flex-direction: column;

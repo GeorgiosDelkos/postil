@@ -173,7 +173,11 @@ function trackNode(lane, axis, rise = 0) {
   }
 
   for (const span of lane.past) {
-    if (endOf(span, axis) >= axis.oldest) track.append(spanNode(span, axis, join));
+    const end = endOf(span, axis);
+    if (end < axis.oldest) continue;
+
+    // Work over before the lane began (a review of the notes behind it) stands when it was.
+    track.append(spanNode(span, axis, end < began ? null : join));
   }
 
   if (lane.group === "you" && lane.since !== null) {
