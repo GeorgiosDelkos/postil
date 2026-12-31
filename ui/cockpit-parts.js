@@ -143,11 +143,21 @@ export function toneOf(tone) {
 
 // The card that leads a view: a light in the state's colour with who or what it is about, the
 // state in a few words, and one quiet line. `agent` shows its logo in the light in place of
-// `icon`; `busy` lets the light go round. `sub` and `end` are text or nodes.
-export function hero({ tone, icon, agent = null, title, sub = [], end = [], busy = false }) {
+// `icon`; `busy` lets the light go round. `sub` and `end` are text or nodes. `kind` is what the
+// icon stands for, when its name does not say (`uiIcon`): a bolt here is always an agent's work.
+export function hero({
+  tone,
+  icon,
+  kind = icon === "bolt" ? "run" : undefined,
+  agent = null,
+  title,
+  sub = [],
+  end = [],
+  busy = false,
+}) {
   const card = el("div", `hero tone-${tone}`);
   const orb = el("span", `orb${busy ? " is-busy" : ""}`);
-  orb.append((agent && agentLogoIcon(agent)) || uiIcon(icon));
+  orb.append((agent && agentLogoIcon(agent)) || uiIcon(icon, "", kind));
   const text = el("div", "hero-text");
   const heading = el("strong", "hub-pane-title", title);
   heading.title = title;
