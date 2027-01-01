@@ -148,6 +148,11 @@ Rules for this app:
   code's edge and its line's tint have no icon to say so (decided with the owner on 2026-12-28). Code has twelve colours: beside keyword, function, string, type,
   comment, constant and punctuation, a number, a macro, an attribute, a parameter (which
   leans) and a label or lifetime (`STYLES` in `src/highlight.rs`).
+
+  One place borrows hues without their meaning: the welcome screen, whose `--day` is the
+  hour's light (orange in the morning, the accent in the afternoon, orchid in the evening,
+  steel at night). It is decoration, on the screen's own mark, date, glow and dots; no kind
+  or state is shown in it, and no other screen may do the same.
 - **Lit from above, on paper.** A pane, the dock, a sheet and a menu have a one-pixel
   highlight on their top edge (`--edge-light`, in every shadow token), and the canvas has a
   faint grain (`--grain`), which also takes the banding out of the glows. The dock is glass:
