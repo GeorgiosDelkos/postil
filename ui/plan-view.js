@@ -134,6 +134,7 @@ export function planView({
     mdOptsFor,
     showPart,
     editDraftFor,
+    isEditStale,
     queuePlanPatch,
     isBusy,
     plannerOf,
@@ -153,6 +154,7 @@ export function planView({
     showPart,
     render,
     isBusy,
+    isEditStale,
     issueStandings,
     actions,
   });
@@ -356,6 +358,15 @@ export function planView({
 
   function isEditDraftDirty(draft) {
     return Boolean(draft) && differs(draft.base, draft);
+  }
+
+  // Whether `plan` is no longer the one its edit, with something typed in, began from: the server
+  // refuses to write over it. Not while that very edit is being saved.
+  function isEditStale(plan) {
+    const draft = ui.editDrafts.get(plan.id);
+    if (!isEditDraftDirty(draft) || ui.savingEdit.has(plan.id)) return false;
+
+    return turnState({ document: draft.was }).document !== turnState(plan).document;
   }
 
   // What the card of `plan` says of it, and how it looks (`hero`).

@@ -7,7 +7,7 @@ import { agentLogoIcon, uiIcon } from "./ui-icons.js";
 import { formatAge } from "./hub.js";
 import { whoRuns } from "./effort.js";
 import { fillMarkdown, markdownView } from "./markdown-view.js";
-import { planForm } from "./plan-editor.js";
+import { STALE_EDIT, planForm } from "./plan-editor.js";
 import {
   PLAN_QUICK_ACTIONS,
   planDocumentToMarkdown,
@@ -19,6 +19,7 @@ export function planParts({
   mdOptsFor,
   showPart,
   editDraftFor,
+  isEditStale,
   queuePlanPatch,
   isBusy,
   plannerOf,
@@ -232,7 +233,14 @@ export function planParts({
     return box;
   }
 
-  const buildEditor = (plan) => planForm(editDraftFor(plan), plan.id, { head: true });
+  function buildEditor(plan) {
+    // Written while it is saved, it would be in neither the plan saved nor the form.
+    const disabled = ui.savingEdit.has(plan.id);
+    const form = planForm(editDraftFor(plan), plan.id, { head: true, disabled });
+    if (isEditStale(plan)) form.prepend(el("p", "sheet-note tone-you", STALE_EDIT));
+
+    return form;
+  }
 
   // What there is of a plan before its first draft: the three ways to one.
   function buildStart(plan) {

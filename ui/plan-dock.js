@@ -31,6 +31,7 @@ export function planDock({
   showPart,
   render,
   isBusy,
+  isEditStale,
   issueStandings,
   actions,
 }) {
@@ -141,11 +142,10 @@ export function planDock({
         showPart(plan, "plan");
       };
       const save = () => void saveEditDraft(plan);
+      const back = pill("Cancel", cancel, { key: "plan-cancel" });
+      if (isEditStale(plan)) return [back];
 
-      return [
-        pill("Cancel", cancel, { key: "plan-cancel" }),
-        mainAct(saving ? "Saving…" : "Save", "check", save, { disabled: saving }),
-      ];
+      return [back, mainAct(saving ? "Saving…" : "Save", "check", save, { disabled: saving })];
     }
 
     if (!plan.document) {

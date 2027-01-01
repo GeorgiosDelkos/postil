@@ -92,14 +92,24 @@ export function planActions({
     }
 
     await during(ui.savingEdit, plan, async () => {
+      // Left out unless it was typed in: it may have changed elsewhere since.
+      const typed = (key, value) => (draft[key] === draft.base[key] ? undefined : value);
       const edited = {
         id: plan.id,
-        title,
-        goal: draft.goal.trim(),
-        labels: parseIssueLabels(draft.labels),
+        title: typed("title", title),
+        goal: typed("goal", draft.goal.trim()),
+        labels: typed("labels", parseIssueLabels(draft.labels)),
         document: editedDocument({ was: draft.was, base: draft.base, draft }, title),
+        was: draft.was,
       };
-      const updated = await sendJson("api/plans/update", edited, "PUT");
+      let updated;
+      try {
+        updated = await sendJson("api/plans/update", edited, "PUT");
+      } catch (error) {
+        // Refused for a newer plan the page has not read: the form then says so.
+        reread();
+        throw error;
+      }
       ui.editDrafts.delete(plan.id);
       upsertPlan(updated);
       ui.parts.set(plan.id, "plan");
