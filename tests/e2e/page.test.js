@@ -2554,6 +2554,8 @@ test("a plan's Delete asks anew once refused, and a late save does not bring the
   await item.locator(".plan-edit-card input").first().fill("Faster start, twice");
   await item.locator('[data-focus-key="dock-main"]').click();
   await saved.promise;
+  const title = item.locator(".plan-edit-card input").first();
+  assert.ok(await title.isDisabled(), "nothing is typed that the save would leave out");
   await removeTwice();
   await item.waitFor({ state: "hidden" });
   answer.resolve();
@@ -2667,6 +2669,13 @@ test("an edit of a plan that changed meanwhile is not saved over it", async (t) 
   await page.getByText("Plan saved.").waitFor();
   const { document } = (await api("api/plans")).plans[0];
   assert.deepEqual([document.summary, document.approach], ["Load last", "Our way"]);
+
+  // A title changed meanwhile, and not in the form, stays.
+  await edit("Their way");
+  await api("api/plans/update", { method: "PUT", body: JSON.stringify({ id, title: "Renamed" }) });
+  await save.click();
+  await item.getByText("Their way").waitFor();
+  assert.equal((await api("api/plans")).plans[0].title, "Renamed");
 });
 
 test("Escape closes what is open over a plan's dock before it leaves the plan", async (t) => {

@@ -884,3 +884,39 @@ fn an_edit_of_a_plan_that_changed_since_it_began_changes_nothing() {
         assert_eq!(now(), ("Slots".to_owned(), "Second".to_owned()));
     }
 }
+
+#[test]
+fn an_edit_is_not_saved_over_the_plan_another_window_wrote() {
+    let dir = crate::testing::TempDir::new("plans-two-windows");
+    let path = dir.path().join("plans.json");
+    let mgr = PlanManager::new(Some(path.clone()));
+    let id = mgr
+        .create(CreatePlanInput {
+            repo_path: "/tmp/demo".to_owned(),
+            repo_name: "demo".to_owned(),
+            title: "Slots".to_owned(),
+            goal: String::new(),
+            labels: vec![],
+            source_issue: None,
+            agent: None,
+            model: None,
+        })
+        .unwrap()
+        .id;
+
+    // The other window's save, a second later: the file's times are whole seconds.
+    let mut file: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let plan = &mut file["plans"][0];
+    plan["document"] = serde_json::json!({ "summary": "Theirs" });
+    plan["updatedAt"] = (plan["updatedAt"].as_u64().unwrap() + 1).into();
+    std::fs::write(&path, file.to_string()).unwrap();
+
+    let patch = serde_json::json!({ "id": id, "was": null, "document": { "summary": "Mine" } });
+    let refused = mgr
+        .update(serde_json::from_value(patch).unwrap())
+        .unwrap_err();
+    assert!(matches!(refused, Error::PipelineConflict(_)), "{refused}");
+    let now = mgr.get(&id).unwrap().document.unwrap();
+    assert_eq!(now.summary, "Theirs", "and this window shows it");
+}

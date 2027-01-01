@@ -589,6 +589,14 @@ impl PlanManager {
 
         let file_guard = self.lock_file_best_effort();
         let mut state = lock(&self.state);
+        // What another Postil window saved is known here only once the file is read.
+        if patch.was.is_some()
+            && file_guard.is_some()
+            && let Some(path) = self.file.as_deref()
+        {
+            self.merge_disk_into(&mut state, path);
+        }
+
         let plan = state.plan_mut(&patch.id)?;
         if patch.was.is_some_and(|was| was != plan.document) {
             return Err(Error::PipelineConflict(format!(

@@ -234,7 +234,9 @@ export function planParts({
   }
 
   function buildEditor(plan) {
-    const form = planForm(editDraftFor(plan), plan.id, { head: true });
+    // Written while it is saved, it would be in neither the plan saved nor the form.
+    const disabled = ui.savingEdit.has(plan.id);
+    const form = planForm(editDraftFor(plan), plan.id, { head: true, disabled });
     if (isEditStale(plan)) form.prepend(el("p", "sheet-note tone-you", STALE_EDIT));
 
     return form;
