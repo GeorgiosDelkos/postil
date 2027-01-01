@@ -3920,8 +3920,8 @@ engineer turns on one by one.
   from, and one that changed since is refused rather than written over. `planEdited` says that
   the judge's verdict is of the plan as it was before, which a planner asked to plan again is
   told too, and `planByEngineer` that the plan is the engineer's word where no gate asked for it.
-  A line nobody touched keeps the planner's words, in Planning Mode too. What was typed and not saved outlives the
-  sheet's close, and holds a quit.
+  A line nobody touched keeps the planner's words, in Planning Mode too. What was typed and not
+  saved outlives the sheet's close, and holds a quit.
 - **A judge that failed can be skipped** (the same decision). A lane that ended at its Plan
   Judge offers "Skip the judge" beside Retry (`Runner::skip_plan_judge`): the plan then waits at
   the Plan Gate, also in a lane that was to pass none, so that no plan is built that neither a

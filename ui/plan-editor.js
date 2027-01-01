@@ -106,9 +106,14 @@ export function editedDocument({ was, base, draft }, title) {
   }
 
   const drawStep = (step) => formatStepsForEditor([step]);
-  plan.steps = readList(draft.steps, was.steps ?? [], drawStep, parseStepsList);
-  for (const key of ["invariants", "risks", "tests"]) {
-    plan[key] = readList(draft[key], was[key] ?? [], String, parseLinesList);
+  for (const [key, draw, read] of [
+    ["steps", drawStep, parseStepsList],
+    ["invariants", String, parseLinesList],
+    ["risks", String, parseLinesList],
+    ["tests", String, parseLinesList],
+  ]) {
+    const items = was[key] ?? [];
+    plan[key] = draft[key] === base[key] ? items : readList(draft[key], items, draw, read);
   }
 
   return plan;

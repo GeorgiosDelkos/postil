@@ -70,6 +70,14 @@ test("a document written where there was none is read from its boxes, and goes b
   assert.equal(editedDocument({ was, base: begun, draft: begun }, "Slots").summary, "Slots");
 });
 
+test("a list nobody touched keeps its order, also where one item reads as two others", () => {
+  const was = { ...PLAN, risks: ["Slow", "Racy", "Slow\nRacy"] };
+  const base = editorDraft({ title: "Slots", document: was });
+  const draft = { ...base, approach: "One lock" };
+  const edited = editedDocument({ was, base, draft }, "Slots");
+  assert.deepEqual(edited, { ...was, approach: "One lock" });
+});
+
 test("a plan is the engineer's to change until a build starts, and its judge to skip where it ended", () => {
   const [plan, judge, build] = lane().stages;
   const built = [plan, { ...judge, status: "completed" }, { ...build, runId: "R3" }];
