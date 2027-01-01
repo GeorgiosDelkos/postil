@@ -4,8 +4,8 @@
 import { errorText } from "./dom.js";
 import { fetchFromCommit } from "./first-commit.js";
 import { parseIssueLabels } from "./hub.js";
+import { editedDocument } from "./plan-editor.js";
 import {
-  draftDocument,
   planDocumentToMarkdown,
   planTag,
   planStart,
@@ -97,7 +97,7 @@ export function planActions({
         title,
         goal: draft.goal.trim(),
         labels: parseIssueLabels(draft.labels),
-        document: draftDocument(draft, title),
+        document: editedDocument({ was: draft.was, base: draft.base, draft }, title),
       };
       const updated = await sendJson("api/plans/update", edited, "PUT");
       ui.editDrafts.delete(plan.id);

@@ -333,12 +333,20 @@ export function planView({
 
   function editDraftFor(plan) {
     const now = editorDraft(plan);
+    const was = plan.document ?? null;
     const kept = ui.editDrafts.get(plan.id);
-    // One nothing was typed in follows the plan, which the planner may have changed since.
-    if (kept && (isEditDraftDirty(kept) || !differs(kept.base, now))) return kept;
+    if (kept && isEditDraftDirty(kept)) return kept;
 
-    // `base` is the plan as it was when the draft was begun.
-    const draft = { ...now, base: now };
+    // One nothing was typed in follows the plan, which the planner may have changed since, also
+    // where its boxes read the same.
+    if (kept && !differs(kept.base, now)) {
+      kept.was = was;
+
+      return kept;
+    }
+
+    // `base` is the plan as it was when the draft was begun, and `was` its document.
+    const draft = { ...now, base: now, was };
     ui.editDrafts.set(plan.id, draft);
 
     return draft;

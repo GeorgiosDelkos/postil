@@ -2561,6 +2561,43 @@ test("a plan's Delete asks anew once refused, and a late save does not bring the
   assert.equal(await laneOf(page, "plan:").count(), 0, "it stays deleted");
 });
 
+test("saving a plan edited by hand leaves the steps nobody touched word for word", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const { id } = await api("api/plans", {
+    method: "POST",
+    body: JSON.stringify({ repoPath: repo.root, repoName: "repo", title: "Faster start" }),
+  });
+  const document = {
+    summary: "Start faster",
+    approach: "Read less",
+    steps: [
+      // Read back from the editor's lines, this one step would be two, the first with a path.
+      { path: null, change: "src/run.rs: split it\nthen name both" },
+      { path: "src/slot.rs", change: "Take teh lock" },
+    ],
+    invariants: ["- No lock across git"],
+    risks: [],
+    tests: [],
+  };
+  await api("api/plans/update", { method: "PUT", body: JSON.stringify({ id, document }) });
+  await page.reload();
+  await openWorkView(page);
+  await openLane(page, "plan:");
+
+  const item = page.locator("#hub .hub-item");
+  await item.locator('[data-focus-key="peek:edit"]').click();
+  const steps = item.locator(`[data-focus-key="plan-edit:${id}:steps"]`);
+  await steps.fill((await steps.inputValue()).replace("teh", "the"));
+  await item.locator('[data-focus-key="dock-main"]').click();
+  await page.getByText("Plan saved.").waitFor();
+  const [plan] = (await api("api/plans")).plans;
+  assert.deepEqual(plan.document, {
+    ...document,
+    steps: [document.steps[0], { path: "src/slot.rs", change: "Take the lock" }],
+  });
+});
+
 test("Escape closes what is open over a plan's dock before it leaves the plan", async (t) => {
   const { page, api } = await openProject(t, "plain");
   const repo = await api("api/repo");

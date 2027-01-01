@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { canEditPlan, canSkipJudge } from "./pipeline-rules.js";
-import { beginLaneEdit, isLaneEditDirty, laneEditBody } from "./plan-editor.js";
+import { beginLaneEdit, editedDocument, isLaneEditDirty, laneEditBody } from "./plan-editor.js";
+import { editorDraft } from "./plan-helpers.js";
 
 const PLAN = {
   summary: "Split the lock",
@@ -52,6 +53,21 @@ test("an edit of a lane's plan changes what was typed and leaves the rest word f
 
   for (const key of Object.keys(PLAN)) edit.draft[key] = " ";
   assert.equal(laneEditBody("R1", edit), null, "nothing is no plan");
+});
+
+test("a document written where there was none is read from its boxes, and goes by the title", () => {
+  const base = editorDraft({ title: "Slots" });
+  const draft = { ...base, steps: "src/slot.rs — Take the lock" };
+  assert.equal(editedDocument({ was: null, base, draft: base }, "Slots"), null);
+
+  const steps = [{ path: "src/slot.rs", change: "Take the lock" }];
+  const written = { summary: "Slots", approach: "", steps, invariants: [], risks: [], tests: [] };
+  assert.deepEqual(editedDocument({ was: null, base, draft }, "Slots"), written);
+
+  // One the planner left without a summary goes by the title too.
+  const was = { ...written, summary: "" };
+  const begun = editorDraft({ title: "Slots", document: was });
+  assert.equal(editedDocument({ was, base: begun, draft: begun }, "Slots").summary, "Slots");
 });
 
 test("a plan is the engineer's to change until a build starts, and its judge to skip where it ended", () => {
