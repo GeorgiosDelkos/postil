@@ -93,20 +93,36 @@ function readList(text, was, draw, read) {
   return items;
 }
 
-// The body that saves `edit` (`EditPlanRequest`, src/run/pipeline.rs), or null when nothing of a
-// plan is written.
-export function laneEditBody(pipelineId, { was, base, draft }) {
-  const written = draftDocument(draft, base.title);
-  if (!written) return null;
+// The PlanDocument `draft` holds, null when nothing of one is written. What nobody touched is as in
+// `was`, the document the edit began from (null when there was none), which `base` is the draft of.
+// One with no summary goes by `title`.
+export function editedDocument({ was, base, draft }, title) {
+  const written = draftDocument(draft, title);
+  if (!written || !was) return written;
 
   const plan = { ...written };
-  for (const key of ["summary", "approach"]) if (draft[key] === base[key]) plan[key] = was[key];
-
-  const drawStep = (step) => formatStepsForEditor([step]);
-  plan.steps = readList(draft.steps, was.steps ?? [], drawStep, parseStepsList);
-  for (const key of ["invariants", "risks", "tests"]) {
-    plan[key] = readList(draft[key], was[key] ?? [], String, parseLinesList);
+  for (const key of ["summary", "approach"]) {
+    if (was[key] && draft[key] === base[key]) plan[key] = was[key];
   }
 
-  return { pipeline: pipelineId, was, plan };
+  const drawStep = (step) => formatStepsForEditor([step]);
+  for (const [key, draw, read] of [
+    ["steps", drawStep, parseStepsList],
+    ["invariants", String, parseLinesList],
+    ["risks", String, parseLinesList],
+    ["tests", String, parseLinesList],
+  ]) {
+    const items = was[key] ?? [];
+    plan[key] = draft[key] === base[key] ? items : readList(draft[key], items, draw, read);
+  }
+
+  return plan;
+}
+
+// The body that saves `edit` (`EditPlanRequest`, src/run/pipeline.rs), or null when nothing of a
+// plan is written.
+export function laneEditBody(pipelineId, edit) {
+  const plan = editedDocument(edit, edit.base.title);
+
+  return plan && { pipeline: pipelineId, was: edit.was, plan };
 }
