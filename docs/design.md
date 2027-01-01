@@ -697,7 +697,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/clone.rs` | One `clonefile(2)` call that clones a build folder: one of the crate's three `unsafe` modules. |
 | `src/dictation.rs`, `src/dictation/logic.rs` | Native on-device dictation (`SFSpeechRecognizer`, `AVAudioEngine` via objc2, gated behind the default `dictation` Cargo feature): the crate's second `unsafe` module. |
 | `src/limits.rs` | Raises the open-file limit the agents inherit as Postil starts (`getrlimit(2)`, `setrlimit(2)`): the crate's third `unsafe` module. |
-| `src/sandbox.rs` | macOS Seatbelt (`sandbox-exec`) wrapper for untrusted threads (a pull request's, and those Autopilot launched) and for runs that only read a repository (an issue's evaluation and planning), blocking host credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.netrc`, `~/.docker/config.json`), the SSH agent and, for every agent but Claude, the Keychain, and restricting writes to the worktree, its own branch, temp/cache paths and the agent's session folders ("The sandbox's writable paths"). |
+| `src/sandbox.rs` | macOS Seatbelt (`sandbox-exec`) wrapper for untrusted threads (a pull request's, and those Autopilot launched) and for runs that only read a repository (an issue's evaluation and planning), blocking host credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.netrc`, `~/.docker/config.json`), the SSH agent and, for every agent but Claude and Antigravity, the Keychain, and restricting writes to the worktree, its own branch, temp/cache paths and the agent's session folders ("The sandbox's writable paths"). |
 | `src/recent.rs` | The projects, `~/.config/postil/recent.json`, for the welcome screen; the Hub follows them. |
 | `src/layout.rs`, `ui/panes.js` | The pane widths (the file list, the tray, the map), `~/.config/postil/layout.json`, and the rules for dragging and fitting them. |
 | `src/kept.rs`, `ui/kept.js` | What the engineer wrote and did not send, and the files they ticked Viewed, `~/.config/postil/kept.json`, the same in every window ("What is written and not sent"). |
@@ -2179,12 +2179,17 @@ package's manifest. The engineer fetches what is missing, or starts the pipeline
 
 `SSH_AUTH_SOCK` is taken from the agent's environment and the sockets of the usual SSH agents are
 closed to it, so a commit signed through one fails there. The Keychain's files are closed to every
-agent but Claude, which signs in through them.
+agent but Claude and Antigravity, which sign in through them: `agy`, like Claude, asks
+`/usr/bin/security` for its token, which with the files closed finds no item, so the agent answered
+"Authentication required" though the engineer was signed in (the owner's choice to open them to it,
+2027-01-01). Such an agent can ask for other items too; macOS's own permissions on each are what
+is left to refuse it. It cannot write there, so a token it renews is not saved.
 
 Postil's own git works in an untrusted thread's worktree inside a fence of its own
 (`sandbox::GitFence`): it writes only the worktree, its git record, the shared objects, the thread's
-branch, Postil's own refs (`refs/postil`), git-lfs's files and temporary folders, and reads the same
-credentials as the agent, that is none, but git's own config. Nor does it reach the SSH agent, start
+branch, Postil's own refs (`refs/postil`), git-lfs's files and temporary folders, and reads none
+of the credentials closed to the agent but git's own config, nor the Keychain's files, whichever the
+agent is. Nor does it reach the SSH agent, start
 programs outside the sandbox or get the tokens of Postil's environment, as a filter in the
 engineer's config may run a program of the worktree. It keeps no record of resolved conflicts
 (`rerere`). In a repository that keeps its refs in reftables all branches share their files, so a
@@ -2211,7 +2216,10 @@ still win.
 
 A new version of an agent may need another path. On 2026-12-23, under these rules and with the
 versions installed then, Claude, Grok and Antigravity started, were signed in, finished a turn
-with a commit, and went on with that session in a new process. Codex started and opened a session,
+with a commit, and went on with that session in a new process. The Keychain was closed to
+Antigravity then, which most likely signed in from the file `agy` keeps its token in on some Macs
+(`~/.gemini/antigravity-cli/antigravity-oauth-token`): a check of its sign-in needs that file closed
+too. Codex started and opened a session,
 but its saved sign-in had expired, so no turn was seen. OpenCode, which did not start before,
 started and opened a session; the model server it was set to use was not running, so no turn was
 seen.

@@ -12,9 +12,9 @@
 //! (including `~/.codex/auth.json` and the `~/.gemini/antigravity` directory literal), redirects
 //! npm/XDG caches to a Postil-owned untrusted cache directory, blocks
 //! LaunchServices/AppleEvents/launchd escapes, keeps the SSH agent out of reach and, for every
-//! agent but Claude, the Keychain, and restricts filesystem writes to the worktree (excluding
-//! `.git` and git redirection/hook/config metadata), the branch it has checked out, temporary
-//! folders, and the folders and files each agent keeps its sessions in.
+//! agent but Claude and Antigravity, the Keychain, and restricts filesystem writes to the worktree
+//! (excluding `.git` and git redirection/hook/config metadata), the branch it has checked out,
+//! temporary folders, and the folders and files each agent keeps its sessions in.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -246,6 +246,7 @@ enum AgentKind {
     /// Signs in from `~/.codex/auth.json`.
     Codex,
     Grok,
+    /// Signs in through the Keychain, with `/usr/bin/security`, as Claude does.
     Antigravity,
     OpenCode,
     /// One Postil does not know, which gets no folder of its own.
@@ -291,6 +292,12 @@ impl AgentKind {
         } else {
             Self::Other
         }
+    }
+
+    /// Whether the agent's sign-in is in the Keychain, whose files it must then read. Without them
+    /// `/usr/bin/security` finds no item, and the agent asks for a sign-in the engineer has.
+    const fn signs_in_through_keychain(self) -> bool {
+        matches!(self, Self::Claude | Self::Antigravity)
     }
 
     /// The folders under `$HOME` the agent writes its sessions and logs into, beside Claude's
@@ -460,7 +467,7 @@ where
 /// - Explicitly deny reading credential stores under `home` (both raw and canonicalized paths to
 ///   block symlink bypasses),
 /// - Deny connecting to the SSH agent, at `host.ssh_socket` and where such agents usually listen,
-/// - Deny the Keychain, unless `agent` is Claude,
+/// - Deny the Keychain, unless `agent` signs in through it (Claude and Antigravity),
 /// - Deny `lsopen`, `appleevent-send`, and launching `/bin/launchctl`, `/usr/bin/open`, and
 ///   `/usr/bin/osascript` to block out-of-sandbox execution via LaunchServices/launchd.
 #[cfg(any(target_os = "macos", test))]
@@ -811,7 +818,7 @@ fn push_home_denies(
 
     // Without its files the Keychain holds nothing for `/usr/bin/security` or any other program.
     // Its service stays reachable, since Codex loads the certificates it trusts through it.
-    if agent != AgentKind::Claude {
+    if !agent.signs_in_through_keychain() {
         push_deny_rule(
             lines,
             "file-read*",
@@ -1917,7 +1924,8 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn under_the_real_sandbox_only_claude_reads_the_keychain_and_none_reaches_the_ssh_agent() {
+    fn under_the_real_sandbox_only_claude_and_antigravity_read_the_keychain_and_none_the_ssh_agent()
+    {
         let Some(sandbox) = RealSandbox::new("keys") else {
             return;
         };
@@ -1935,15 +1943,27 @@ mod tests {
         // Without a rule the socket answers.
         sandbox.can("(version 1)(allow default)", &[connect]);
 
-        for agent in [AgentKind::Codex, AgentKind::Other] {
+        for agent in [
+            AgentKind::Codex,
+            AgentKind::Grok,
+            AgentKind::OpenCode,
+            AgentKind::Other,
+        ] {
             let profile = sandbox.profile(false, agent);
             sandbox.cannot(&profile, &closed);
             sandbox.cannot(&profile, &[keychain]);
         }
 
-        let claude = sandbox.profile(false, AgentKind::Claude);
-        sandbox.can(&claude, &[keychain]);
-        sandbox.cannot(&claude, &closed);
+        // To read, in a run that only reads too, as an issue's planning is, and never to write.
+        let write = r#"echo x >> "$H/Library/Keychains/login.keychain-db""#;
+        for agent in [AgentKind::Claude, AgentKind::Antigravity] {
+            for read_only in [false, true] {
+                let profile = sandbox.profile(read_only, agent);
+                sandbox.can(&profile, &[keychain]);
+                sandbox.cannot(&profile, &closed);
+                sandbox.cannot(&profile, &[write]);
+            }
+        }
 
         // Named through a link, the socket itself stays as closed.
         let link = sandbox.home.join("agent.sock");
