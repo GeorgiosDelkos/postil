@@ -327,8 +327,8 @@ pub enum Error {
         source: io::Error,
     },
     /// A pipeline request that its pipeline's state rules out now: not at its gate, already
-    /// running, another pipeline active for the same item, or stopped meanwhile. The text says
-    /// which.
+    /// running, another pipeline active for the same item, or stopped meanwhile. Also an edit of
+    /// a plan that changed since it began. The text says which.
     PipelineConflict(String),
     /// GitHub took the merge of the pull request the text names, and has not merged it: it waits
     /// in its base branch's merge queue.

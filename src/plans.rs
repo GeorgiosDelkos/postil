@@ -270,6 +270,10 @@ pub(crate) struct UpdatePlanPatch {
     pub(crate) status: Option<PlanStatus>,
     #[serde(default, deserialize_with = "deserialize_some")]
     pub(crate) document: Option<Option<PlanDocument>>,
+    /// The document as it was when the edit that wrote `document` began: one that changed since is
+    /// not written over. Omitted, nothing is compared.
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub(crate) was: Option<Option<PlanDocument>>,
     #[serde(default)]
     pub(crate) sub_issues: Option<Vec<PlanSubIssue>>,
     #[serde(default)]
@@ -576,7 +580,8 @@ impl PlanManager {
     ///
     /// # Errors
     ///
-    /// [`Error::BadRequest`] if the plan does not exist or title is blank.
+    /// [`Error::BadRequest`] if the plan does not exist or title is blank, and
+    /// [`Error::PipelineConflict`] if its document is no longer the one the edit began from.
     pub(crate) fn update(&self, patch: UpdatePlanPatch) -> Result<PlanSession> {
         // Hold `publishing` across `state` (matching `delete`) so edits cannot mutate a plan
         // while `publish_plan` is creating GitHub issues from its snapshot.
@@ -585,6 +590,14 @@ impl PlanManager {
         let file_guard = self.lock_file_best_effort();
         let mut state = lock(&self.state);
         let plan = state.plan_mut(&patch.id)?;
+        if patch.was.is_some_and(|was| was != plan.document) {
+            return Err(Error::PipelineConflict(format!(
+                "plan {} changed since this edit of it began: copy what you wrote, cancel, and \
+                 edit the plan as it is now",
+                patch.id
+            )));
+        }
+
         if let Some(title) = patch.title {
             let trimmed = title.trim().to_owned();
             if trimmed.is_empty() {

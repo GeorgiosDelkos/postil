@@ -98,8 +98,16 @@ export function planActions({
         goal: draft.goal.trim(),
         labels: parseIssueLabels(draft.labels),
         document: editedDocument({ was: draft.was, base: draft.base, draft }, title),
+        was: draft.was,
       };
-      const updated = await sendJson("api/plans/update", edited, "PUT");
+      let updated;
+      try {
+        updated = await sendJson("api/plans/update", edited, "PUT");
+      } catch (error) {
+        // Refused for a newer plan the page has not read: the form then says so.
+        reread();
+        throw error;
+      }
       ui.editDrafts.delete(plan.id);
       upsertPlan(updated);
       ui.parts.set(plan.id, "plan");

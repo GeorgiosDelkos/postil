@@ -2598,6 +2598,77 @@ test("saving a plan edited by hand leaves the steps nobody touched word for word
   });
 });
 
+test("an edit of a plan that changed meanwhile is not saved over it", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const { id } = await api("api/plans", {
+    method: "POST",
+    body: JSON.stringify({ repoPath: repo.root, repoName: "repo", title: "Faster start" }),
+  });
+  const write = (summary) => {
+    const document = {
+      summary,
+      approach: "Lazily",
+      steps: [],
+      invariants: [],
+      risks: [],
+      tests: [],
+    };
+
+    return api("api/plans/update", { method: "PUT", body: JSON.stringify({ id, document }) });
+  };
+  const summaryNow = async () => (await api("api/plans")).plans[0].document.summary;
+  await write("Load less");
+  await page.reload();
+  await openWorkView(page);
+  await openLane(page, "plan:");
+  const item = page.locator("#hub .hub-item");
+  const approach = item.locator(`[data-focus-key="plan-edit:${id}:approach"]`);
+  const save = item.locator('[data-focus-key="dock-main"]');
+  const stale = item.getByText("The plan changed since you began.");
+  const edit = async (text) => {
+    await item.locator('[data-focus-key="peek:edit"]').click();
+    await approach.fill(text);
+  };
+
+  // Changed where the page has not read it yet: the server refuses, and the page then says so.
+  await edit("My way");
+  let unread = await api("api/plans");
+  await page.route(/\/api\/plans$/, (route) =>
+    unread ? route.fulfill({ json: unread }) : route.continue(),
+  );
+  await page.route("**/api/plans/update", (route) => {
+    unread = null;
+
+    return route.continue();
+  });
+  await write("Load later");
+  const refused = page.waitForResponse("**/api/plans/update");
+  await save.click();
+  assert.equal((await refused).ok(), false);
+  await stale.waitFor();
+  assert.equal(await summaryNow(), "Load later", "the newer plan stays");
+  assert.equal(await approach.inputValue(), "My way", "and what was typed is there to copy");
+  assert.equal(await save.count(), 0, "with nothing to save it with");
+  await item.locator('[data-focus-key="plan-cancel"]').click();
+  await item.getByText("Load later").waitFor();
+
+  // Changed where the page has read it: it says so before a save is tried.
+  await edit("My way");
+  assert.equal(await stale.count(), 0);
+  await write("Load last");
+  await page.evaluate(() => window.postil.hubChanged());
+  await stale.waitFor();
+  await item.locator('[data-focus-key="plan-cancel"]').click();
+
+  // Begun from the plan as it is now, an edit is saved.
+  await edit("Our way");
+  await save.click();
+  await page.getByText("Plan saved.").waitFor();
+  const { document } = (await api("api/plans")).plans[0];
+  assert.deepEqual([document.summary, document.approach], ["Load last", "Our way"]);
+});
+
 test("Escape closes what is open over a plan's dock before it leaves the plan", async (t) => {
   const { page, api } = await openProject(t, "plain");
   const repo = await api("api/repo");

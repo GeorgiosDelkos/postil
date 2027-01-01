@@ -90,6 +90,7 @@ fn manager_persists_creates_updates_and_deduplicates_source_issue() {
             labels: None,
             status: None,
             document: None,
+            was: None,
             sub_issues: None,
             accepted_proposals: None,
             agent: None,
@@ -409,6 +410,7 @@ fn explicit_json_null_clears_optional_plan_fields() {
             risks: vec![],
             tests: vec![],
         })),
+        was: None,
         sub_issues: None,
         accepted_proposals: None,
         agent: None,
@@ -840,4 +842,45 @@ fn a_plan_keeps_the_effort_picked_for_its_planner_until_another_agent_plans() {
     assert!(pick("x\ny").is_err());
     assert_eq!(turn("Claude").as_deref(), Some("xhigh"));
     assert_eq!(turn("Grok"), None);
+}
+
+#[test]
+fn an_edit_of_a_plan_that_changed_since_it_began_changes_nothing() {
+    let mgr = PlanManager::new(None);
+    let id = mgr
+        .create(CreatePlanInput {
+            repo_path: "/tmp/demo".to_owned(),
+            repo_name: "demo".to_owned(),
+            title: "Slots".to_owned(),
+            goal: String::new(),
+            labels: vec![],
+            source_issue: None,
+            agent: None,
+            model: None,
+        })
+        .unwrap()
+        .id;
+    let document = |summary: &str| serde_json::json!({ "summary": summary });
+    let save = |title: &str, was: serde_json::Value, to: &str| {
+        let patch = serde_json::json!({
+            "id": id, "title": title, "was": was, "document": document(to),
+        });
+
+        mgr.update(serde_json::from_value(patch).unwrap())
+    };
+    let now = || {
+        let plan = mgr.get(&id).unwrap();
+
+        (plan.title, plan.document.unwrap().summary)
+    };
+
+    // Begun where there was no document yet, and then from the one saved.
+    save("Slots", serde_json::Value::Null, "First").unwrap();
+    save("Slots", document("First"), "Second").unwrap();
+
+    for was in [serde_json::Value::Null, document("First")] {
+        let refused = save("Mine", was, "Mine").unwrap_err();
+        assert!(matches!(refused, Error::PipelineConflict(_)), "{refused}");
+        assert_eq!(now(), ("Slots".to_owned(), "Second".to_owned()));
+    }
 }
